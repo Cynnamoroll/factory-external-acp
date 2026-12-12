@@ -1,0 +1,14 @@
+{
+  "name": "factory-byok-extended",
+  "version": "0.2.0",
+  "description": "Delegate to installed ACP harnesses. Follow a labeled agent, decide on requests and review edits in Factory.",
+  "license": "MIT",
+  "keywords": [
+    "acp",
+    "byok",
+    "harness",
+    "mcp",
+    "workstreams",
+    "git-guard"
+  ]
+}

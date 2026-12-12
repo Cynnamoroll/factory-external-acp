@@ -1,0 +1,38 @@
+{
+  "name": "factory-byok-extended",
+  "version": "0.2.0",
+  "description": "Multi-harness CLI delegation plugin and runner for Factory Droid with edit-only git guards and zero third-party attribution.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "fbe": "./plugin/bin/cli.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:tsc": "tsc -p tsconfig.build.json",
+    "build:bundles": "node scripts/build-bundles.mjs",
+    "build": "pnpm run build:tsc && pnpm run build:bundles",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:e2e": "E2E_TELEMETRY_DISABLED=1 e2e run"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.13.2",
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "e2e": "^0.26.1",
+    "esbuild": "^0.27.2",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}

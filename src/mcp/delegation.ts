@@ -1,0 +1,106 @@
+import { realpath } from 'node:fs/promises';
+import { launchArgs } from '../acp/settings.js';
+import type { HarnessRegistry } from '../adapters/registry.js';
+import { selectProvider, type InstallationProbe } from '../discovery/index.js';
+import type { RunRecord, RunStore } from '../runner/index.js';
+import {
+  createWorkstreamTaskSync,
+  discoverActiveSpaceId,
+  type SpaceClientOptions,
+} from '../workstream/index.js';
+
+interface Delegation {
+  provider?: string;
+  prompt: string;
+  addDirs?: string[];
+  sandbox?: boolean;
+  cwd?: string;
+  conversationId?: string;
+  mode?: string;
+  model?: string;
+  effort?: string;
+  jsonSchema?: string | Record<string, unknown>;
+  agentSessionId?: string;
+  workstreamSpaceId?: string;
+  workstreamTaskId?: string;
+  createWorkstreamTask?: boolean;
+  workstreamTaskTitle?: string;
+}
+
+export async function prepareDelegation(
+  args: Delegation,
+  registry: HarnessRegistry,
+  runStore: RunStore,
+  spaceOptions?: SpaceClientOptions,
+  probe?: InstallationProbe,
+) {
+  const cwd = await realpath(args.cwd ?? process.cwd());
+  const adapter = await selectProvider(registry, args.provider, probe, cwd);
+  // Reject incompatible legacy settings before creating a task or opening a session.
+  launchArgs(adapter, { ...args, cwd });
+  const conversationId = args.conversationId;
+  const target = {
+    cwd,
+    provider: adapter.id,
+    spaceId: args.workstreamSpaceId,
+    taskId: args.workstreamTaskId,
+    agentSessionId: args.agentSessionId,
+  };
+  if (conversationId !== undefined) {
+    const previous = await runStore.resolveConversation({ ...target, conversationId, sandbox: args.sandbox });
+    target.spaceId ??= previous.spaceId;
+    target.taskId ??= previous.taskId;
+    target.agentSessionId ??= previous.agentSessionId;
+  }
+  if ((target.taskId || args.createWorkstreamTask) && !target.spaceId) {
+    const spaceId = await discoverActiveSpaceId(target.spaceId, {
+      ...spaceOptions,
+      sessionId: target.agentSessionId ?? spaceOptions?.sessionId ?? (spaceOptions?.env ?? process.env).FACTORY_SESSION_ID,
+    });
+    if (!spaceId) {
+      throw new Error('Cannot identify a single Workstream space. Specify workstreamSpaceId (CLI: --space-id) before delegating.');
+    }
+    target.spaceId = spaceId;
+  }
+  const { taskId, spaceId, agentSessionId } = target;
+  const sync = taskId || args.createWorkstreamTask
+    ? createWorkstreamTaskSync({
+        taskId,
+        spaceId,
+        agentSessionId,
+        createTask: !taskId && args.createWorkstreamTask,
+        taskTitle: args.workstreamTaskTitle,
+        displayName: adapter.displayName,
+        agentLabel: adapter.agentLabel,
+        spaceOptions,
+      })
+    : undefined;
+  return { target, sync, agentLabel: adapter.agentLabel };
+}
+
+export const CODEX_LOG_WARNING =
+  'The Codex sandbox can prevent the Git guard from writing its temporary log. An empty log is inconclusive about attempted or blocked Git commands.';
+
+export function runWarnings(provider: string, warnings: string[] = []) {
+  return provider === 'codex' && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
+}
+
+export function publicAudit(audit: NonNullable<RunRecord['gitAudit']>) {
+  return { ...audit, recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null };
+}
+
+export function publicRecord(record: RunRecord) {
+  // Legacy files can contain full prompts, replies and tool arguments. Never echo them.
+  if (!record.protocol) {
+    const { runId, provider, cwd, conversationId, startedAt, status, logPath } = record;
+    return { runId, provider, cwd, conversationId, startedAt, status, logPath, protocol: null,
+      warnings: runWarnings(provider),
+      nextStep: 'Legacy logs preserved. Start a new ACP conversation explicitly.' };
+  }
+  const { ownerPid, prompt, response, ...summary } = record;
+  return {
+    ...summary,
+    warnings: runWarnings(record.provider, record.warnings),
+    gitAudit: record.gitAudit && publicAudit(record.gitAudit),
+  };
+}

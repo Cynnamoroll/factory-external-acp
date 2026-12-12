@@ -1,0 +1,101 @@
+import type { PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk/unstable';
+import type { HarnessEvent, HarnessRunResult, HarnessToolCall } from '../adapters/types.js';
+
+type EventPayload<E> = E extends HarnessEvent ? Omit<E, 'timestamp' | 'provider'> : never;
+
+function checkName(rawInput: unknown): string | undefined {
+  const raw = rawInput as Record<string, unknown> | undefined;
+  const command = raw?.CommandLine ?? raw?.command ?? raw?.command_line;
+  if (typeof command !== 'string') return;
+  return /^((?:npm|pnpm|yarn) (?:run )?(?:test|build|lint|typecheck)|node --test)(?: [\w./-]+)*$/.exec(command)?.[1];
+}
+
+export class TurnEvents {
+  private tools = new Map<string, HarnessToolCall>();
+  private denied = new Set<string>();
+  readonly result: HarnessRunResult;
+
+  constructor(provider: string, private readonly onEvent?: (event: HarnessEvent) => void) {
+    this.result = {
+      provider, status: 'error', exitCode: null, durationSeconds: 0, rawEventsCount: 0,
+      response: '', stderr: '', toolCalls: [], deniedActions: [], warnings: [],
+    };
+  }
+
+  emit(event: EventPayload<HarnessEvent>) {
+    this.onEvent?.({ ...event, provider: this.result.provider, timestamp: new Date().toISOString() });
+  }
+
+  deny(id: string, kind?: string | null, displayName?: string) {
+    this.denied.add(id);
+    this.result.deniedActions.push({ action: kind ?? 'unknown', ...(displayName && { displayName }) });
+  }
+
+  update(u: SessionUpdate) {
+    this.result.rawEventsCount++;
+    if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
+      this.result.response += u.content.text;
+      this.emit({ type: 'text_delta', text: u.content.text });
+    }
+    if (u.sessionUpdate === 'plan') this.emit({ type: 'status', state: 'planning' });
+    if (u.sessionUpdate !== 'tool_call' && u.sessionUpdate !== 'tool_call_update') return;
+    if (this.result.provider === 'codex' && u._meta?.['factory/denied'] === true) {
+      this.deny(u.toolCallId, u.kind);
+    }
+    let tool = this.tools.get(u.toolCallId);
+    const command = (u.kind ?? tool?.name) === 'execute' ? checkName(u.rawInput) : undefined;
+    if (!tool) {
+      tool = { name: u.kind ?? 'tool', status: 'active', stepIndex: this.tools.size };
+      if (command) tool.parameters = { command };
+      this.tools.set(u.toolCallId, tool);
+      this.result.toolCalls.push(tool);
+      this.emit({ type: 'tool_start', toolName: tool.name, stepIndex: tool.stepIndex, parameters: tool.parameters });
+    }
+    if (command) tool.parameters = { command };
+    if (tool.status !== 'active' || (u.status !== 'completed' && u.status !== 'failed')) return;
+    tool.status = u.status === 'completed' && !this.denied.has(u.toolCallId) ? 'done' : 'error';
+    if (tool.status === 'error') tool.error = { message: 'ACP tool failed or was denied.' };
+    this.emit({ type: 'tool_end', toolName: tool.name, stepIndex: tool.stepIndex, error: tool.error, parameters: tool.parameters });
+  }
+
+  complete({ stopReason, usage }: PromptResponse) {
+    const r = this.result;
+    r.numTurns = 1;
+    if (usage) {
+      r.usage = {
+        inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, totalTokens: usage.totalTokens,
+        thinkingTokens: usage.thoughtTokens ?? undefined, cacheReadTokens: usage.cachedReadTokens ?? undefined,
+      };
+      this.emit({ type: 'checkpoint', usage: r.usage });
+    }
+    const progress = r.toolCalls.some(t => t.status === 'done') || !!r.response.trim();
+    // Grok and Codex can cancel a turn on rejection, even after streaming text.
+    // An explicit local stop or deadline takes precedence in runAcpTurn.
+    if ((r.provider === 'grok' || r.provider === 'codex') && stopReason === 'cancelled' && r.deniedActions.length) {
+      r.status = 'denied';
+      r.error = 'An action was denied. Review changes and request a scoped follow-up if needed.';
+    } else if (stopReason === 'cancelled') {
+      r.status = 'cancelled';
+      r.error = 'The ACP server cancelled the turn.';
+    } else if (r.deniedActions.length || stopReason === 'refusal') {
+      r.status = progress ? 'partial' : 'denied';
+      r.error = 'An action was denied. Review changes and request a scoped follow-up if needed.';
+    } else if (stopReason !== 'end_turn' || r.toolCalls.some(t => t.status !== 'done')) {
+      r.status = progress ? 'partial' : 'error';
+      r.error = 'The ACP turn or a tool did not complete. Review partial work.';
+    } else {
+      r.status = 'success';
+    }
+  }
+
+  finish(start: number): HarnessRunResult {
+    const r = this.result;
+    r.durationSeconds = (Date.now() - start) / 1000;
+    this.emit({
+      type: 'result', status: r.status, conversationId: r.conversationId, response: r.response,
+      error: r.error, durationSeconds: r.durationSeconds, numTurns: r.numTurns, usage: r.usage,
+      deniedActions: r.deniedActions.map(({ action }) => ({ action })),
+    });
+    return r;
+  }
+}

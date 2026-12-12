@@ -1,0 +1,74 @@
+# External harness adapter contract
+
+**Offer only installed, compatible harnesses.** A launcher on `PATH` alone is not enough. Antigravity and Grok expose native ACP. Codex uses the local bridge.
+
+| Provider ID | Agent label | Linux x86-64 release target | CLI launcher | On-demand model discovery |
+| --- | --- | --- | --- | --- |
+| `antigravity` | `[Antigravity]` | [1.5.29](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json) | `agy acp` | `agy models` |
+| `grok` | `[Grok]` | [2.0.15 unified](https://x.ai/cli/unified/latest) | `grok --no-auto-update agent stdio` | `grok --no-auto-update models` |
+| `codex` | `[Codex]` | [0.177.3](https://github.com/openai/codex/releases/tag/rust-v0.177.3) | `codex app-server --stdio` via [bridge](#codex-only-bridge) | App Server `model/list` |
+
+`SUPPORTED_VERSIONS` in `src/adapters/versions.ts` pins the latest stable upstream CLIs at plugin release time. Recheck publisher releases before signing. Discovery and dispatch are offline version checks, not update checks. Hide older, newer unvalidated, prerelease, malformed and incompatible builds. The user manages normal installations. Do not download, install, update or bundle a private CLI. A new release needs fresh validation before changing a pin.
+
+Disable Antigravity updates with `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the child environment. Use [Grok's documented `--no-auto-update` flag](https://docs.grok.com/build/cli/headless-scripting.md). Match the unified version, **not** the embedded legacy `public` version. On Omarchy, keep the Git guard and account launcher first. For Grok alone, prefer a trusted user-owned `~/.local/bin/grok` ahead of the legacy system binary in the child `PATH`. Never reorder a project shadow or change global `PATH`.
+
+Check installation quietly with Omarchy's local `--installed` check or safe executable discovery elsewhere. Check version and relevant command help only for installed providers. Do not call a model during discovery. `listAdapters()` describes implementation support; `listAllProviders()` offers only the installed, ACP-capable subset.
+
+Use natural language or `/harness`, `/harness-models` and `/harness-stop` with one generic worker. For a missing, unknown, incompatible or unverified harness, return only the available names or “No supported ACP harnesses are available.” Never prompt to install, start a login, invoke the missing provider or silently choose another one.
+
+## Codex-only bridge
+
+The `[Codex]` integration is for personal local use. It does not change Factory's native BYOK. Every turn, including a follow-up, goes over ACP to this project's local bridge. The bridge translates to the installed, unmodified `codex app-server --stdio` using [OpenAI's documented JSON-RPC protocol](https://developers.openai.com/codex/app-server/). Codex runs its own agent loop. The launch descriptor names the bridge's CLI target, **not a native ACP command**.
+
+Discovery requires exactly `codex-cli 0.177.3` from `codex --version` and an explicit `--stdio` flag in `codex app-server --help`. These checks do not start App Server. Only Codex reports `acpBridge: 'local-app-server'`. Call `model/list` only on an explicit model request. A catalog entry does not prove account access.
+
+**No Codex escalation approvals.** On thread start, resume and every turn, require `workspace-write`, sandbox networking off and [granular approvals](https://developers.openai.com/codex/config-reference/) with all categories disabled. This includes sandbox escalation, permission grants and rule-based approval prompts. Verify effective settings; reject weaker or unverified controls. Never fall back to `untrusted`, bypass the sandbox or alter the user's settings. A single approval under the retired `untrusted` policy could also authorize a [retry outside the sandbox](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/orchestrator.rs#L400-L493).
+
+Before delegation, disclose that ordinary sandbox-allowed edits and commands, including test and build scripts, may run without prompting. Reject every remaining Codex permission request. Never offer “Allow once” or replay a blocked action. Report observed denials and failures.
+
+Do not use `codex exec`, a second CLI or an external adapter. For each release, verify the effective policy, streaming, a guarded edit, same-thread continuation, cancellation, cleanup and Git protections in a disposable live pilot. Test refusals and policy mismatches offline. The 0.177.3 pilot verified worker interception by the Git guard's diagnostic and exit 126, but the temporary guard log was unavailable. Report that limitation, check Git state independently and never loosen restrictions for logging.
+
+## Contributing an adapter
+
+Only the interactive Factory `external-harness` skill may make a contribution offer, never automatic discovery, the registry or the runner. The user must explicitly request a particular **unregistered** harness. Verify only that harness: its official CLI must already be installed and its vendor must document native ACP. The Codex exception does not extend to contributions. Do not turn prompt text into a command, execute an unknown binary, inspect account state or call a model to verify eligibility. If either check is uncertain, use the ordinary unavailable response.
+
+Ask once: “That CLI is installed and supports ACP, but the plugin doesn’t support it yet. Build and validate an adapter for an upstream contribution?” Offer **Build and validate** or **Not now**. A refusal ends the request. Neither choice delegates the original task, retries it or switches providers.
+
+1. **Check prerequisites.** On acceptance, verify the [upstream project](https://github.com/Cynnamoroll/factory-external-acp) contains the plugin source and review the provider's terms. Work in an isolated source checkout, not the user's project or a plugin cache. If the source is absent, stop and report that blocker. Do not add the whole plugin to an adapter change.
+2. **Build and validate.** Follow the repository instructions. Limit changes to the labeled adapter, its integration with the existing ACP runtime, docs and tests. Check discovery, compatibility, streaming, edits, one-time approval and denial, continuation, cancellation, cleanup and Git safeguards. Run the repository's offline checks and `pnpm test:e2e`, using the real CLI only with authorization on disposable data. Review the diff and use only authorized, signed Droid commits. Stop and report any failed prerequisite or check.
+3. **Ask separately before publication.** Show the diff summary, validation results, branch, proposed pull request title and body, and [upstream target](https://github.com/Cynnamoroll/factory-external-acp). Obtain explicit approval for the specific fork, push and pull request actions needed. The build choice grants none of those permissions. Preserve the upstream default branch and existing files.
+
+## Agent turns must use ACP
+
+Use Agent Client Protocol (ACP) for **every** turn, including retries and follow-ups. All providers except [Codex](#codex-only-bridge) must expose ACP through the unmodified official CLI itself. See [the Antigravity ACP guide](https://antigravity.google/docs/ide/extensions/acp/) and [the compliance rules](tos-safety.md). Discovery and version checks may use other documented CLI commands, but may not send prompts. No print-mode fallback, direct model API, credential bridge, or third-party wrapper.
+
+`HarnessAdapter` in `src/adapters/types.ts` describes the provider, not an alternative agent loop. For example:
+
+```ts
+readonly id = 'antigravity';
+readonly displayName = 'Antigravity';
+readonly agentLabel = '[Antigravity]';
+readonly binary = 'agy';
+readonly protocol = 'acp';
+readonly launch = { command: 'agy', args: ['acp'] } as const;
+```
+
+- Implement `checkAvailability()` and `listModels()` using supported discovery interfaces. For an explicit model request, pass the fresh, original `checkAvailability()` result to `listModels(info)` once, or let `listModels()` run its own preflight. Use the exact verified absolute launcher and the same scoped `PATH`, not a new lookup from the child directory. Discovery does not grant permission to run a turn or establish subscription rights.
+- `HarnessRegistry.register()` checks the provider, label, protocol and exact approved launch. Declaring `protocol: 'acp'` alone is insufficient. Keep the executable and arguments separate. Do not embed a prompt, shell expression, permission bypass or user-supplied flags in the launch.
+- Call `executeHarnessRun()` for guarded delegation. The runner dispatches through `HarnessRegistry.run()`, which rechecks eligibility and calls the shared `runAcpTurn()` transport. There is no adapter-supplied `run()` path. Keep the Git guard active through child cleanup and audit every outcome.
+- Use the exact bracketed `agentLabel` from `harness_list` for every external agent, for example `[Antigravity] Fix the parser`. `formatHarnessAgentTitle()` adds it once. Label new tasks the same way; do not rename existing tasks. Keep these labels out of commits.
+
+## Sessions, capabilities and decisions
+
+- Expose the opaque ACP session ID as `conversationId`. Bind continuation to the same provider and workspace. Report unsupported or failed continuation, including incompatible legacy conversations, rather than silently starting a replacement session.
+- Apply model and effort choices only if advertised and verified in that session. Leave the Antigravity mode unset unless explicitly requested. Apply `default`, `plan` or `accept-edits` only if advertised and verified. Unified Grok 2.0.15 advertised modes, but their semantics have not been validated. Do not expose a Grok mode selector or apply Antigravity flags or defaults to Grok.
+- Before delegating, explain that vendor rules can allow actions without prompting. Decline read-only, no-shell or always-ask requirements that cannot be enforced. Neither a requested mode nor an old CLI flag grants blanket permission.
+- Send `init` with the session ID when known. Normalize live updates as `HarnessEvent` values; keep replay, private data and raw protocol messages out of live progress. Distinguish partial work, denial, cancellation, timeout and errors from success. Close the child on every exit.
+- For an eligible Antigravity or Grok decision, call `onPermission(request, signal)`. The request identifies the conversation, tool call, workspace, title, kind, paths and optional command. Only `allow_once` can approve that specific action. Deny missing, cancelled, stale, unsafe, unknown or unanswered requests. Never ask the user to authorize a forbidden Git action. Codex never offers approvals. A provider may handle some actions internally without an ACP permission request.
+- **Grok approval is limited to a single verified foreground Bash command.** Require the requesting session to match the active ACP session exactly, the raw and canonical inputs to agree, the highlighted words to cover the entire command and both one-shot option IDs and kinds to match. Reject unknown modifiers, background execution, file reads, edits and all other permission kinds. Keep the opaque wire ID for replay checks and give the wrapper only a temporary random binding. A rejected action must not fall back to the generic approval flow.
+
+## Verification
+
+Run focused offline contract tests with `node --import tsx --test tests/provider-contract.test.ts`. Verify invalid labels, non-ACP protocols, unapproved launch arguments and provider changes fail before execution. Check the CLI's readiness with local fixtures. Verify that model discovery happens only on demand.
+
+For separately authorized live checks, use the project's `e2e` framework and disposable data. `pnpm test:e2e tests/grok-pilot.e2e.ts --no-cache` verifies the real Grok launch, a rejected command, a resumed session with one allowed edit, cancellation, cleanup and Git shim inheritance. A rejected Grok command can end the turn with `cancelled`; use the explicit decision to distinguish denial from a user stop. Distinguish pilot results from bundled plugin and Factory interactions.

@@ -1,0 +1,169 @@
+import { execFile } from 'node:child_process';
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { grokPath } from '../adapters/grok-path.js';
+import type { HarnessRegistry } from '../adapters/registry.js';
+import type { HarnessAdapter, HarnessAvailability } from '../adapters/types.js';
+import { SUPPORTED_VERSIONS } from '../adapters/versions.js';
+
+export interface Installation {
+  installed: boolean | null;
+  source: 'omarchy' | 'path';
+}
+
+export const DEFAULT_PROVIDER = 'antigravity';
+export const NONE_AVAILABLE = 'No supported ACP harnesses are available.';
+export class UnavailableProvider extends Error {}
+
+export type InstallationProbe = (binary: string, cwd: string) => Promise<Installation>;
+type OmarchyCheck = (binary: string, directory?: string) => Promise<boolean | null>;
+
+const packageBin = '/usr/share/omarchy/bin';
+const launcher = '/omarchy/agent-accounts/bin/';
+
+function trustedPackageTool(name: string) {
+  const file = join(packageBin, name);
+  try {
+    const stat = statSync(file);
+    // Packaged routes can be symlinks to the matching system binary.
+    const target = realpathSync(file);
+    return stat.isFile() && stat.uid === 0 && !(stat.mode & 0o022) &&
+      (target === file || target === join('/usr/bin', name));
+  } catch {
+    return false;
+  }
+}
+
+const checkOmarchy: OmarchyCheck = async (binary, directory) => {
+  if (process.platform !== 'linux' || !trustedPackageTool('omarchy') ||
+      !trustedPackageTool('omarchy-default-agent') || !trustedPackageTool('omarchy-install-ai-cli')) return null;
+  return new Promise((done) => {
+    // Never resolve the router or its helpers through a workspace or inherit shell startup settings.
+    const path = [packageBin, '/usr/bin', ...(directory ? [directory] : [])].join(':');
+    execFile(join(packageBin, 'omarchy'), ['default', 'agent', '--installed', binary], {
+      cwd: '/', env: { PATH: path }, timeout: 1_200, killSignal: 'SIGKILL', maxBuffer: 8192,
+    }, (error, stdout, stderr) => {
+      if (stdout.trim() || stderr.trim()) return done(null);
+      done(!error ? true : error.code === 1 && !error.killed ? false : null);
+    });
+  });
+};
+
+function insideRepo(directory: string): boolean {
+  for (let dir = directory; dirname(dir) !== dir; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) return true;
+  }
+  return false;
+}
+
+function locate(binary: string, cwd: string, path: string): string | null | undefined {
+  const directories = isAbsolute(binary) ? [dirname(binary)] : path.split(delimiter);
+  for (const entry of directories) {
+    const file = resolve(cwd, entry, basename(binary));
+    if (!isAbsolute(entry) && existsSync(resolve(entry, basename(binary)))) return null;
+    try {
+      accessSync(file, constants.X_OK);
+      if (!statSync(file).isFile()) continue;
+      const target = realpathSync(file);
+      // A shadowing executable cannot simply be skipped: the CLI would still run it.
+      if (!isAbsolute(entry) || dirname(file) === cwd || dirname(target) === cwd || insideRepo(dirname(file)) ||
+          insideRepo(dirname(target))) return null;
+      if (file.includes(launcher) || target.includes(launcher)) continue;
+      return file;
+    } catch {
+      // Missing, dangling or not executable.
+    }
+  }
+}
+
+export async function detectInstallation(
+  binary: string,
+  cwd = process.cwd(),
+  path = process.env.PATH ?? '',
+  check: OmarchyCheck = checkOmarchy,
+): Promise<Installation> {
+  const name = basename(binary);
+  if (name !== 'agy' && name !== 'grok' && name !== 'codex') return { installed: null, source: 'path' };
+  let file = locate(binary, cwd, path);
+  // Reordering a user installation must not conceal an existing shadow or promote a new one.
+  if (binary === 'grok' && file !== null) {
+    const scoped = grokPath(path, cwd);
+    // Version probes run from the plugin, but turns may target a different workspace.
+    if (cwd !== process.cwd() && scoped !== grokPath(path)) return { installed: null, source: 'path' };
+    if (scoped !== path) file = locate(binary, cwd, scoped);
+  }
+  if (file === null) return { installed: null, source: 'path' };
+  if (!isAbsolute(binary)) {
+    const installed = await check(name, file && dirname(file)).catch(() => null);
+    if (installed === false || (installed && file)) return { installed, source: 'omarchy' };
+  }
+  return { installed: Boolean(file), source: 'path' };
+}
+
+export function matchesRelease(provider: string, info: Pick<HarnessAvailability, 'version' | 'acpBridge'>): boolean {
+  if (!Object.hasOwn(SUPPORTED_VERSIONS, provider)) return false;
+  return info.version === SUPPORTED_VERSIONS[provider as keyof typeof SUPPORTED_VERSIONS] &&
+    info.acpBridge === (provider === 'codex' ? 'local-app-server' : undefined);
+}
+
+export function approvalRestrictions(provider: string) {
+  if (provider !== 'codex') return;
+  return {
+    approvalPolicy: 'no-escalation' as const,
+    permissionNotice: 'Requires workspace-write with sandbox networking disabled. Workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed.',
+  };
+}
+
+async function inspectProvider(
+  adapter: HarnessAdapter,
+  probe: InstallationProbe = detectInstallation,
+  cwd = process.cwd(),
+) {
+  try {
+    const installation = await probe(adapter.binary, cwd);
+    if (!installation.installed) return;
+    const info = await adapter.checkAvailability({ cwd });
+    if (!info.available || info.status !== 'available' || info.protocol !== 'acp') return;
+    if (info.provider !== adapter.id || info.binary !== adapter.binary || !matchesRelease(adapter.id, info)) return;
+    return { adapter, info, installation };
+  } catch {
+    // One failed capability check must not hide other verified providers.
+    return;
+  }
+}
+
+export async function inspectProviders(
+  registry: HarnessRegistry, probe?: InstallationProbe, cwd = process.cwd(), exclude?: string,
+) {
+  const adapters = registry.listAdapters().filter(a => a.id !== exclude);
+  const results = await Promise.all(adapters.map(({ id }) => inspectProvider(registry.get(id), probe, cwd)));
+  return results.filter(result => result !== undefined).map(({ adapter, info, installation }) => ({
+    ...info, installation, provider: adapter.id, displayName: adapter.displayName,
+    agentLabel: adapter.agentLabel, protocol: adapter.protocol, launch: adapter.launch,
+    ...approvalRestrictions(adapter.id),
+  }));
+}
+
+async function resolveProvider(
+  registry: HarnessRegistry, provider = DEFAULT_PROVIDER, probe?: InstallationProbe, cwd = process.cwd(),
+) {
+  const adapter = registry.has(provider) ? registry.get(provider) : undefined;
+  const verified = adapter && await inspectProvider(adapter, probe, cwd);
+  if (verified) return verified;
+  const available = await inspectProviders(registry, probe, cwd, adapter?.id);
+  const names = available.map(info => info.agentLabel);
+  throw new UnavailableProvider(names.length ? `Available ACP harnesses: ${names.join(', ')}.` : NONE_AVAILABLE);
+}
+
+export async function selectProvider(
+  registry: HarnessRegistry, provider?: string, probe?: InstallationProbe, cwd?: string,
+) {
+  return (await resolveProvider(registry, provider, probe, cwd)).adapter;
+}
+
+export async function listProviderModels(
+  registry: HarnessRegistry, provider?: string, probe?: InstallationProbe,
+) {
+  const { adapter, info } = await resolveProvider(registry, provider, probe);
+  return { adapter, models: await adapter.listModels(info) };
+}

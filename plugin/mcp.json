@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "factory-byok-extended": {
+      "command": "node",
+      "args": ["${DROID_PLUGIN_ROOT}/bin/mcp-server.mjs"]
+    }
+  }
+}

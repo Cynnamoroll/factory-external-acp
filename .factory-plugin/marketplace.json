@@ -1,0 +1,13 @@
+{
+  "name": "factory-byok-extended",
+  "version": "0.2.0",
+  "description": "Delegate scoped coding work from Factory Droid through Agent Client Protocol (ACP).",
+  "plugins": [
+    {
+      "name": "factory-byok-extended",
+      "source": "./plugin",
+      "version": "0.2.0",
+      "description": "Delegate to installed ACP harnesses. Follow a labeled agent, decide on requests and review edits in Factory."
+    }
+  ]
+}

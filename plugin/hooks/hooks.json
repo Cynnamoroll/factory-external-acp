@@ -1,0 +1,14 @@
+{
+  "PreToolUse": [
+    {
+      "matcher": "Execute",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "\"${DROID_PLUGIN_ROOT}/hooks/check-commit-guard.mjs\"",
+          "timeout": 15
+        }
+      ]
+    }
+  ]
+}
