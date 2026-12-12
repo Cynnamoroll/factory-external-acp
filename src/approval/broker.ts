@@ -1,0 +1,221 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, rmdirSync,
+} from 'node:fs';
+import { createConnection, createServer, type Socket } from 'node:net';
+import { isAbsolute, join, resolve } from 'node:path';
+import { z } from 'zod';
+import type { HarnessPermissionDecision } from '../adapters/types.js';
+import { bindingId } from '../routing/schema.js';
+
+export interface ReviewBinding {
+  workstreamSpaceId: string;
+  orchestratorSessionId: string;
+  workstreamTaskId: string;
+  agentSessionId: string;
+  reviewId: string;
+}
+
+const path = z.string().min(1).max(4096).regex(/^[^\p{Cc}\p{Cf}]+$/u);
+const actionSchema = z.object({
+  provider: z.enum(['antigravity', 'grok']),
+  cwd: path.refine(isAbsolute),
+  kind: z.enum(['execute', 'read', 'edit']),
+  command: path.max(512).optional(),
+  paths: z.array(path).max(16),
+  expiresAt: z.string().datetime(),
+}).refine(a => a.kind === 'execute' ? !!a.command :
+  a.provider === 'antigravity' && !a.command && a.paths.length > 0);
+
+export interface ReviewAction {
+  provider: string;
+  cwd: string;
+  kind: string;
+  command?: string;
+  paths: string[];
+  expiresAt: string;
+}
+
+const unavailable = () => new Error('Review unavailable, expired or not inspected by this owner.');
+const uuid = z.string().uuid();
+
+function reviewPath(root: string, ref: ReviewBinding) {
+  const ids = [ref.workstreamSpaceId, ref.orchestratorSessionId, ref.workstreamTaskId, ref.agentSessionId];
+  if (!isAbsolute(root) || root === '/' || resolve(root) !== root || /[\x00-\x1f$]/.test(root) ||
+      ref.orchestratorSessionId === ref.agentSessionId || !ids.every(id => bindingId.safeParse(id).success) ||
+      !uuid.safeParse(ref.reviewId).success) throw unavailable();
+  const key = createHash('sha256').update(JSON.stringify([...ids, ref.reviewId])).digest('hex');
+  return join(root, 'reviews', key);
+}
+
+function privateDirectory(root: string, directory: string, create: boolean) {
+  for (const dir of [root, join(root, 'reviews'), directory]) {
+    if (create) mkdirSync(dir, { recursive: dir !== directory, mode: 0o700 });
+    const info = lstatSync(dir);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & (dir === root ? 0o022 : 0o077) ||
+        realpathSync(dir) !== dir) throw unavailable();
+  }
+  // Linux limits Unix socket paths to 107 bytes. Keep the directory pinned
+  // while libuv binds/connects, regardless of the plugin data root length.
+  const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  return { fd, prefix: `/proc/self/fd/${fd}` };
+}
+
+function remaining(action: ReviewAction) {
+  const ms = Date.parse(action.expiresAt) - Date.now();
+  if (!(ms > 0 && ms <= 120_000)) throw unavailable();
+  return ms;
+}
+
+function frame(socket: Socket, limit: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let bytes = Buffer.alloc(0);
+    const closed = () => reject(unavailable());
+    const data = (chunk: Buffer) => {
+      if (bytes.length + chunk.length > limit) return void socket.destroy();
+      bytes = Buffer.concat([bytes, chunk]);
+      const end = bytes.indexOf(10);
+      if (end < 0) return;
+      if (end !== bytes.length - 1) return void socket.destroy();
+      socket.off('data', data);
+      socket.off('close', closed);
+      resolve(bytes.toString('utf8', 0, end));
+    };
+    socket.once('close', closed);
+    socket.on('data', data);
+  });
+}
+
+export async function publishReview(
+  root: string, binding: ReviewBinding, action: ReviewAction, signal: AbortSignal, onReady: () => void,
+): Promise<HarnessPermissionDecision> {
+  const server = createServer();
+  let peer: Socket | undefined;
+  let directory: string | undefined;
+  let fd: number | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let deny: () => void = () => {};
+  try {
+    signal.throwIfAborted();
+    const snapshot = actionSchema.parse(action);
+    const key = reviewPath(root, binding);
+    const ms = remaining(snapshot);
+    const channel = privateDirectory(root, key, true);
+    directory = key;
+    fd = channel.fd;
+    const endpoint = join(channel.prefix, randomUUID());
+    return await new Promise<HarnessPermissionDecision>(resolve => {
+      deny = () => resolve('deny');
+      timer = setTimeout(deny, ms);
+      signal.addEventListener('abort', deny, { once: true });
+      server.once('error', deny);
+      server.maxConnections = 1;
+      server.once('connection', socket => {
+        peer = socket;
+        server.close();
+        socket.on('error', deny);
+        const receipt = randomUUID();
+        socket.write(`${JSON.stringify({ receipt, action: snapshot })}\n`);
+        frame(socket, 64).then(reply => {
+          remaining(snapshot);
+          if (signal.aborted || socket.destroyed) throw unavailable();
+          const decision = reply === `${receipt}:allow_once` ? 'allow_once' : reply === `${receipt}:deny` ? 'deny' : null;
+          if (!decision) throw unavailable();
+          socket.end('ok\n');
+          socket.destroySoon();
+          resolve(decision);
+        }).catch(deny);
+      });
+      server.listen(endpoint, () => {
+        try {
+          remaining(snapshot);
+          signal.throwIfAborted();
+          chmodSync(endpoint, 0o600);
+          onReady();
+        } catch { deny(); }
+      });
+    });
+  } catch {
+    return 'deny';
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', deny);
+    if (server.listening) server.close();
+    if (peer && !peer.writableEnded) peer.destroy();
+    if (fd !== undefined) closeSync(fd);
+    if (directory) rmdirSync(directory);
+  }
+}
+
+// The public review reference only locates a private socket. The one-use
+// receipt stays on the inspecting MCP process and is never a tool argument.
+const inspections = new Map<string, {
+  socket: Socket; receipt: string; action: ReviewAction; ownerLifetimeSignal?: AbortSignal;
+}>();
+
+export async function inspectReview(
+  root: string, binding: ReviewBinding, ownerLifetimeSignal?: AbortSignal,
+): Promise<ReviewAction> {
+  let socket: Socket | undefined;
+  let fd: number | undefined;
+  try {
+    ownerLifetimeSignal?.throwIfAborted();
+    const key = reviewPath(root, binding);
+    const current = inspections.get(key);
+    if (current) {
+      remaining(current.action);
+      if (current.socket.destroyed || current.ownerLifetimeSignal !== ownerLifetimeSignal) throw unavailable();
+      return structuredClone(current.action);
+    }
+    const channel = privateDirectory(root, key, false);
+    fd = channel.fd;
+    const names = readdirSync(channel.prefix);
+    if (names.length !== 1) throw unavailable();
+    const endpoint = join(channel.prefix, uuid.parse(names[0]));
+    const info = lstatSync(endpoint);
+    if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 0o077) throw unavailable();
+    const client = createConnection(endpoint);
+    socket = client;
+    const close = () => { client.destroy(); };
+    ownerLifetimeSignal?.addEventListener('abort', close, { once: true });
+    client.once('close', () => ownerLifetimeSignal?.removeEventListener('abort', close));
+    client.on('error', close);
+    client.setTimeout(5000, close);
+    const { receipt, action } = z.object({ receipt: uuid, action: actionSchema })
+      .parse(JSON.parse(await frame(client, 256 * 1024)));
+    client.setTimeout(0);
+    const timer = setTimeout(() => client.destroy(), remaining(action)).unref();
+    inspections.set(key, { socket: client, receipt, action, ownerLifetimeSignal });
+    client.once('close', () => {
+      clearTimeout(timer);
+      if (inspections.get(key)?.socket === client) inspections.delete(key);
+    });
+    client.unref();
+    return structuredClone(action);
+  } catch {
+    socket?.destroy();
+    throw unavailable();
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export async function decideReview(
+  root: string, binding: ReviewBinding, decision: HarnessPermissionDecision, ownerLifetimeSignal?: AbortSignal,
+): Promise<void> {
+  const key = reviewPath(root, binding);
+  const current = inspections.get(key);
+  if (!current || current.ownerLifetimeSignal !== ownerLifetimeSignal || ownerLifetimeSignal?.aborted ||
+      (decision !== 'allow_once' && decision !== 'deny')) throw unavailable();
+  inspections.delete(key);
+  const { socket, receipt, action } = current;
+  try {
+    remaining(action);
+    if (socket.destroyed) throw unavailable();
+    socket.ref().setTimeout(5000);
+    socket.write(`${receipt}:${decision}\n`);
+    if (await frame(socket, 8) !== 'ok') throw unavailable();
+  } finally {
+    socket.destroy();
+  }
+}

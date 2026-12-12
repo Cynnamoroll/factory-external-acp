@@ -7,11 +7,15 @@ import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { createDefaultRegistry, type HarnessRunResult } from '../src/adapters/index.js';
 import { gitChange } from '../src/runner/progress.js';
+import { readSwitchPending, writeSwitch } from '../src/routing/switch-store.js';
+import { createWorkstreamTaskSync } from '../src/workstream/index.js';
 import {
   EDIT_ONLY_PROMPT_PREFIX,
   RunStore,
   executeHarnessRun,
+  type RunRecord,
   type RunnerExecutionResult,
+  type SwitchHooks,
 } from '../src/runner/index.js';
 
 const exec = promisify(execFile);
@@ -183,6 +187,458 @@ describe('guarded ACP turns', () => {
     const disk = await deps.runStore.getRun(result.runId);
     const events = await deps.runStore.readEventLog(result.runId);
     assert.doesNotMatch(JSON.stringify({ disk, events, record: result.record }), /private/);
+  });
+});
+
+describe('conversation model and effort', () => {
+  const neon = { model: 'gemini-4-neon', effort: 'high' };
+
+  it('persists only the request on interruption, then reuses it in a fresh process before confirming it', async (t) => {
+    const { request, registry, deps, runStore } = await fixture(t);
+    registry.run = async (_id, _opts, emit) => {
+      emit?.({ ...base, type: 'init', conversationId });
+      throw new Error('interrupted');
+    };
+    await assert.rejects(executeHarnessRun({ ...request, ...neon, sandbox: true }, deps), /interrupted/);
+    const [first] = await runStore.listRuns();
+    assert.equal(first?.requestedModel, neon.model);
+    assert.equal(first?.requestedEffort, neon.effort);
+    assert.equal(first?.model, undefined);
+    assert.equal(first?.effort, undefined);
+
+    const code = `
+      import { executeHarnessRun, RunStore } from ${JSON.stringify(new URL('../src/runner/index.ts', import.meta.url).href)};
+      import { createDefaultRegistry } from ${JSON.stringify(new URL('../src/adapters/index.ts', import.meta.url).href)};
+      const registry = createDefaultRegistry();
+      registry.run = async (provider, opts) => {
+        const { model, effort, sandbox, onPermission } = opts;
+        console.log(JSON.stringify({ model, effort, sandbox, interactive: !!onPermission }));
+        return { ...${JSON.stringify(success)}, provider, model, effort };
+      };
+      const [baseDir, cwd, conversationId] = process.argv.slice(1);
+      await executeHarnessRun({ provider: 'antigravity', cwd, conversationId, prompt: 'Follow up' },
+        { registry, runStore: new RunStore({ baseDir }) });
+    `;
+    const { stdout } = await exec(process.execPath, [
+      '--import', 'tsx', '--input-type=module', '-e', code, runStore.baseDir, request.cwd, conversationId,
+    ]);
+    assert.deepEqual(JSON.parse(stdout), { ...neon, sandbox: true, interactive: false });
+    const [next] = await runStore.listRuns();
+    assert.equal(next?.model, neon.model);
+    assert.equal(next?.effort, neon.effort);
+    assert.equal(next?.requestedEffort, neon.effort);
+  });
+
+  it('keeps distinct Antigravity variants and rejects conflicting settings before task or provider work', async (t) => {
+    const { request, registry, deps, runStore } = await fixture(t);
+    let dispatched = 0;
+    registry.run = async (_id, opts) => {
+      dispatched++;
+      assert.equal(opts.model, neon.model);
+      assert.equal(opts.effort, neon.effort);
+      assert.ok(!opts.prompt.includes(neon.model));
+      return { ...success, ...neon };
+    };
+    await executeHarnessRun({ ...request, model: 'gemini-4-neon-high' }, deps);
+    await executeHarnessRun({ ...request, conversationId, ...neon }, deps);
+    let starts = 0;
+    for (const change of [
+      { model: 'gemini-4-orchestrator-neon' }, { effort: 'xhigh' }, { model: 'gemini-4-neon-xhigh' },
+      { model: 'gemini-4-neon-high', effort: 'low' },
+    ]) {
+      await assert.rejects(executeHarnessRun({ ...request, conversationId, ...change }, {
+        ...deps, taskSync: { onStart: () => { starts++; } },
+      }), /model|effort/i);
+    }
+    assert.equal(starts, 0);
+    assert.equal(dispatched, 2);
+    assert.equal((await runStore.listRuns()).length, 2);
+  });
+
+  it('keeps a model-only choice without inventing an effort, and isolates providers with the same session ID', async (t) => {
+    const { request, registry, deps } = await fixture(t);
+    const models = { grok: 'grok-4.7', codex: 'gpt-5.4-mini' };
+    registry.run = async (id, opts) => {
+      assert.equal(opts.model, models[id as keyof typeof models]);
+      assert.equal(opts.effort, undefined);
+      assert.equal(opts.onPermission, undefined);
+      return { ...success, provider: id, model: opts.model };
+    };
+    for (const [id, model] of Object.entries(models)) {
+      await executeHarnessRun({ ...request, provider: id, model }, deps);
+    }
+    for (const [id, model] of Object.entries(models)) {
+      const result = await executeHarnessRun({ ...request, provider: id, conversationId }, deps);
+      assert.equal(result.record.model, model);
+      assert.equal(result.record.requestedModel, model);
+      assert.equal(result.record.effort, undefined);
+      await assert.rejects(executeHarnessRun({ ...request, provider: id, conversationId, effort: 'low' }, deps), /effort/i);
+    }
+  });
+
+  it('does not reclassify an older ACP model hint as confirmed', async (t) => {
+    const { request, registry, runStore, deps } = await fixture(t);
+    await runStore.saveRun({
+      ...request, protocol: 'acp', sandbox: false, runId: 'old-acp', conversationId,
+      model: 'gemini-4-neon-high', status: 'success', startedAt: base.timestamp, toolCalls: [],
+      logPath: runStore.getLogPath('old-acp'),
+    });
+    assert.equal((await runStore.getRun('old-acp'))?.model, undefined);
+    registry.run = async (_id, opts) => {
+      assert.equal(opts.model, neon.model);
+      assert.equal(opts.effort, neon.effort);
+      return { ...success, ...neon };
+    };
+    await executeHarnessRun({ ...request, conversationId }, deps);
+  });
+
+  it('retains confirmed defaults across unverified turns and never substitutes a later mismatch', async (t) => {
+    const { request, registry, runStore, deps } = await fixture(t);
+    registry.run = async () => ({ ...success, ...neon });
+    const initial = await executeHarnessRun(request, deps);
+    assert.equal(initial.record.requestedModel, undefined);
+    assert.equal(initial.record.requestedEffort, undefined);
+    assert.equal((await runStore.getRun(initial.runId))?.model, neon.model);
+    for (const confirmation of [{}, { ...neon, effort: 'xhigh' }, { ...neon, model: 'gemini-4-other' }]) {
+      registry.run = async (_id, opts) => {
+        assert.equal(opts.model, neon.model);
+        assert.equal(opts.effort, neon.effort);
+        return { ...success, ...confirmation };
+      };
+      const result = await executeHarnessRun({ ...request, conversationId }, deps);
+      assert.equal(result.status, 'error');
+      assert.equal(result.record.requestedModel, neon.model);
+      assert.equal(result.record.requestedEffort, neon.effort);
+      assert.equal(result.record.model, undefined);
+      assert.equal(result.record.effort, undefined);
+    }
+    await assert.rejects(executeHarnessRun({ ...request, conversationId, effort: 'xhigh' }, deps), /effort/i);
+  });
+
+  it('refuses contradictory stored settings even when the most recent turn matches', async (t) => {
+    const { request, registry, runStore, deps } = await fixture(t);
+    registry.run = async () => ({ ...success, ...neon });
+    const { record } = await executeHarnessRun({ ...request, ...neon }, deps);
+    await runStore.saveRun({
+      ...record, runId: 'older', startedAt: '2020-01-01T01:02:03Z',
+      requestedEffort: 'xhigh', effort: undefined, status: 'running', ownerPid: undefined,
+    });
+    await assert.rejects(executeHarnessRun({ ...request, conversationId, ...neon }, deps), /effort/i);
+  });
+
+  it('saves verified init settings live, keeps them pinned but does not claim them after drift or interruption', async (t) => {
+    const { request, registry, runStore, deps } = await fixture(t);
+    const save = runStore.saveRun.bind(runStore);
+    let live: RunRecord | null | undefined;
+    runStore.saveRun = async (record) => {
+      await save(record);
+      if (record.status === 'running' && record.conversationId) live = await runStore.getRun(record.runId);
+    };
+    registry.run = async (_id, _opts, emit) => {
+      emit?.({ ...base, type: 'init', conversationId, ...neon });
+      return { ...success, status: 'error', error: 'ACP settings changed.' };
+    };
+    const drift = await executeHarnessRun(request, deps);
+    assert.ok(live);
+    assert.equal(live.model, neon.model);
+    assert.equal(live.effort, neon.effort);
+    assert.equal(drift.record.model, undefined);
+    assert.equal(drift.record.effort, undefined);
+    assert.equal(drift.record.requestedEffort, undefined);
+    await assert.rejects(executeHarnessRun({ ...request, conversationId, effort: 'low' }, deps), /effort/i);
+    registry.run = async (_id, opts) => {
+      assert.equal(opts.model, neon.model);
+      assert.equal(opts.effort, neon.effort);
+      return { ...success, ...neon, conversationId: opts.conversationId };
+    };
+    await executeHarnessRun({ ...request, conversationId }, deps);
+    const interrupted = { ...live, ownerPid: undefined, runId: 'lost', conversationId: 'lost-id' };
+    await save(interrupted);
+    const recovered = await runStore.getRun(interrupted.runId);
+    assert.equal(recovered?.status, 'error');
+    assert.equal(recovered?.model, undefined);
+    assert.equal(recovered?.effort, undefined);
+    await executeHarnessRun({ ...request, conversationId: interrupted.conversationId }, deps);
+  });
+
+  it('rejects unsafe request identifiers and strips unsafe confirmations from results and history', async (t) => {
+    const { request, registry, runStore, deps } = await fixture(t);
+    const unsafe = { model: 'unsafe\nmodel', effort: 'unsafe `effort`' };
+    for (const change of [{ model: unsafe.model }, { effort: unsafe.effort }, { effort: 'ultra' }]) {
+      await assert.rejects(executeHarnessRun({ ...request, ...change }, deps), /model|effort/i);
+    }
+    assert.equal((await runStore.listRuns()).length, 0);
+    registry.run = async () => ({ ...success, ...unsafe, status: 'error' });
+    const result = await executeHarnessRun({ ...request, ...neon }, deps);
+    assert.equal(result.record.model, undefined);
+    assert.equal(result.record.effort, undefined);
+    assert.doesNotMatch(JSON.stringify([result, await runStore.listRuns()]), /unsafe/);
+  });
+
+  it('isolates an old unsafe model hint to its own conversation', async (t) => {
+    const { request, runStore, deps } = await fixture(t);
+    const { record } = await executeHarnessRun(request, deps);
+    await runStore.saveRun({
+      ...record, runId: 'old-hint', initialSettings: undefined,
+      conversationId: 'other', model: 'unsafe hint',
+    });
+    await assert.rejects(executeHarnessRun({ ...request, conversationId: 'other' }, deps), /history|model/);
+    const next = await executeHarnessRun({ ...request, conversationId }, deps);
+    assert.equal(next.status, 'success');
+    assert.doesNotMatch(JSON.stringify(await runStore.listRuns()), /unsafe hint/);
+  });
+});
+
+describe('linked next-turn selections', () => {
+  const scope = {
+    orchestratorSessionId: 'owner', agentSessionId: 'wrapper', workstreamSpaceId: 'space', workstreamTaskId: 'TASK-1',
+  };
+  const link = { spaceId: 'space', taskId: 'TASK-1', agentSessionId: 'wrapper' };
+  const original = { model: 'alpha', effort: 'high' };
+  const next = { model: 'beta', effort: 'low' };
+
+  async function linked(t: TestContext) {
+    const { runStore, request, registry, deps } = await fixture(t);
+    const peer = new RunStore({ baseDir: runStore.baseDir });
+    const inspect = () => peer.withSwitchTarget(scope, async target => target);
+    const queue = (settings: { model: string; effort?: string } | null) =>
+      peer.withSwitchTarget(scope, target => writeSwitch(peer.baseDir, target, scope, settings));
+    const switches: SwitchHooks = {
+      scope,
+      read: target => readSwitchPending(runStore.baseDir, target, scope),
+      validate: async () => {},
+    };
+    const calls: unknown[] = [];
+    registry.run = async (provider, opts) => {
+      const { model, effort, mode, sandbox } = opts;
+      calls.push({ model, effort, mode, sandbox });
+      const effective = { provider, conversationId, model, effort: effort ?? 'medium' };
+      await opts.beforePrompt!(effective);
+      return { ...success, ...effective };
+    };
+    const turn = { ...request, ...link };
+    const start = () => executeHarnessRun({ ...turn, ...original, mode: 'plan', sandbox: true }, deps);
+    const resume = { ...turn, conversationId };
+    const follow = () => executeHarnessRun(resume, { ...deps, switches });
+    return { start, resume, follow, queue, inspect, peer, switches, calls, ...deps };
+  }
+
+  it('queues on the first busy prompt, reuses confirmed defaults, and keeps old logs across switches', async t => {
+    const f = await linked(t);
+    const proceed = f.registry.run;
+    f.registry.run = async (...args) => {
+      const result = await proceed(...args);
+      const busy = await f.inspect();
+      assert.equal(busy.busy, true);
+      assert.deepEqual(busy.confirmed, original);
+      await f.queue({ model: next.model });
+      await assert.rejects(f.follow(), /already running/);
+      return result;
+    };
+    const first = await f.start();
+    const old = await readFile(f.runStore.getRunPath(first.runId), 'utf8');
+    assert.equal(first.record.model, original.model);
+    const epoch = (await f.inspect()).epoch;
+    f.registry.run = proceed;
+    const switched = await f.follow();
+    const state = await f.inspect();
+    assert.notEqual(state.epoch, epoch);
+    assert.equal(switched.record.requestedEffort, undefined);
+    assert.equal(switched.record.effort, 'medium');
+    assert.deepEqual(state.confirmed, { model: 'beta', effort: 'medium' });
+    await executeHarnessRun(f.resume, { registry: f.registry, runStore: f.peer });
+    assert.equal((await f.inspect()).consumedRevision, state.consumedRevision);
+    await f.queue(next);
+    await f.follow();
+    assert.deepEqual((await f.inspect()).confirmed, next);
+    await f.queue(original);
+    await f.follow();
+    assert.deepEqual((await f.inspect()).confirmed, original);
+    assert.deepEqual(f.calls, [original, { model: 'beta', effort: undefined }, { model: 'beta', effort: 'medium' },
+      next, original].map(settings => ({ ...settings, mode: 'plan', sandbox: true })));
+    assert.equal(await readFile(f.runStore.getRunPath(first.runId), 'utf8'), old);
+  });
+
+  it('rejects bypass, invalid proof, explicit override and replacement or clear during validation', async t => {
+    const f = await linked(t);
+    await f.start();
+    await f.queue(next);
+    await assert.rejects(executeHarnessRun(f.resume, { registry: f.registry, runStore: f.peer }), /verified wrapper/);
+    await assert.rejects(executeHarnessRun({ ...f.resume, ...original }, { ...f, switches: f.switches }), /override/);
+    f.switches.validate = async () => { throw new Error('unverified'); };
+    await assert.rejects(f.follow(), /unverified/);
+    for (const changed of [next, null]) {
+      f.switches.validate = () => f.queue(changed);
+      await assert.rejects(f.follow(), /changed/);
+    }
+    assert.equal(f.calls.length, 1);
+    assert.equal((await f.runStore.listRuns()).length, 1);
+    assert.equal((await f.inspect()).consumedRevision, undefined);
+  });
+
+  for (const race of ['replace', 'clear', 'cancel']) {
+    it(`leaves linked task and activity untouched on ${race} before switch claim`, async t => {
+      const f = await linked(t);
+      await f.start();
+      await f.queue(next);
+      const stop = new AbortController();
+      const initial = new Map([
+        ['tasks/TASK-1/task.json', JSON.stringify({
+          id: 'TASK-1', title: 'Parser', status: 'in_review', stage: 'antigravity-completed',
+          fields: { last_run_status: 'success', ...original },
+        })],
+        ['tasks/TASK-1/harness-run.md', 'Previous turn completed.'],
+      ]);
+      const docs = new Map(initial);
+      const sync = createWorkstreamTaskSync({ ...link, spaceOptions: {
+        execCommand: async (_cmd, args) => {
+          const path = args[2] === 'get' ? args[args.indexOf('--path') + 1]! : args[4]!;
+          if (args[2] === 'write') docs.set(path, await readFile(args[args.indexOf('--file') + 1]!, 'utf8'));
+          const reply = args[2] === 'get' ? { id: path, version: '1', path, body: docs.get(path) }
+            : { documentId: path, version: '2' };
+          return { exitCode: 0, stderr: '', stdout: JSON.stringify(reply) };
+        },
+      } });
+      f.switches.validate = async () => {
+        if (race === 'cancel') stop.abort();
+        else await f.queue(race === 'clear' ? null : original);
+      };
+      await assert.rejects(executeHarnessRun({ ...f.resume, signal: stop.signal }, { ...f, taskSync: sync.hooks }),
+        race === 'cancel' ? /aborted/i : /changed/);
+      assert.deepEqual(docs, initial);
+      assert.equal(f.calls.length, 1);
+      assert.equal((await f.runStore.listRuns()).length, 1);
+      const pending = await f.switches.read(await f.inspect());
+      assert.equal(pending?.model, race === 'cancel' ? next.model : race === 'replace' ? original.model : undefined);
+    });
+  }
+
+  it('releases the switch lock before sync and closes a claimed attempt on task binding failure', async t => {
+    const f = await linked(t);
+    await f.start();
+    await f.queue(next);
+    let failed: RunnerExecutionResult | undefined;
+    await assert.rejects(executeHarnessRun(f.resume, { ...f, taskSync: {
+      async onStart() {
+        assert.deepEqual((await f.inspect()).applying, next);
+        await f.queue(original);
+        throw new Error('Task unavailable.');
+      },
+      onError(_ctx, _error, result) { failed = result; },
+    } }), /Task unavailable/);
+    assert.equal(failed?.status, 'error');
+    assert.equal((await f.inspect()).busy, false);
+    assert.equal((await f.inspect()).uncertain, true);
+    assert.equal(f.calls.length, 1);
+  });
+
+  it('keeps a later request queued during application and after a verified cancellation', async t => {
+    const f = await linked(t);
+    await f.start();
+    await f.queue(next);
+    const proceed = f.registry.run;
+    f.registry.run = async (...args) => {
+      const applying = await f.inspect();
+      assert.deepEqual(applying.confirmed, original);
+      assert.deepEqual(applying.applying, next);
+      await f.queue(original);
+      const result = await proceed(...args);
+      const ready = await f.inspect();
+      assert.equal(ready.epoch, applying.epoch);
+      assert.equal(ready.applying, undefined);
+      assert.deepEqual(ready.confirmed, next);
+      return { ...result, status: 'cancelled' };
+    };
+    assert.equal((await f.follow()).status, 'cancelled');
+    assert.equal((await f.inspect()).uncertain, false);
+    f.registry.run = proceed;
+    assert.equal((await f.follow()).record.model, original.model);
+  });
+
+  it('never applies a choice queued after the current follow-up snapshot or replays a spent revision', async t => {
+    const f = await linked(t);
+    await f.start();
+    const current = await executeHarnessRun(f.resume, { ...f, taskSync: { onStart: () => f.queue(next) } });
+    assert.equal(current.record.model, original.model);
+    const pending = await f.switches.read(await f.inspect());
+    assert.ok(pending);
+    assert.equal((await f.follow()).record.model, next.model);
+    await f.queue(original);
+    await f.follow();
+    f.switches.read = async () => pending;
+    await assert.rejects(f.follow(), /pending switch/);
+    assert.equal(f.calls.length, 4);
+  });
+
+  it('recovers a dead applying worker without retry, and rejects an uncommitted confirmation', async t => {
+    const f = await linked(t);
+    await f.start();
+    await f.queue(next);
+    let attempt: RunRecord | null = null;
+    const save = f.runStore.saveRun.bind(f.runStore);
+    f.runStore.saveRun = async record => {
+      if (record.status === 'running' && record.model === next.model) throw new Error('storage unavailable');
+      await save(record);
+      if (record.status === 'running') attempt = await f.peer.getRun(record.runId);
+    };
+    await assert.rejects(f.follow(), /storage unavailable/);
+    assert.deepEqual((await f.inspect()).confirmed, original);
+    const interrupted = attempt as RunRecord | null;
+    assert.ok(interrupted?.selection?.revision);
+    await save({ ...interrupted, ownerPid: 0 });
+    const state = await f.inspect();
+    assert.equal(state.uncertain, true);
+    assert.equal(state.busy, false);
+    assert.deepEqual(state.confirmed, original);
+    await assert.rejects(f.follow(), /uncertain/i);
+    await f.queue(original);
+    assert.equal((await f.follow()).record.model, original.model);
+  });
+
+  it('does not promote a failed attempt, partial init or mere result, and requires explicit recovery', async t => {
+    const f = await linked(t);
+    await f.start();
+    const proceed = f.registry.run;
+    for (const scenario of ['before-init', 'partial', 'unverified-result', 'drift']) {
+      await f.queue(next);
+      f.registry.run = async (provider, opts, emit) => {
+        if (scenario === 'before-init') throw new Error('interrupted');
+        if (scenario === 'partial') await opts.beforePrompt!({ provider, conversationId, model: 'beta' });
+        emit?.({ ...base, type: 'init', conversationId, ...next });
+        if (scenario === 'unverified-result') return { ...success, ...next };
+        await opts.beforePrompt!({ provider, conversationId, ...next });
+        await f.queue({ model: 'stale' });
+        return { ...success, status: 'error', error: 'settings changed' };
+      };
+      if (scenario === 'before-init' || scenario === 'partial') await assert.rejects(f.follow(), /interrupted|verify/);
+      else assert.equal((await f.follow()).status, 'error');
+      const state = await f.inspect();
+      assert.equal(state.uncertain, true);
+      assert.deepEqual(state.confirmed, scenario === 'drift' ? next : original);
+      await assert.rejects(f.follow(), /uncertain/i);
+      f.registry.run = proceed;
+      await f.queue(original);
+      await f.follow();
+      assert.equal((await f.inspect()).uncertain, false);
+    }
+  });
+
+  it('rejects ambiguous, missing, cross-linked and forked histories rather than using the latest request', async t => {
+    const f = await linked(t);
+    await assert.rejects(f.inspect(), /one linked/);
+    const { record } = await f.start();
+    await f.queue(next);
+    const switched = await f.follow();
+    const duplicate = { ...switched.record, runId: 'duplicate' };
+    await f.runStore.saveRun(duplicate);
+    await assert.rejects(f.inspect(), /switch history/);
+    await assert.rejects(f.follow(), /switch history/);
+    await f.runStore.saveRun({ ...record, runId: 'duplicate', conversationId: 'second' });
+    await assert.rejects(f.inspect(), /one linked/);
+    await f.runStore.saveRun({ ...record, runId: 'duplicate', taskId: 'other' });
+    await assert.rejects(f.inspect(), /history|Workstream/);
+    await f.runStore.saveRun({ ...record, runId: 'duplicate', conversationId: undefined, status: 'running', ownerPid: process.pid });
+    await assert.rejects(f.inspect(), /one linked/);
   });
 });
 

@@ -35,6 +35,11 @@ function assertMentions(content: string | undefined, ...terms: string[]) {
   for (const term of terms) assert.ok(content.includes(term), `Missing ${term}`);
 }
 
+async function readGuide() {
+  const parts = await Promise.all(['README.md', 'docs/reference.md'].map(path => readFile(join(repoRoot, path), 'utf8')));
+  return parts.join('\n');
+}
+
 describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () => {
   it('validates marketplace.json and plugin.json manifests', async () => {
     const marketplace = await readJson('.factory-plugin/marketplace.json');
@@ -47,46 +52,96 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
 
     const pluginManifest = await readJson('plugin/.factory-plugin/plugin.json');
     assert.equal(pluginManifest.name, 'factory-byok-extended');
-    assert.equal(pluginManifest.version, '0.2.0');
+    assert.equal(pluginManifest.version, '0.5.0');
+    assert.equal((await readJson('package.json')).version, pluginManifest.version);
     assert.equal(marketplace.version, pluginManifest.version);
     assert.equal(plugins[0]!.version, pluginManifest.version);
     assert.equal(plugins[0]!.description, pluginManifest.description);
     assert.ok(typeof pluginManifest.description === 'string');
-    assertMentions(pluginManifest.description, 'installed ACP harnesses');
+    assertMentions(pluginManifest.description, 'installed ACP harnesses', 'model and effort',
+      'Switch models on the next turn', 'orchestrator or human review');
     assert.doesNotMatch(JSON.stringify([marketplace, pluginManifest]), /antigravity|grok|codex|setup/i);
     assert.ok(Array.isArray(pluginManifest.keywords) && pluginManifest.keywords.length > 0);
   });
 
   it('validates plugin/mcp.json and plugin/hooks/hooks.json and bundled artifacts', async () => {
     const mcp = await readJson('plugin/mcp.json');
-    const servers = mcp.mcpServers as Record<string, { command: string; args: string[] }>;
+    const servers = mcp.mcpServers as Record<string, {
+      command: string;
+      args: string[];
+      env: Record<string, string>;
+    }>;
     assert.ok(servers && servers['factory-byok-extended']);
     assert.equal(servers['factory-byok-extended']!.command, 'node');
     assert.deepEqual(servers['factory-byok-extended']!.args, [
       '${DROID_PLUGIN_ROOT}/bin/mcp-server.mjs',
     ]);
+    assert.deepEqual(servers['factory-byok-extended']!.env, {
+      FBE_ROUTE_DATA: '${DROID_PLUGIN_DATA}',
+    });
 
     const hooks = await readJson('plugin/hooks/hooks.json');
-    assert.deepEqual(Object.keys(hooks), ['PreToolUse']);
-    const preToolUse = hooks.PreToolUse as Array<{
-      matcher: string;
-      hooks: Array<{ type: string; command: string; timeout: number }>;
-    }>;
-    assert.ok(Array.isArray(preToolUse) && preToolUse.length === 1);
-    assert.equal(preToolUse[0]!.matcher, 'Execute');
-    assert.ok(
-      preToolUse[0]!.hooks.some(
-        (h) =>
-          h.type === 'command' &&
-          h.command.includes('${DROID_PLUGIN_ROOT}/hooks/check-commit-guard.mjs'),
-      ),
-    );
+    assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart', 'UserPromptSubmit']);
+    const pre = hooks.PreToolUse as Array<{ matcher: string; hooks: unknown[] }>;
+    assert.deepEqual(pre.filter(group => group.matcher === 'Execute'), [{
+      matcher: 'Execute',
+      hooks: [{
+        type: 'command',
+        command: '"${DROID_PLUGIN_ROOT}/hooks/check-commit-guard.mjs"',
+        timeout: 15,
+      }],
+    }]);
 
     await Promise.all([
       access(join(repoRoot, 'plugin', 'bin', 'mcp-server.mjs')),
       access(join(repoRoot, 'plugin', 'bin', 'cli.mjs')),
       access(join(repoRoot, 'plugin', 'hooks', 'check-commit-guard.mjs')),
     ]);
+  });
+
+  it('checks each Script or MCP owner and wrapper operation exactly once and no unrelated tools', async () => {
+    const hooks = await readJson('plugin/hooks/hooks.json');
+    const pre = hooks.PreToolUse as Array<{ matcher: string; hooks: unknown[] }>;
+    const groups = pre.filter(group => group.matcher !== 'Execute');
+    const matches = (name: string) => groups.filter(({ matcher }) => new RegExp(matcher).test(name));
+    for (const prefix of ['factory-byok-extended__', 'factory-byok-extended___', 'mcp__factory-byok-extended__']) {
+      for (const tool of ['harness_route', 'harness_permissions', 'harness_switch', 'harness_run', 'harness_continue']) {
+        const name = prefix + tool;
+        assert.equal(matches(name).length, 1, name);
+        assert.equal(matches(`other-${name}`).length, 0);
+        assert.equal(matches(`${name}_other`).length, 0);
+      }
+      for (const tool of ['list', 'models', 'wait', 'status', 'cancel', 'decide', 'audit_git']) {
+        assert.equal(matches(`${prefix}harness_${tool}`).length, 0);
+      }
+    }
+    for (const name of ['Execute', 'Task', 'SpawnAgent', 'Script', 'harness_route', 'harness_run',
+      'another-plugin__harness_route', 'factory-byok-extended_harness_route',
+      'factory-byok-extended____harness_run', 'mcp__factory-byok-extended___harness_run']) {
+      assert.equal(matches(name).length, 0, name);
+    }
+    assert.equal(groups.length, 1);
+    assert.match(groups[0]!.matcher, /^\^.*\$$/);
+    assert.deepEqual(groups[0]!.hooks, [{
+      type: 'command',
+      command: 'node "${DROID_PLUGIN_ROOT}/hooks/route-context.mjs"',
+      timeout: 2,
+      onFailure: 'block',
+    }]);
+  });
+
+  it('adds advisory context reminders at startup, resume, compaction and prompt submission, not clear', async () => {
+    const hooks = await readJson('plugin/hooks/hooks.json');
+    const reminders = [{
+      type: 'command',
+      command: 'node "${DROID_PLUGIN_ROOT}/hooks/route-context.mjs"',
+      timeout: 2,
+    }];
+    assert.deepEqual(hooks.UserPromptSubmit, [{ hooks: reminders }]);
+    assert.deepEqual(hooks.SessionStart, [{ matcher: '^(startup|resume|compact)$', hooks: reminders }]);
+    const build = await readFile(join(repoRoot, 'scripts/build-bundles.mjs'), 'utf8');
+    assertMentions(build, 'src/hooks/route-context.ts', 'plugin/hooks/route-context.mjs');
+    await access(join(repoRoot, 'src/hooks/route-context.ts'));
   });
 
   it('exposes only generic commands and one worker, with no provider shortcuts or installers', async () => {
@@ -102,19 +157,116 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       assert.doesNotMatch(content, /antigravity|grok|codex|setup|install/i);
       if (name === 'harness-stop.md') {
         assertMentions(content, 'harness_cancel', 'harness_wait');
-        assert.doesNotMatch(content, /harness_(run|continue|decide)/);
+        assert.doesNotMatch(content, /harness_(run|continue|decide|permissions|switch)/);
         continue;
       }
       assertMentions(content, 'harness_list', 'only available names',
         'No supported ACP harnesses are available.', 'without prompting, switching or invoking');
       if (name === 'harness-models.md') {
-        assertMentions(content, 'defaultProvider', 'harness_models');
-        assert.doesNotMatch(content, /harness_(run|continue)/);
+        assertMentions(content, 'defaultProvider', 'harness_models', 'advertised effort');
+        assert.doesNotMatch(content, /harness_(run|continue|route|permissions|switch)/);
       } else {
         assertMentions(content, 'agentLabel', 'SpawnAgent', 'taskId', 'session_id', 'UpdateTask',
-          'Contribution exception');
+          'Contribution exception', 'harness_route', 'one-task override', 'harness_permissions',
+          'human review', 'orchestrator review (default)', 'A message is never consent',
+          'harness_switch', 'next explicit follow-up', 'Workstream default unchanged');
       }
     }
+  });
+
+  it('keeps installation, same-thread examples and essential limits on the front page', async () => {
+    const readme = await readFile(join(repoRoot, 'README.md'), 'utf8');
+    assertMentions(readme, 'Factory Droid', 'Linux x86-64', 'Node.js 22+', 'Git', 'authorized CLI',
+      `Antigravity ${SUPPORTED_VERSIONS.antigravity}`, `unified Grok Build ${SUPPORTED_VERSIONS.grok}`,
+      `Codex ${SUPPORTED_VERSIONS.codex}`, 'droid plugin marketplace add "$PWD"',
+      'droid plugin install factory-byok-extended@factory-byok-extended --scope user',
+      '/harness', '/harness-models grok', '/harness-stop', 'Factory UI limitation',
+      'model picker can’t change the external model', 'Droid wrapper', 'identifies the harness, not the model',
+      'Use neon high for all subagents', 'Use Grok 4.7 for this task only',
+      'Switch the parser agent to Grok 4.6 on its next turn', 'same agent', 'doesn’t interrupt',
+      'Ask me about ACP requests in this Workstream', 'trusted workspace', 'without asking Factory',
+      'personal local use only', 'no escalation', 'blocked actions can’t be approved');
+    assert.doesNotMatch(readme, /harness_\w+|pnpm test|^\|/m);
+    for (const path of ['docs/reference.md', 'docs/tos-safety.md', 'docs/adding-adapters.md']) {
+      assertMentions(readme, `](${path})`);
+      await access(join(repoRoot, path));
+    }
+  });
+
+  it('covers standing preferences, overrides and ordinary new Workstream assignments', async () => {
+    const [rules, guide, skill] = await Promise.all([
+      readFile(join(repoRoot, 'AGENTS.md'), 'utf8'),
+      readGuide(),
+      readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
+    ]);
+    for (const content of [rules, guide, skill]) {
+      assertMentions(content, 'Use neon high for all subagents', 'harness_route', 'same machine',
+        'requested and confirmed', 'native', 'resume');
+    }
+    assertMentions(guide, 'Split the parser and tests between two agents', 'Use Grok 4.7 for this task only',
+      'Clear the subagent preference', 'private local storage', 'Factory UI limitation',
+      'supplementary `PreToolUse`', 'linked `harness_run` and `harness_continue`', "doesn't authenticate direct MCP clients");
+    assertMentions(parseFrontmatter(skill).description, 'subagent model and effort',
+      'before any new Workstream coding handoff', 'even without a harness name');
+    const preferences = skill.split('## Workstream model preferences')[1]?.split('## Contribution exception')[0];
+    assertMentions(preferences, '`set`', '`show`', '`clear`', '`resolve`', 'orchestratorSessionId',
+      'workstreamSpaceId', 'direct human instruction', 'never raw prompts', 'not a task',
+      'model: "neon", effort: "high"', 'gemini-4-neon', 'Neon XHigh', 'Orchestrator Neon',
+      'ambiguous', 'choices', 'one-task', 'grok-4.7', 'never silently drop effort', 'required native tools');
+  });
+
+  it('queues changes only for an identified thread, separate from defaults and active work', async () => {
+    const [rules, skill, adapters, safety] = await Promise.all([
+      readFile(join(repoRoot, 'AGENTS.md'), 'utf8'),
+      readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
+      readFile(join(repoRoot, 'docs/adding-adapters.md'), 'utf8'),
+      readFile(join(repoRoot, 'docs/tos-safety.md'), 'utf8'),
+    ]);
+    assertMentions(parseFrontmatter(skill).description, 'switch models or effort');
+    const owner = skill.split('## Next-turn switches')[1]?.split('## Workstream permission review')[0];
+    assertMentions(owner, 'Switch the parser agent to Neon High', 'working or idle',
+      'Only the verified Workstream orchestrator', 'harness_switch', 'direct human instruction',
+      'ReadTask', 'ListAgents', 'Clarify ambiguous targets', 'workstreamSpaceId', 'orchestratorSessionId',
+      'workstreamTaskId', 'agentSessionId', 'action: "show"', 'status: "current"', 'busy',
+      '`revision` as `expectedRevision`', 'action: "set"', 'action: "clear"', 'stale',
+      'confirmed', 'applying', 'pending', 'cleared', 'queued', 'ambiguous', 'choices',
+      'Workstream default', 'starts no work', 'terminal and audited', 'next explicit follow-up',
+      'transfer approvals', 'Keep IDs and revisions private');
+    assert.doesNotMatch(owner!, /harness_(route|run|continue)|conversationId|runId|SpawnAgent/);
+    assertMentions(rules, 'harness_switch', 'expectedRevision', 'never interrupts an active turn');
+    assertMentions(adapters, 'harness_switch', 'same session', 'permission wait', 'before');
+    assertMentions(safety, 'next-turn switch', 'permissions', 'other threads unchanged', 'explicit recovery');
+  });
+
+  it('requires explicit recovery and leaves pending application to the verified continuation', async () => {
+    const skill = await readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8');
+    const owner = skill.split('## Next-turn switches')[1]?.split('## Workstream permission review')[0];
+    assertMentions(owner, 'pending model first', 'otherwise the confirmed model',
+      'refuse while applying or uncertain', 'Never carry old effort', 'vendor reset',
+      'stop work until the user explicitly chooses', 'recovery: true', 'revalidation',
+      'Never report a queued choice as confirmed');
+    const continuation = skill.split('4. Use `harness_continue`')[1]?.split('## Handle each response')[0];
+    assertMentions(continuation, 'Do not send `handoff`, `model` or `effort`', 'fresh wrapper verification',
+      'same session before sending work', 'later turns', 'last verified settings', 'Stop on mismatch');
+  });
+
+  it('binds a separate handoff per task and uses confirmed settings, not prompt text or the picker', async () => {
+    const [skill, worker] = await Promise.all([
+      readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
+      readFile(join(repoRoot, 'plugin/droids/harness-worker.md'), 'utf8'),
+    ]);
+    const orchestration = skill.split('## Native Factory Agents Pane')[1]?.split('## Start or continue')[0];
+    assertMentions(orchestration, 'Resolve before naming the task', 'action: "resolve"',
+      '`workstreamTaskId` before `SpawnAgent`', 'orchestratorSessionId', 'routeId',
+      'Bind each parallel task separately', 'Never put handoff IDs in an external prompt',
+      'Never launch a duplicate native worker');
+    const turns = skill.split('## Start or continue')[1]?.split('## Handle each response')[0];
+    assertMentions(turns, 'handoff: {orchestratorSessionId, routeId}', 'Do not send `handoff`',
+      'requestedModel', 'requestedEffort', '`model` and `effort` for confirmed values',
+      'model-only request needs no effort selector', 'supportedEfforts', 'defaultEffort',
+      'Stop on mismatch or reported drift');
+    assertMentions(worker, 'Never manage', '`handoff`', '`model`', '`effort`', 'never in the external prompt',
+      'On `harness_continue` omit `handoff`', 'requested and confirmed');
   });
 
   it('routes natural requests to a linked ACP wrapper and preserves conversation ownership', async () => {
@@ -136,17 +288,17 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
   });
 
   it('checks the real task link before forwarding and keeps the full binding on resume', async () => {
-    const [skill, worker, readme] = await Promise.all([
+    const [skill, worker, guide] = await Promise.all([
       readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
       readFile(join(repoRoot, 'plugin/droids/harness-worker.md'), 'utf8'),
-      readFile(join(repoRoot, 'README.md'), 'utf8'),
+      readGuide(),
     ]);
     const routing = skill.split('## Contribution exception')[0];
     assertMentions(routing, 'ReadTask', 'links', 'session_id', 'ListAgents', 'before forwarding',
       'ambiguous', 'missing or mismatched');
     assertMentions(skill, 'Never guess among attached spaces', 'stop before delegation',
       'on every linked `harness_run` and `harness_continue`');
-    for (const content of [skill, worker, readme]) {
+    for (const content of [skill, worker, guide]) {
       assertMentions(content, 'workstreamSpaceId', 'workstreamTaskId', 'agentSessionId',
         'Shared File Space notice', 'sandbox', 'addDirs');
     }
@@ -156,7 +308,38 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'mode', 'harness_status', 'spaceId', 'taskId');
   });
 
-  it('keeps one-shot decisions and cancellation tied to the owning wrapper', async () => {
+  it('separates owner-only inspection and one-time decisions from wrapper notifications', async () => {
+    const [rules, reference, skill, safety, adapters] = await Promise.all([
+      'AGENTS.md', 'docs/reference.md', 'plugin/skills/external-harness/SKILL.md', 'docs/tos-safety.md', 'docs/adding-adapters.md',
+    ].map(path => readFile(join(repoRoot, path), 'utf8')));
+    for (const content of [rules, reference, skill, safety, adapters]) {
+      assertMentions(content?.toLowerCase(), 'orchestrator', 'human review', 'linked interactive wrapper', 'standalone');
+    }
+    assertMentions(reference, 'with or without a model preference',
+      'A message is never consent', 'at most 120 seconds', 'single-use proof', 'same OS user');
+    const table = reference!.split('| MCP tools | Role |')[1]!.split('\n\n')[0]!;
+    assert.deepEqual(table.match(/harness_\w+/g)?.sort(), [
+      'harness_audit_git', 'harness_cancel', 'harness_continue', 'harness_decide', 'harness_list',
+      'harness_models', 'harness_permissions', 'harness_route', 'harness_run', 'harness_status', 'harness_switch', 'harness_wait',
+    ]);
+    assertMentions(parseFrontmatter(skill!).description, 'ACP permission review');
+    const owner = skill!.split('## Workstream permission review')[1]!.split('## Workstream model preferences')[0]!;
+    assertMentions(owner, 'Only the verified orchestrator', 'harness_permissions', 'workstreamSpaceId',
+      'orchestratorSessionId', 'action: "show"', 'action: "set"', 'direct human instruction',
+      'mode: "human"', 'mode: "orchestrator"', 'ReadTask', 'ListAgents', 'workstreamTaskId',
+      'agentSessionId', 'reviewId', 'action: "inspect"', 'status: "pending"', 'expiresAt', 'cwd',
+      'command', 'paths', 'same MCP connection', 'action: "decide"', 'decision: "allow_once"',
+      'decision: "deny"', 'submitted, not executed');
+    assert.ok(owner.indexOf('action: "inspect"') < owner.indexOf('action: "decide"'));
+    const wrapper = skill!.split('**Linked wrapper,')[1]!.split('**Human review only**')[0]!;
+    assertMentions(wrapper, 'approvalMode: "orchestrator"', 'reviewId', 'expiresAt', 'SendMessage',
+      'not a grant', 'never request details', 'bounded `harness_wait', 'Never self-approve');
+    assert.doesNotMatch(wrapper, /AskUser|allow_once/);
+    assertMentions(skill, 'at most 120 seconds', 'switch reviewers on failure', 'replay automatically');
+    assertMentions(safety, 'destructive actions', 'publication', 'purchases', 'separate human authorization');
+  });
+
+  it('keeps human decisions and cancellation tied to the owning wrapper', async () => {
     const skill = await readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8');
     assertMentions(skill, 'interactive: true', 'permission_required', 'permission.expiresAt',
       'AskUser', 'Allow once', 'Deny', 'allow_once', 'deny', 'Never offer forbidden Git',
@@ -173,7 +356,8 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'No supported ACP harnesses are available.', 'without prompting, switching or invoking',
       'interactive: false', 'Never call `AskUser`', 'interactive parent', 'harness_continue',
       'harness_cancel', 'harness_audit_git');
-    assert.doesNotMatch(worker, /interactive:\s*true|allow_once|harness_decide|antigravity|grok|codex/i);
+    assertMentions(worker, 'even in a linked Workstream', 'Never manage review mode');
+    assert.doesNotMatch(worker, /interactive:\s*true|allow_once|harness_decide|harness_permissions|antigravity|grok|codex/i);
   });
 
   it('limits a non-interactive denial handoff to an optional safe live description', async () => {
@@ -190,13 +374,13 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
   });
 
   it('separates the no-escalation policy and guard logging from one-time approval and Git audit', async () => {
-    const [rules, readme, skill, worker] = await Promise.all([
+    const [rules, guide, skill, worker] = await Promise.all([
       readFile(join(repoRoot, 'AGENTS.md'), 'utf8'),
-      readFile(join(repoRoot, 'README.md'), 'utf8'),
+      readGuide(),
       readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
       readFile(join(repoRoot, 'plugin/droids/harness-worker.md'), 'utf8'),
     ]);
-    for (const content of [rules, readme, skill, worker]) {
+    for (const content of [rules, guide, skill, worker]) {
       assertMentions(content, 'acpBridge: "local-app-server"', 'approvalPolicy: "no-escalation"',
         'permissionNotice', 'interactive: false', 'start, resume and every turn', '`workspace-write`',
         'sandbox network access disabled', 'all granular approval categories disabled',
@@ -204,7 +388,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
         '“no attempts logged”, not “no attempts”');
       assert.doesNotMatch(content, /`untrusted`|all use the same workflow for edits, one-time decisions/i);
     }
-    for (const content of [rules, readme, skill]) {
+    for (const content of [rules, guide, skill]) {
       assertMentions(content, 'Codex has no escalation approvals', 'Antigravity and Grok only',
         'builds and tests', 'interception separately', 'For Grok, only strictly verified command requests');
       assert.match(content, /read and edit requests (?:are denied )?without prompting/i);
@@ -221,12 +405,12 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
   });
 
   it('routes supported Codex through discovery and the local bridge, never by default or contribution', async () => {
-    const [rules, readme, skill] = await Promise.all([
+    const [rules, guide, skill] = await Promise.all([
       readFile(join(repoRoot, 'AGENTS.md'), 'utf8'),
-      readFile(join(repoRoot, 'README.md'), 'utf8'),
+      readGuide(),
       readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
     ]);
-    for (const content of [rules, readme, skill]) {
+    for (const content of [rules, guide, skill]) {
       assertMentions(content, '[Codex]', 'codex app-server --stdio', 'JSON-RPC', 'native ACP',
         'project-owned local bridge', "Factory's native BYOK",
         'App Server help', '`--stdio`', 'weaker');
@@ -234,7 +418,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       assert.doesNotMatch(content, /--scope (?:project|local|system)|Codex (?:stays )?unavailable until|only after the pilot/i);
     }
     assertMentions(rules, 'Codex is an approved provider', 'user-scope installation only', 'No `codex exec`');
-    assertMentions(readme, 'Ask Codex', '/harness codex', '--scope user', 'never defaults',
+    assertMentions(guide, 'Ask Codex', '/harness codex', '--scope user', 'never defaults',
       'The bridge denies every permission request', 'no **Allow once**');
     const routing = skill.split('## Contribution exception')[0];
     assertMentions(routing, 'Ask Codex', '`codex` (`[Codex]`)', 'Use it only when `harness_list`', 'never a contribution',
@@ -243,12 +427,12 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
   });
 
   it('keeps standing rules and the user guide aligned with the release boundaries', async () => {
-    const [rules, readme, skill] = await Promise.all([
+    const [rules, guide, skill] = await Promise.all([
       readFile(join(repoRoot, 'AGENTS.md'), 'utf8'),
-      readFile(join(repoRoot, 'README.md'), 'utf8'),
+      readGuide(),
       readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
     ]);
-    for (const content of [rules, readme, skill]) {
+    for (const content of [rules, guide, skill]) {
       assertMentions(content, 'exact latest stable upstream Linux x86-64 CLI versions at plugin release',
         `Antigravity ${SUPPORTED_VERSIONS.antigravity}`, `unified Grok Build ${SUPPORTED_VERSIONS.grok}`,
         `Codex ${SUPPORTED_VERSIONS.codex}`, 'user-managed installations', 'offline',
@@ -261,11 +445,11 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
         'Grok has no mode selector');
       assert.doesNotMatch(content, /\[(?:Claude|Copilot)\]|planned only|(?:^|[\s`])\/(?:antigravity|grok|codex)\b|omarchy install|setup/i);
     }
-    for (const content of [rules, readme]) {
+    for (const content of [rules, guide]) {
       assertMentions(content, 'github.com/e2e-inc/e2e', 'pnpm test:e2e', 'Omarchy', 'PATH');
     }
     assertMentions(skill, 'Never switch providers', 'explicit `provider`', 'cancelled', 'end_turn');
-    assertMentions(readme, 'pilot passed with no grants', 'not the installed plugin or full release',
+    assertMentions(guide, 'pilot passed with no grants', 'not the installed plugin or full release',
       'temporary guard log had no entry', 'exit code 126', 'exact guard diagnostic',
       '/harness antigravity', '/harness grok', '/harness-stop', 'Allow once', 'Deny', 'Ready for review',
       'without asking Factory', 'not a rollback', 'harness_cancel');

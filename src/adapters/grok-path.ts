@@ -30,8 +30,17 @@ function trusted(file: string, home: string, cwd: string): boolean {
   }
 }
 
-// Keep the Git guard and account dispatcher first. Only change the dispatcher's
-// lookup of the user installation when a system Grok would otherwise win.
+function sameFile(a: string, b: string): boolean {
+  try {
+    const left = statSync(a, { bigint: true });
+    const right = statSync(b, { bigint: true });
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
+}
+
+// Keep the Git guard, account dispatcher and trusted aliases ahead of the user installation.
 export function grokPath(path = process.env.PATH ?? '', cwd = process.cwd(), home = homedir()): string {
   if (!isAbsolute(home) || home !== resolve(home) || home === '/') return path;
   const entries = path.split(delimiter);
@@ -41,7 +50,13 @@ export function grokPath(path = process.env.PATH ?? '', cwd = process.cwd(), hom
   const first = entries.findIndex(dir => executable(resolve(cwd, dir, 'grok')));
   if (entries[first] !== dispatcher) return path;
   const system = entries.findIndex((dir, index) => index > first && (dir === '/usr/bin' || dir === '/bin'));
-  if (system < 0 || entries.slice(first + 1, system).some(dir => executable(resolve(cwd, dir, 'grok')))) return path;
-  if (!trusted(join(dispatcher, 'grok'), home, cwd) || !trusted(join(user, 'grok'), home, cwd)) return path;
+  if (system < 0 || entries.slice(0, system).includes(user)) return path;
+  const binary = join(user, 'grok');
+  if (!trusted(join(dispatcher, 'grok'), home, cwd) || !trusted(binary, home, cwd)) return path;
+  for (const dir of entries.slice(first + 1, system)) {
+    const candidate = resolve(cwd, dir, 'grok');
+    if (!executable(candidate)) continue;
+    if (!isAbsolute(dir) || dir !== resolve(dir) || !trusted(candidate, home, cwd) || !sameFile(candidate, binary)) return path;
+  }
   return [...entries.slice(0, system), user, ...entries.slice(system).filter(dir => dir !== user)].join(delimiter);
 }

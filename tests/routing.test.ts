@@ -1,0 +1,966 @@
+import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { it, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createDefaultRegistry } from '../src/adapters/registry.js';
+import type { HarnessModelInfo, HarnessRunOptions } from '../src/adapters/types.js';
+import { createHarnessMcpServer } from '../src/mcp/server.js';
+import { Turn } from '../src/mcp/turn.js';
+import { publicRecord } from '../src/mcp/delegation.js';
+import { matchModels } from '../src/routing/models.js';
+import { readSessionRoute, RouteStore } from '../src/routing/store.js';
+import { RunStore } from '../src/runner/index.js';
+import { wrapEditOnlyPrompt } from '../src/runner/execute.js';
+import type { SpaceClientOptions } from '../src/workstream/index.js';
+import { ready } from './discovery-fixture.js';
+
+const owner = 'owner-session';
+const space = 'private-space';
+const wrapper = 'wrapper-session';
+const task = 'TASK-1';
+const scope = { orchestratorSessionId: owner, workstreamSpaceId: space };
+const neon = { provider: 'antigravity', agentLabel: '[Antigravity]', model: 'gemini-4-neon', effort: 'high' } as const;
+const grok = { provider: 'grok', agentLabel: '[Grok]', model: 'grok-4.7' } as const;
+const codex = { provider: 'codex', agentLabel: '[Codex]', model: 'gpt-5.4-mini' } as const;
+
+function catalogs() {
+  const rows = (provider: string, ids: string[]): HarnessModelInfo[] =>
+    ids.map(id => ({ provider, id, displayName: id, raw: 'PRIVATE CATALOG' }));
+  const agy = rows('antigravity', [
+    'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-pro-orchestrator-neon', 'gemini-4-neon-high',
+  ]);
+  agy[0]!.displayName = 'Gemini 4 Neon · High';
+  agy[2]!.displayName = 'Orchestrator Neon';
+  const openai = rows('codex', [codex.model, 'gpt-5.4']);
+  openai[0]!.supportedEfforts = ['low', 'high'];
+  openai[0]!.defaultEffort = 'low';
+  return [
+    { provider: 'antigravity', agentLabel: neon.agentLabel, models: agy },
+    { provider: 'grok', agentLabel: grok.agentLabel, models: rows('grok', ['grok-4.7', 'grok-4.6', 'grok-4.5']) },
+    { provider: 'codex', agentLabel: codex.agentLabel, models: openai },
+  ];
+}
+
+it('resolves advertised aliases without partial, family, effort or version guessing', () => {
+  const rows = catalogs();
+  const match = (model: string, effort?: string) => JSON.parse(JSON.stringify(matchModels(rows, model, effort)));
+  for (const model of ['Neon High', 'gemini-4-neon-high', 'Gemini 4 Neon · High', 'neon-high']) {
+    assert.deepEqual(match(model), [neon]);
+  }
+  assert.deepEqual(match('neon', 'high'), [neon]);
+  assert.deepEqual(match('gemini-4-neon', 'xhigh'), [{ ...neon, effort: 'xhigh' }]);
+  assert.deepEqual(match('neon'), [{ provider: neon.provider, agentLabel: neon.agentLabel, model: neon.model }]);
+  assert.deepEqual(match('Orchestrator Neon'), [
+    { provider: neon.provider, agentLabel: neon.agentLabel, model: 'gemini-pro-orchestrator-neon' },
+  ]);
+  assert.deepEqual(match('Grok 4.7'), [grok]);
+  assert.deepEqual(match('GPT 5.4 Mini'), [codex]);
+  assert.deepEqual(match(codex.model, 'high'), [{ ...codex, effort: 'high' }]);
+  for (const name of ['neo', 'grok 4', '4.7', 'Neon ultra', 'Orchestrator Neon High', 'Gemini 4 Neon Extra']) {
+    assert.throws(() => match(name));
+  }
+  for (const [name, effort] of [['neon high', 'xhigh'], ['gemini-4-neon-xhigh', 'high'],
+    [grok.model, 'high'], [codex.model, 'medium'], ['gpt-5.4', 'high']] as const) {
+    assert.throws(() => match(name, effort), /effort/);
+  }
+  rows[1]!.models[0]!.displayName = 'Shared Display';
+  rows[2]!.models[0]!.displayName = 'Shared Display';
+  assert.deepEqual(match('Shared Display'), [grok, codex]);
+  rows[1]!.models[0]!.displayName = codex.model;
+  assert.deepEqual(match(codex.model), [codex]);
+});
+
+async function temp(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'fbe-routing-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+it('keeps preferences private, isolated, atomic and persistent across processes', async t => {
+  const root = await temp(t);
+  const store = new RouteStore(root, owner, space);
+  assert.equal(await readSessionRoute(owner, root), null);
+  assert.deepEqual(await readdir(root), []);
+  await store.set(neon);
+  assert.deepEqual(await readSessionRoute(owner, root), neon);
+  assert.equal(await readSessionRoute(wrapper, root), null);
+  const paths = await readdir(root, { recursive: true });
+  assert.equal(paths.some(path => path.includes(owner) || path.includes(space)), false);
+  for (const path of paths) assert.equal((await stat(join(root, path))).mode & 0o077, 0);
+  const files = paths.filter(path => path.endsWith('.json'));
+  assert.equal(files.length, 1);
+  const stored = JSON.parse(await readFile(join(root, files[0]!), 'utf8'));
+  assert.deepEqual(stored, { route: neon, routeId: stored.routeId });
+  const module = new URL('../src/routing/store.ts', import.meta.url);
+  const child = (code: string) => promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+    `import {RouteStore} from '${module}'; const store = new RouteStore(process.argv[1], '${owner}', '${space}');${code}`,
+    root], { timeout: 5000 });
+  const result = await child('console.log(JSON.stringify(await store.current()))');
+  assert.deepEqual(JSON.parse(result.stdout), stored);
+  const second = new RouteStore(root, owner, 'other-space');
+  assert.equal(await second.current(), null);
+  await second.set(grok);
+  assert.equal(await readSessionRoute(owner, root), null);
+  await second.clear();
+  const [one, two] = await Promise.all([
+    store.issue('A', neon, stored.routeId), store.issue('B', grok),
+  ]);
+  const claim = `await store.claim('A', '${one}', ${JSON.stringify(neon)})`;
+  const attempts = await Promise.allSettled([child(claim), child(claim)]);
+  assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+  await store.set(codex);
+  assert.deepEqual(await store.claim('B', two, grok), grok);
+  assert.deepEqual(await readSessionRoute(owner, root), codex);
+  const stale = await store.issue('C', codex, (await store.current())!.routeId);
+  await store.clear();
+  await assert.rejects(store.claim('C', stale, codex), /changed/);
+  assert.equal(await readSessionRoute(owner, root), null);
+});
+
+it('rejects malformed roots, links and corrupt private state', async t => {
+  const root = await temp(t);
+  const alias = join(root, 'alias');
+  await symlink(root, alias);
+  for (const path of ['', 'relative', '/', `${root}/../outside`, alias]) {
+    await assert.rejects(new RouteStore(path, owner, space).set(neon), /storage/);
+  }
+  const store = new RouteStore(root, owner, space);
+  await store.set(neon);
+  const file = (await readdir(root, { recursive: true })).find(path => path.endsWith('default.json'))!;
+  await writeFile(join(root, file), '{"prompt":"PRIVATE"}');
+  await assert.rejects(store.current(), /storage/);
+  await store.clear();
+  await symlink(join(root, 'missing'), join(root, file));
+  await assert.rejects(store.current(), /storage/);
+});
+
+type Args = Record<string, unknown>;
+
+function attest(root: string, args: Args, actor = owner, tool = 'harness_permissions') {
+  const hook = fileURLToPath(new URL('../src/hooks/route-context.ts', import.meta.url));
+  const event = { hook_event_name: 'PreToolUse', session_id: actor };
+  const proof = spawnSync(process.execPath, ['--import', 'tsx', hook], {
+    env: { PATH: '', DROID_PLUGIN_DATA: root, ...event },
+    input: JSON.stringify({ ...event, tool_name: `factory-byok-extended__${tool}`, tool_input: args }),
+    encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(proof.error);
+  assert.equal(proof.status, 0);
+  assert.equal(proof.stderr + proof.stdout, '');
+}
+
+async function fixture(t: TestContext, requestPermission = false) {
+  const root = await temp(t);
+  const env: NodeJS.ProcessEnv = { FBE_ROUTE_DATA: join(root, 'plugin') };
+  await mkdir(env.FBE_ROUTE_DATA!, { mode: 0o700 });
+  const runStore = new RunStore({ baseDir: join(root, 'runs') });
+  const registry = createDefaultRegistry();
+  const available = new Set(['agy', 'grok', 'codex']);
+  const queries: string[] = [];
+  const models = catalogs();
+  for (const catalog of models) {
+    const adapter = registry.get(catalog.provider);
+    ready(adapter);
+    adapter.listModels = async info => {
+      assert.equal(info?.provider, catalog.provider);
+      queries.push(catalog.provider);
+      return catalog.models;
+    };
+  }
+  const calls: HarnessRunOptions[] = [];
+  const decisions: string[] = [];
+  let confirm = true;
+  registry.run = async (provider, options, onEvent) => {
+    calls.push(options);
+    const conversationId = options.conversationId ?? `conversation-${calls.length}`;
+    if (confirm) await options.beforePrompt?.({ provider, conversationId, model: options.model, effort: options.effort });
+    let denied = false;
+    if (requestPermission) {
+      onEvent?.({ type: 'init', provider, conversationId, timestamp: new Date().toISOString() });
+      const answer = await options.onPermission?.({
+        conversationId, cwd: options.cwd, kind: 'execute', command: 'pnpm test', paths: [],
+        toolCallId: 'fixture-wire-id', title: 'Untrusted title',
+      }, options.signal!) ?? 'deny';
+      decisions.push(answer);
+      denied = answer !== 'allow_once';
+    }
+    return {
+      provider, status: denied ? 'denied' : 'success', exitCode: 0, durationSeconds: 1, conversationId,
+      ...(confirm ? { model: options.model, effort: options.effort } : {}),
+      toolCalls: [], warnings: [], deniedActions: denied ? [{ action: 'execute' }] : [],
+      rawEventsCount: 1, response: 'done', stderr: '',
+    };
+  };
+  const membership = { spaceId: space, mission: { ownerSessionId: owner } };
+  const docs = new Map<string, string>();
+  const path = `tasks/${task}/task.json`;
+  const link = (id: string) => docs.set(path, JSON.stringify({
+    id: task, status: 'todo', title: '[Antigravity] Fixture', links: [{ session_id: id }],
+  }));
+  link(wrapper);
+  const options: SpaceClientOptions = {
+    env,
+    execCommand: async (_, args) => {
+      const ok = (result: object) => ({ exitCode: 0, stdout: JSON.stringify(result), stderr: '' });
+      if (args[1] === 'status') return ok({ sessionId: args[3], spaces: [membership] });
+      const path = args[2] === 'get' ? args[5]! : args[4]!;
+      if (args[2] === 'get') {
+        if (docs.has(path)) return ok({ id: 'id', version: '1', body: docs.get(path) });
+        return { exitCode: 1, stdout: '{"metadata":{"reason":"document_not_found"}}', stderr: '' };
+      }
+      docs.set(path, await readFile(args[args.indexOf('--file') + 1]!, 'utf8'));
+      return ok({ documentId: 'id', version: '2' });
+    },
+  };
+  async function connect(sessionId?: string) {
+    const server = createHarnessMcpServer({
+      registry, runStore,
+      spaceOptions: sessionId ? { ...options, env: { ...env, FACTORY_SESSION_ID: sessionId } } : options,
+      probe: async binary => ({ installed: available.has(binary), source: 'path' }),
+    });
+    const [local, remote] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'routing-test', version: '1' });
+    await server.connect(remote);
+    await client.connect(local);
+    t.after(async () => { await client.close(); await server.close(); });
+    assert.equal(client.getServerVersion()?.version, '0.5.0');
+    const { tools } = await client.listTools();
+    assert.equal(tools.length, 12);
+    const schema = tools.find(tool => tool.name === 'harness_switch')!.inputSchema;
+    assert.deepEqual(Object.keys(schema.properties!).sort(), [
+      'action', 'agentSessionId', 'effort', 'expectedRevision', 'model',
+      'orchestratorSessionId', 'workstreamSpaceId', 'workstreamTaskId',
+    ]);
+    const call = async (name: string, args: Args) => {
+      const response = await client.callTool({ name, arguments: args });
+      const raw = (response.content as { text: string }[])[0]!.text;
+      if (!raw.startsWith('{')) {
+        assert.equal(response.isError, true);
+        return { status: 'invalid' };
+      }
+      return JSON.parse(raw);
+    };
+    const route = (action: string, args: Args = {}) => call('harness_route', { action, ...scope, ...args });
+    const permissions = (action: string, fields: Args = {}) => {
+      const input = { action, ...scope, ...fields };
+      attest(env.FBE_ROUTE_DATA!, input);
+      return call('harness_permissions', input);
+    };
+    const selection = (action = 'show', fields: Args = {}) => {
+      const input = { action, ...scope, workstreamTaskId: task, agentSessionId: wrapper, ...fields };
+      attest(env.FBE_ROUTE_DATA!, input, owner, 'harness_switch');
+      return call('harness_switch', input);
+    };
+    const follow = (input: Args) => {
+      attest(env.FBE_ROUTE_DATA!, input, wrapper, 'harness_continue');
+      return call('harness_continue', input);
+    };
+    const finish = async (runId: string) => {
+      const result = await call('harness_wait', { runId, waitSeconds: 2 });
+      if (result.status === 'running') return call('harness_wait', { runId, waitSeconds: 2 });
+      return result;
+    };
+    return { call, route, permissions, selection, follow, finish, close: () => client.close() };
+  }
+  const request = {
+    provider: neon.provider, model: neon.model, effort: neon.effort, agentSessionId: wrapper,
+    workstreamSpaceId: space, workstreamTaskId: task, prompt: 'Private work', cwd: root,
+  };
+  return {
+    ...(await connect()), calls, queries, models, env, available, membership, link, connect, request, decisions,
+    runStore, registry, docs, failConfirmation: (fail = true) => { confirm = !fail; },
+  };
+}
+
+it('binds switch controls to an exact one-use owner receipt and a unique active linked thread', async t => {
+  const { request, call, selection, membership, env, link, queries, docs } = await fixture(t);
+  const show = { ...scope, workstreamTaskId: task, agentSessionId: wrapper, action: 'show' };
+  const raw = (args: Args) => call('harness_switch', args);
+  assert.equal((await selection()).status, 'error');
+  assert.equal((await call('harness_run', request)).status, 'success');
+  assert.equal((await raw(show)).status, 'error');
+  attest(env.FBE_ROUTE_DATA!, show, owner, 'harness_switch');
+  assert.equal((await raw({ ...show, agentSessionId: 'someone-else' })).status, 'error');
+  const current = await raw(show);
+  assert.match(current.revision, /^[0-9a-f]{64}$/);
+  assert.deepEqual(current, {
+    status: 'current', provider: neon.provider, busy: false, uncertain: false, revision: current.revision,
+    confirmed: { model: neon.model, effort: 'high' }, pending: null, applying: null,
+  });
+  assert.equal((await raw(show)).status, 'error');
+  for (const field of ['provider', 'conversationId', 'runId', 'handoff', 'prompt']) {
+    assert.equal((await raw({ ...show, [field]: 'extra' })).status, 'invalid');
+  }
+  env.FACTORY_SESSION_ID = wrapper;
+  assert.equal((await selection()).status, 'error');
+  delete env.FACTORY_SESSION_ID;
+  membership.mission.ownerSessionId = 'other-owner';
+  assert.equal((await selection()).status, 'error');
+  membership.mission.ownerSessionId = owner;
+  docs.set(`tasks/${task}/task.json`, JSON.stringify({ id: task, status: 'done', links: [{ session_id: wrapper }] }));
+  assert.equal((await selection()).status, 'error');
+  link('replacement');
+  assert.equal((await selection()).status, 'error');
+  link(wrapper);
+  assert.equal((await call('harness_run', request)).status, 'success');
+  assert.equal((await selection()).status, 'error');
+  assert.deepEqual(queries, []);
+});
+
+it('queues, replaces and clears only an unclaimed choice; stale revisions and bad catalogs never overwrite it', async t => {
+  const { request, call, selection, connect, models, available, calls, queries, runStore, route, permissions, registry } =
+    await fixture(t);
+  const first = await call('harness_run', { ...request, model: 'gemini-pro-orchestrator-neon', effort: undefined });
+  const { revision } = await selection();
+  const set = (expectedRevision: string, fields: Args) => selection('set', { expectedRevision, ...fields });
+  const queued = await set(revision, { model: 'neon high' });
+  assert.equal(queued.status, 'queued', queued.error);
+  assert.deepEqual(queued.pending, { model: neon.model, effort: 'high' });
+  assert.equal((await set(revision, { effort: 'xhigh' })).status, 'error');
+  const replacement = await set(queued.revision, { effort: 'xhigh' });
+  assert.deepEqual(replacement.pending, { model: neon.model, effort: 'xhigh' });
+  assert.deepEqual(replacement.confirmed, { model: 'gemini-pro-orchestrator-neon' });
+  const parent = await connect(owner);
+  assert.deepEqual(await parent.selection(), { ...replacement, status: 'current' });
+  for (const fields of [{ model: grok.model }, { effort: 'low' }, { model: 'neon high', effort: 'xhigh' }]) {
+    assert.equal((await set(replacement.revision, fields)).status, 'error');
+  }
+  for (const id of ['a', 'b']) {
+    models[0]!.models.push({ id, displayName: 'Shared', provider: 'antigravity', raw: 'PRIVATE' });
+  }
+  assert.deepEqual(await set(replacement.revision, { model: 'shared' }), {
+    status: 'ambiguous', choices: [{ model: 'a' }, { model: 'b' }],
+  });
+  available.delete('agy');
+  assert.equal((await set(replacement.revision, { model: 'neon' })).error, 'Available ACP harnesses: [Grok], [Codex].');
+  assert.equal((await selection()).revision, replacement.revision);
+  const dir = join(runStore.baseDir, 'switches');
+  const [file] = await readdir(dir);
+  assert.match(file!, /^[0-9a-f]{64}\.json$/);
+  assert.equal((await stat(dir)).mode & 0o777, 0o700);
+  assert.equal((await stat(join(dir, file!))).mode & 0o777, 0o600);
+  const saved = await readFile(join(dir, file!), 'utf8');
+  for (const value of [request.cwd, request.prompt, owner, wrapper, space, task, first.conversationId, 'PRIVATE']) {
+    assert.equal(saved.includes(value), false);
+  }
+  assert.equal((await selection('clear', { expectedRevision: queued.revision })).status, 'error');
+  const clear = await selection('clear', { expectedRevision: replacement.revision });
+  assert.equal(clear.status, 'cleared');
+  assert.equal(clear.pending, null);
+  assert.notEqual(clear.revision, revision);
+  assert.equal((await selection('clear', { expectedRevision: revision })).status, 'error');
+  available.add('agy');
+  const adapter = registry.get(neon.provider);
+  const list = adapter.listModels.bind(adapter);
+  t.mock.method(adapter, 'listModels', async (...args: Parameters<typeof list>) => {
+    await parent.selection('clear', { expectedRevision: clear.revision });
+    return list(...args);
+  }, { times: 1 });
+  assert.match((await set(clear.revision, { model: 'neon' })).error, /changed/);
+  assert.equal((await selection()).pending, null);
+  await writeFile(join(dir, file!), '{"pending":"PRIVATE"}');
+  const broken = await selection();
+  assert.equal(broken.status, 'error');
+  assert.doesNotMatch(broken.error, /PRIVATE|\.json/);
+  assert.equal((await route('show')).status, 'unset');
+  assert.equal((await permissions('show')).mode, 'orchestrator');
+  assert.deepEqual([...new Set(queries)], ['antigravity']);
+  assert.equal(calls.length, 1);
+});
+
+it('requires fresh linked proof, explicit original fields and a current exact catalog before applying', async t => {
+  const { request, calls, connect, models, docs, env, runStore } = await fixture(t);
+  const agent = await connect(wrapper);
+  const parent = await connect(owner);
+  const first = await agent.call('harness_run', request);
+  const { model, effort, ...base } = request;
+  const next = { ...base, conversationId: first.conversationId, prompt: 'New work only' };
+  assert.equal((await agent.follow(next)).status, 'success');
+  const queued = await parent.selection('set', { expectedRevision: (await parent.selection()).revision, effort: 'xhigh' });
+  assert.deepEqual(queued.pending, { model, effort: 'xhigh' });
+  for (const omit of [{}, { provider: undefined }, { agentSessionId: undefined }, { cwd: undefined }]) {
+    assert.equal((await agent.call('harness_continue', { ...next, ...omit })).status, 'error');
+  }
+  assert.equal((await agent.follow({ ...next, effort })).status, 'error');
+  assert.equal((await agent.call('harness_continue', next)).status, 'error');
+  const catalog = models[0]!.models;
+  models[0]!.models = catalog.filter(row => !row.id.endsWith('-xhigh'));
+  assert.equal((await agent.follow(next)).status, 'error');
+  assert.equal(calls.length, 2);
+  assert.equal((await parent.selection()).revision, queued.revision);
+  models[0]!.models = catalog;
+  const alias = join(request.cwd, 'alias');
+  await symlink(request.cwd, alias);
+  attest(env.FBE_ROUTE_DATA!, { ...next, cwd: alias }, wrapper, 'harness_continue');
+  assert.equal((await agent.call('harness_continue', next)).status, 'error');
+  const result = await agent.call('harness_continue', { ...next, cwd: alias });
+  assert.equal(result.status, 'success', result.error);
+  assert.equal(result.conversationId, first.conversationId);
+  assert.equal(result.model, model);
+  assert.equal(result.requestedEffort, 'xhigh');
+  assert.equal(result.effort, 'xhigh');
+  assert.equal(calls[2]!.prompt, wrapEditOnlyPrompt(next.prompt));
+  const stored = await runStore.getRun(result.runId);
+  assert.ok(stored?.selection?.revision);
+  const status = await agent.call('harness_status', { runId: result.runId });
+  const history = await agent.call('harness_status', {});
+  const logs = await runStore.readEventLog(result.runId);
+  const visible = JSON.stringify([result, status, history, logs, ...docs.values()]);
+  for (const internal of ['"selection"', queued.revision, stored.selection.revision, stored.selection.previous]) {
+    assert.equal(visible.includes(internal), false);
+  }
+  const resumed = await connect(wrapper);
+  assert.equal((await resumed.call('harness_continue', next)).effort, 'xhigh');
+  const current = await parent.selection();
+  assert.deepEqual(current.confirmed, queued.pending);
+  assert.equal(current.pending, null);
+  const replacement = await parent.selection('set', { expectedRevision: current.revision, model: 'Orchestrator Neon' });
+  assert.deepEqual(replacement.pending, { model: 'gemini-pro-orchestrator-neon' });
+  const switched = await resumed.follow(next);
+  assert.equal(switched.model, replacement.pending.model);
+  assert.equal(switched.requestedEffort, null);
+  assert.equal(calls.at(-1)!.effort, undefined);
+});
+
+it('preserves live approval while queuing for the next explicit follow-up', async t => {
+  const { request, connect, decisions, calls } = await fixture(t, true);
+  const agent = await connect(wrapper);
+  const parent = await connect(owner);
+  const pending = await agent.call('harness_run', { ...request, interactive: true });
+  const ref = review(pending.reviewId);
+  assert.equal((await parent.permissions('inspect', ref)).status, 'pending');
+  const current = await parent.selection();
+  assert.equal(current.busy, true, current.error);
+  const queued = await parent.selection('set', { expectedRevision: current.revision, effort: 'xhigh' });
+  assert.equal(queued.busy, true);
+  assert.equal(queued.confirmed.effort, 'high');
+  assert.equal(queued.pending.effort, 'xhigh');
+  assert.deepEqual(decisions, []);
+  assert.equal(calls.length, 1);
+  const { model, effort, ...base } = request;
+  const next = { ...base, interactive: true, conversationId: pending.conversationId };
+  assert.equal((await agent.follow(next)).status, 'error');
+  assert.equal((await parent.permissions('decide', { ...ref, decision: 'allow_once' })).status, 'submitted');
+  assert.equal((await agent.finish(pending.runId)).effort, 'high');
+  const waiting = await agent.follow(next);
+  assert.equal(waiting.status, 'permission_required', waiting.error);
+  assert.notEqual(waiting.reviewId, pending.reviewId);
+  assert.equal(calls[1]!.effort, 'xhigh');
+  const latest = await parent.selection();
+  assert.equal(latest.busy, true);
+  assert.equal(latest.pending, null);
+  assert.deepEqual(latest.confirmed, queued.pending);
+  const nextRef = review(waiting.reviewId);
+  assert.equal((await parent.permissions('inspect', nextRef)).status, 'pending');
+  assert.equal((await parent.permissions('decide', { ...nextRef, decision: 'deny' })).status, 'submitted');
+  assert.equal((await agent.finish(waiting.runId)).status, 'denied');
+  assert.deepEqual(decisions, ['allow_once', 'deny']);
+});
+
+it('does not consume a late queue, a cleared generation or a concurrently spent switch', async t => {
+  const { request, selection, follow, call, calls, registry, runStore } = await fixture(t);
+  const first = await call('harness_run', request);
+  const { model, effort, ...base } = request;
+  const next = { ...base, conversationId: first.conversationId };
+  const queue = async () => selection('set', { expectedRevision: (await selection()).revision, effort: 'xhigh' });
+  const lookup = runStore.resolveConversation.bind(runStore);
+  t.mock.method(runStore, 'resolveConversation', async (args: Parameters<typeof lookup>[0]) => {
+    assert.equal((await queue()).status, 'queued');
+    return lookup(args);
+  }, { times: 1 });
+  assert.match((await follow(next)).error, /changed/);
+  const adapter = registry.get(neon.provider);
+  const list = adapter.listModels.bind(adapter);
+  t.mock.method(adapter, 'listModels', async (...args: Parameters<typeof list>) => {
+    assert.equal((await selection('clear', { expectedRevision: (await selection()).revision })).status, 'cleared');
+    return list(...args);
+  }, { times: 1 });
+  assert.match((await follow(next)).error, /changed/);
+  assert.equal((await selection()).pending, null);
+  assert.equal(calls.length, 1);
+  assert.equal((await queue()).status, 'queued');
+  t.mock.method(runStore, 'resolveConversation', async (args: Parameters<typeof lookup>[0]) => {
+    assert.equal((await follow(next)).status, 'success');
+    return lookup(args);
+  }, { times: 1 });
+  assert.match((await follow(next)).error, /already claimed/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.effort, 'xhigh');
+});
+
+it('keeps a later queue separate from a failed application and requires explicit revalidation', async t => {
+  const { request, call, follow, selection, failConfirmation, registry, calls } = await fixture(t);
+  const first = await call('harness_run', request);
+  const { model, effort, ...base } = request;
+  const next = { ...base, conversationId: first.conversationId };
+  const queued = await selection('set', { expectedRevision: (await selection()).revision, effort: 'xhigh' });
+  const run = registry.run.bind(registry);
+  const checks: unknown[] = [];
+  t.mock.method(registry, 'run', async (...args: Parameters<typeof run>) => {
+    const state = await selection();
+    checks.push(state.applying, state.pending, state.busy);
+    const invalid = await selection('set', { expectedRevision: state.revision, effort: 'high' });
+    const later = await selection('set', { expectedRevision: state.revision, model: 'Orchestrator Neon' });
+    checks.push(invalid.status, later.status);
+    return run(...args);
+  }, { times: 1 });
+  failConfirmation();
+  const result = await follow(next);
+  assert.deepEqual(checks, [queued.pending, null, true, 'error', 'queued']);
+  assert.equal(result.status, 'error');
+  assert.equal(result.model, null);
+  const failed = await selection();
+  assert.deepEqual(failed.confirmed, { model, effort });
+  assert.deepEqual(failed.pending, { model: 'gemini-pro-orchestrator-neon' });
+  assert.equal(failed.uncertain, true);
+  failConfirmation(false);
+  assert.equal((await follow(next)).status, 'error');
+  assert.equal(calls.length, 2);
+  const recovery = await selection('clear', { expectedRevision: failed.revision });
+  assert.equal(recovery.status, 'queued');
+  assert.equal(recovery.recovery, true);
+  assert.deepEqual(recovery.pending, failed.confirmed);
+  assert.equal(calls.length, 2);
+  assert.equal((await follow(next)).effort, effort);
+  assert.equal((await selection()).uncertain, false);
+});
+
+it('resolves only the linked Grok or Codex model and never invents effort', async t => {
+  for (const { provider, model } of [grok, codex]) {
+    const { request, call, selection, follow, calls, queries } = await fixture(t);
+    const args = { ...request, provider, model, effort: undefined };
+    const first = await call('harness_run', args);
+    const { revision } = await selection();
+    const set = (fields: Args) => selection('set', { expectedRevision: revision, ...fields });
+    assert.equal((await set({ effort: 'medium' })).status, 'error');
+    const choice = provider === 'grok' ? { model: '4.6' } : { effort: 'high' };
+    const expected = provider === 'grok' ? { model: 'grok-4.6' } : { model, effort: 'high' };
+    const queued = await set(choice);
+    assert.deepEqual(queued.pending, expected);
+    const result = await follow({ ...args, model: undefined, conversationId: first.conversationId });
+    assert.equal(result.status, 'success', result.error);
+    assert.equal(result.model, expected.model);
+    assert.equal(result.effort, expected.effort ?? null);
+    assert.equal(calls[1]!.onPermission, undefined);
+    assert.deepEqual([...new Set(queries)], [provider]);
+  }
+});
+
+it('authenticates each exact owner operation once and scopes permission mode independently from the model', async t => {
+  const { env, route, permissions, call, membership, queries } = await fixture(t);
+  const show = { action: 'show', ...scope };
+  const root = env.FBE_ROUTE_DATA!;
+  assert.equal((await call('harness_permissions', show)).status, 'error');
+  attest(root, show);
+  assert.equal((await call('harness_permissions', { ...show, action: 'set', mode: 'human' })).status, 'error');
+  assert.deepEqual(await call('harness_permissions', show), { status: 'selected', mode: 'orchestrator' });
+  assert.equal((await call('harness_permissions', show)).status, 'error');
+  const wrong = { ...show, orchestratorSessionId: wrapper };
+  attest(root, wrong, wrapper);
+  assert.equal((await call('harness_permissions', wrong)).status, 'error');
+  env.FACTORY_SESSION_ID = wrapper;
+  assert.equal((await permissions('set', { mode: 'human' })).status, 'error');
+  delete env.FACTORY_SESSION_ID;
+  assert.deepEqual(queries, []);
+  await route('set', { model: 'neon high' });
+  assert.deepEqual(await permissions('set', { mode: 'human' }), { status: 'selected', mode: 'human' });
+  assert.deepEqual((await route('show')).route, neon);
+  await route('clear');
+  assert.equal((await permissions('show')).mode, 'human');
+  membership.spaceId = 'other-space';
+  assert.equal((await permissions('show', { workstreamSpaceId: 'other-space' })).mode, 'orchestrator');
+  membership.spaceId = space;
+  assert.equal((await permissions('show')).mode, 'human');
+});
+
+const review = (reviewId: string) => ({ agentSessionId: wrapper, workstreamTaskId: task, reviewId });
+
+it('restricts a live linked decision to its inspecting owner and revalidates the wrapper on continuation', async t => {
+  const { request, connect, docs, runStore, decisions, calls, link } = await fixture(t, true);
+  const agent = await connect(wrapper);
+  const parent = await connect(owner);
+  const args = { ...request, interactive: true };
+  const pending = await agent.call('harness_run', args);
+  assert.equal(pending.status, 'permission_required', pending.error);
+  assert.equal(pending.approvalMode, 'orchestrator');
+  assert.equal(pending.permission, undefined);
+  assert.ok(Date.parse(pending.expiresAt) > Date.now());
+  const ref = review(pending.reviewId);
+  const approve = { ...ref, decision: 'allow_once' };
+  const snapshots = t.mock.method(Turn.prototype, 'snapshot');
+  const live = await agent.call('harness_status', { runId: pending.runId });
+  assert.equal(live.progress, 'Waiting for approval');
+  assert.equal(snapshots.mock.calls.at(-1)?.arguments[0], false);
+  assert.equal(JSON.stringify(live).includes(pending.reviewId), false);
+  assert.match((await agent.call('harness_decide', {
+    runId: pending.runId, conversationId: pending.conversationId, toolCallId: 'fixture-wire-id',
+    requestId: pending.reviewId, decision: 'allow_once',
+  })).error, /No action approved/);
+  assert.equal((await agent.permissions('inspect', ref)).status, 'error');
+  assert.equal((await parent.permissions('decide', approve)).status, 'error');
+  assert.equal((await parent.permissions('inspect', { ...ref, workstreamTaskId: 'TASK-2' })).status, 'error');
+  const inspected = await parent.permissions('inspect', ref);
+  assert.deepEqual(inspected, {
+    status: 'pending', mode: 'orchestrator', reviewId: pending.reviewId, provider: neon.provider,
+    cwd: request.cwd, kind: 'execute', command: 'pnpm test', paths: [], expiresAt: pending.expiresAt,
+  });
+  const other = await connect(owner);
+  assert.equal((await other.permissions('decide', approve)).status, 'error');
+  assert.equal((await parent.permissions('decide', approve)).status, 'submitted');
+  const first = await agent.finish(pending.runId);
+  assert.equal(first.status, 'success', first.error);
+  assert.equal((await parent.permissions('decide', approve)).status, 'error');
+  const status = await agent.call('harness_status', { runId: pending.runId });
+  const logs = await runStore.readEventLog(pending.runId);
+  assert.doesNotMatch(JSON.stringify([pending, first, status, ...docs.values(), logs]), /fixture-wire-id|Untrusted title|pnpm test/);
+  assert.equal(JSON.stringify([first, status, ...docs.values(), logs]).includes(pending.reviewId), false);
+  const follow = { ...args, conversationId: first.conversationId };
+  for (const omitted of [
+    { agentSessionId: undefined, workstreamTaskId: undefined, workstreamSpaceId: undefined },
+    { agentSessionId: undefined }, { workstreamTaskId: undefined }, { workstreamSpaceId: undefined },
+  ]) assert.equal((await agent.call('harness_continue', { ...follow, ...omitted })).status, 'error');
+  link('replacement');
+  assert.equal((await agent.call('harness_continue', follow)).status, 'error');
+  assert.equal(calls.length, 1);
+  link(wrapper);
+  const next = await agent.call('harness_continue', follow);
+  assert.equal(next.approvalMode, 'orchestrator');
+  assert.notEqual(next.reviewId, pending.reviewId);
+  const nextRef = review(next.reviewId);
+  assert.equal((await parent.permissions('inspect', nextRef)).status, 'pending');
+  assert.equal((await parent.permissions('decide', { ...nextRef, decision: 'deny' })).status, 'submitted');
+  assert.equal((await agent.finish(next.runId)).status, 'denied');
+  assert.deepEqual(decisions, ['allow_once', 'deny']);
+});
+
+it('denies an inspected operation after permission revocation, even if the mode is restored', async t => {
+  const { connect, request, decisions, route } = await fixture(t, true);
+  const parent = await connect(owner);
+  const agent = await connect(wrapper);
+  await route('set', { model: 'neon high' });
+  const { handoff } = await route('resolve', { workstreamTaskId: task });
+  const pending = await agent.call('harness_run', { ...request, handoff, interactive: true });
+  assert.equal(pending.approvalMode, 'orchestrator');
+  const ref = review(pending.reviewId);
+  assert.equal((await parent.permissions('inspect', ref)).status, 'pending');
+  assert.equal((await parent.permissions('set', { mode: 'human' })).mode, 'human');
+  const approval = { ...ref, decision: 'allow_once' };
+  assert.equal((await parent.permissions('decide', approval)).status, 'error');
+  assert.equal((await parent.permissions('set', { mode: 'orchestrator' })).mode, 'orchestrator');
+  await parent.permissions('decide', approval);
+  assert.equal((await agent.finish(pending.runId)).status, 'denied');
+  assert.deepEqual(decisions, ['deny']);
+});
+
+it('rejects changed wrapper links and denies on loss of the inspecting owner connection', async t => {
+  const { connect, request, decisions, link } = await fixture(t, true);
+  const parent = await connect(owner);
+  const agent = await connect(wrapper);
+  const pending = await agent.call('harness_run', {
+    ...request, provider: 'grok', model: grok.model, effort: undefined, interactive: true,
+  });
+  const ref = review(pending.reviewId);
+  const inspected = await parent.permissions('inspect', ref);
+  assert.equal(inspected.provider, 'grok');
+  link('other-wrapper');
+  assert.equal((await parent.permissions('decide', { ...ref, decision: 'allow_once' })).status, 'error');
+  await parent.close();
+  assert.equal((await agent.finish(pending.runId)).status, 'denied');
+  assert.deepEqual(decisions, ['deny']);
+});
+
+it('uses human review only by opt-out on linked turns and rechecks it before granting', async t => {
+  const { connect, request, decisions } = await fixture(t, true);
+  const parent = await connect(owner);
+  const agent = await connect(wrapper);
+  await parent.permissions('set', { mode: 'human' });
+  const args = { ...request, interactive: true };
+  const first = await agent.call('harness_run', args);
+  assert.equal(first.permission.command, 'pnpm test');
+  assert.equal(first.reviewId, undefined);
+  const answer = async (runId: string, permission: Args) => {
+    const step = await agent.call('harness_decide', {
+      runId, conversationId: permission.conversationId, requestId: permission.requestId,
+      toolCallId: permission.toolCallId, decision: 'allow_once',
+    });
+    return step.status === 'running' ? agent.finish(runId) : step;
+  };
+  assert.equal((await answer(first.runId, first.permission)).status, 'success');
+  const next = await agent.call('harness_continue', { ...args, conversationId: first.conversationId });
+  assert.ok(next.permission);
+  await parent.permissions('set', { mode: 'orchestrator' });
+  assert.equal((await answer(next.runId, next.permission)).status, 'denied');
+  assert.deepEqual(decisions, ['allow_once', 'deny']);
+});
+
+it('rejects known wrapper omissions and never exposes approval controls to workers or Codex', async t => {
+  const { connect, request, decisions, calls } = await fixture(t, true);
+  const agent = await connect(wrapper);
+  const standalone = { provider: 'antigravity', prompt: request.prompt, cwd: request.cwd, interactive: true };
+  assert.equal((await agent.call('harness_run', standalone)).status, 'error');
+  assert.equal((await agent.call('harness_run', { ...standalone, workstreamSpaceId: space })).status, 'error');
+  assert.equal(calls.length, 0);
+  for (const args of [
+    { ...request, interactive: false },
+    { ...request, provider: 'codex', model: codex.model, effort: undefined, interactive: true },
+  ]) {
+    const result = await agent.call('harness_run', args);
+    assert.equal(result.status, 'denied', result.error);
+    assert.equal(result.reviewId, undefined);
+    assert.equal(result.permission, undefined);
+  }
+  assert.deepEqual(decisions, ['deny', 'deny']);
+  assert.ok(calls.every(call => !call.onPermission));
+});
+
+it('never gives an unidentified standalone caller an orchestrator review or owner authority', async t => {
+  const { call, request } = await fixture(t, true);
+  const pending = await call('harness_run', {
+    cwd: request.cwd, prompt: request.prompt, provider: request.provider, interactive: true,
+  });
+  assert.equal(pending.status, 'permission_required');
+  assert.ok(pending.permission);
+  assert.equal(pending.reviewId, undefined);
+  assert.equal(pending.approvalMode, undefined);
+  assert.equal((await call('harness_permissions', { ...scope, action: 'show' })).status, 'error');
+  await call('harness_cancel', { runId: pending.runId });
+});
+
+it('retains the direct-owner human path on an unassigned task and restores its identity on follow-up', async t => {
+  const { request, connect, docs, decisions } = await fixture(t, true);
+  const parent = await connect(owner);
+  docs.set(`tasks/${task}/task.json`, JSON.stringify({ id: task, title: 'Direct', status: 'todo', links: [] }));
+  const args = { provider: request.provider, cwd: request.cwd, prompt: request.prompt, interactive: true };
+  const first = await parent.call('harness_run', { ...args, workstreamTaskId: task, workstreamSpaceId: space });
+  for (const turn of [0, 1]) {
+    const step = turn ? await parent.call('harness_continue', { ...args, conversationId: first.conversationId }) : first;
+    assert.equal(step.status, 'permission_required', step.error);
+    assert.equal(step.reviewId, undefined);
+    const { requestId, toolCallId, conversationId } = step.permission;
+    const result = await parent.call('harness_decide', {
+      runId: step.runId, requestId, toolCallId, conversationId, decision: 'allow_once',
+    });
+    const terminal = result.status === 'running' ? await parent.finish(step.runId) : result;
+    assert.equal(terminal.status, 'success');
+  }
+  assert.deepEqual(decisions, ['allow_once', 'allow_once']);
+});
+
+it('resolves on demand only; one-off, ambiguity, provider failure and stale catalogs never replace the default', async t => {
+  const { route, call, models, queries, available, calls, connect } = await fixture(t);
+  await call('harness_list', {});
+  assert.equal((await route('show')).status, 'unset');
+  assert.equal((await route('resolve')).status, 'unset');
+  assert.deepEqual(queries, []);
+  assert.deepEqual(await route('set', { model: 'Neon high' }), { status: 'selected', route: neon });
+  assert.deepEqual(queries.splice(0).sort(), ['antigravity', 'codex', 'grok']);
+  const fresh = await connect();
+  assert.deepEqual((await fresh.route('show')).route, neon);
+  assert.deepEqual(queries, []);
+  assert.deepEqual((await route('resolve', { provider: 'grok', model: 'grok 4.7' })).route, grok);
+  assert.deepEqual(queries.splice(0), ['grok']);
+  assert.deepEqual((await route('resolve', { provider: 'codex' })).route, { provider: 'codex', agentLabel: '[Codex]' });
+  assert.deepEqual(queries, []);
+  const { models: visible } = await call('harness_models', { provider: 'codex' });
+  assert.deepEqual(visible[0].supportedEfforts, ['low', 'high']);
+  assert.equal(visible[0].defaultEffort, 'low');
+  assert.equal(visible[0].raw, undefined);
+  models[1]!.models[0]!.displayName = 'Shared Display';
+  models[2]!.models[0]!.displayName = 'Shared Display';
+  const ambiguous = await route('set', { model: 'shared display' });
+  assert.equal(ambiguous.status, 'ambiguous');
+  assert.deepEqual(ambiguous.choices, [grok, codex]);
+  assert.equal((await route('set', { model: 'grok-4.7', effort: 'high' })).status, 'error');
+  assert.equal((await route('set', { model: codex.model, effort: 'ultra' })).status, 'invalid');
+  assert.deepEqual((await route('resolve')).route, neon);
+  models[0]!.models = models[0]!.models.filter(row => !row.id.endsWith('-high'));
+  assert.equal((await route('resolve')).status, 'error');
+  available.delete('agy');
+  assert.equal((await route('resolve')).error, 'Available ACP harnesses: [Grok], [Codex].');
+  available.clear();
+  assert.equal((await route('resolve')).error, 'No supported ACP harnesses are available.');
+  assert.equal((await route('clear')).status, 'cleared');
+  assert.equal((await route('show')).status, 'unset');
+  assert.deepEqual(calls, []);
+});
+
+it('refuses provider-only standing defaults at both read and write but allows a provider-only one-off', async t => {
+  const { env, route, queries } = await fixture(t);
+  const root = env.FBE_ROUTE_DATA!;
+  const store = new RouteStore(root, owner, space);
+  const onlyProvider = { provider: 'grok', agentLabel: '[Grok]' } as const;
+  const one = await route('resolve', { provider: 'grok', workstreamTaskId: task });
+  assert.deepEqual(await store.claim(task, one.handoff.routeId, onlyProvider), onlyProvider);
+  await store.set(grok);
+  const current = await store.current();
+  const file = (await readdir(root, { recursive: true })).find(path => path.endsWith('default.json'))!;
+  await writeFile(join(root, file), JSON.stringify({ ...current, route: onlyProvider }));
+  const resolved = await route('resolve', { workstreamTaskId: task });
+  assert.equal(resolved.status, 'error');
+  assert.equal(resolved.handoff, undefined);
+  assert.equal(resolved.route, null);
+  await assert.rejects(store.current(), /storage/);
+  await assert.rejects(store.set(onlyProvider));
+  assert.deepEqual(queries, []);
+});
+
+it('requires a trusted root, exact declared owner, matching actor, attached space and existing task', async t => {
+  const { route, env, membership, queries } = await fixture(t);
+  const set = (extra?: Args) => route('set', { model: neon.model, ...extra });
+  assert.equal((await set({ orchestratorSessionId: wrapper })).status, 'error');
+  assert.equal((await set({ workstreamSpaceId: 'wrong' })).status, 'error');
+  env.FACTORY_SESSION_ID = wrapper;
+  assert.equal((await set()).status, 'error');
+  env.FACTORY_SESSION_ID = owner;
+  membership.mission.ownerSessionId = wrapper;
+  assert.equal((await set()).status, 'error');
+  membership.mission.ownerSessionId = owner;
+  assert.equal((await route('resolve', { model: 'neon', workstreamTaskId: 'TASK-999' })).status, 'error');
+  assert.equal((await route('set', { model: 'neon', prompt: 'PRIVATE' })).status, 'invalid');
+  assert.equal((await route('clear', { model: 'new' })).status, 'error');
+  delete env.FBE_ROUTE_DATA;
+  assert.equal((await set()).status, 'error');
+  env.FBE_ROUTE_DATA = 'relative';
+  assert.equal((await set()).status, 'error');
+  assert.deepEqual(queries, []);
+});
+
+it('requires an active task linked to the explicit wrapper even without a preference or assignment', async t => {
+  const { env, call, request, calls, docs, link } = await fixture(t);
+  env.FACTORY_SESSION_ID = wrapper;
+  const path = `tasks/${task}/task.json`;
+  const rejected = [];
+  for (const [status, links] of [
+    ['todo', [{ session_id: 'other' }]], ['todo', []],
+    ['canceled', [{ session_id: wrapper }]], ['done', [{ session_id: wrapper }]],
+  ] as const) {
+    const body = JSON.stringify({ id: task, status, links });
+    docs.set(path, body);
+    const result = await call('harness_run', request);
+    rejected.push([result.status, docs.get(path) === body]);
+  }
+  assert.deepEqual(rejected, Array(4).fill(['error', true]));
+  assert.equal(calls.length, 0);
+  assert.equal(docs.size, 1);
+  link(wrapper);
+  const result = await call('harness_run', request);
+  assert.equal(result.status, 'success', result.error);
+  assert.equal(calls.length, 1);
+});
+
+it('never treats an omitted wrapper and handoff as a direct run on an assigned task', async t => {
+  const { env, call, route, request, calls, docs } = await fixture(t);
+  const binding = await route('resolve', { model: 'neon high', workstreamTaskId: task });
+  assert.ok(binding.handoff);
+  const original = [...docs.entries()];
+  const omitted = { ...request, agentSessionId: undefined, model: undefined, effort: undefined };
+  env.FACTORY_SESSION_ID = wrapper;
+  assert.equal((await call('harness_run', omitted)).status, 'error');
+  delete env.FACTORY_SESSION_ID;
+  assert.equal((await call('harness_run', omitted)).status, 'error');
+  assert.deepEqual([...docs.entries()], original);
+  // The assignment exists before SpawnAgent links the new wrapper.
+  docs.set(`tasks/${task}/task.json`, JSON.stringify({ id: task, status: 'todo', links: [] }));
+  env.FACTORY_SESSION_ID = owner;
+  assert.equal((await call('harness_run', omitted)).status, 'error');
+  delete env.FBE_ROUTE_DATA;
+  env.FACTORY_SESSION_ID = wrapper;
+  assert.equal((await call('harness_run', omitted)).status, 'error');
+  assert.equal((await call('harness_run', request)).status, 'error');
+  assert.equal(calls.length, 0);
+  assert.equal(docs.size, 1);
+});
+
+it('permits only the verified direct owner to start an unassigned task without an explicit wrapper', async t => {
+  const { env, call, route, request, calls, docs } = await fixture(t);
+  await route('set', { model: 'neon high' });
+  const direct = { ...request, agentSessionId: undefined };
+  env.FACTORY_SESSION_ID = wrapper;
+  assert.equal((await call('harness_run', direct)).status, 'error');
+  env.FACTORY_SESSION_ID = owner;
+  assert.equal((await call('harness_run', direct)).status, 'error');
+  const path = `tasks/${task}/task.json`;
+  docs.set(path, JSON.stringify({ id: task, status: 'todo', title: 'Direct', links: [{ document: { path: 'scope' } }] }));
+  const result = await call('harness_run', direct);
+  assert.equal(result.status, 'success', result.error);
+  assert.equal(calls.length, 1);
+  assert.ok(JSON.parse(docs.get(path)!).links.some((link: Args) => link.session_id === owner));
+});
+
+it('validates each task handoff once and keeps the original confirmed settings across a new MCP connection', async t => {
+  const { env, call, route, calls, link, connect, request, runStore, docs } = await fixture(t);
+  await route('set', { model: 'neon high' });
+  const binding = { workstreamTaskId: task };
+  const { handoff } = await route('resolve', binding);
+  assert.equal(handoff.orchestratorSessionId, owner);
+  const start = (extra: Args = {}) => call('harness_run', { ...request, handoff, ...extra });
+  env.FACTORY_SESSION_ID = owner;
+  assert.equal((await start()).status, 'error');
+  env.FACTORY_SESSION_ID = wrapper;
+  link('wrong');
+  assert.equal((await start()).status, 'error');
+  link(wrapper);
+  for (const mismatch of [
+    { handoff: undefined }, { provider: 'grok' }, { model: undefined }, { effort: 'xhigh' },
+    { handoff: { ...handoff, orchestratorSessionId: wrapper } }, { workstreamTaskId: 'TASK-2' },
+    { cwd: 'relative' }, { createWorkstreamTask: true },
+  ]) assert.equal((await start(mismatch)).status, 'error');
+  assert.equal(calls.length, 0);
+  const first = await start();
+  assert.equal(first.status, 'success', first.error);
+  assert.equal((await start()).status, 'error');
+  assert.equal(first.requestedModel, neon.model);
+  assert.equal(first.requestedEffort, 'high');
+  assert.equal(first.model, neon.model);
+  assert.equal(first.effort, 'high');
+  assert.equal(calls[0]?.prompt, wrapEditOnlyPrompt('Private work'));
+  const record = await runStore.getRun(first.runId);
+  assert.ok(record);
+  assert.ok(!('initialSettings' in publicRecord({ ...record, initialSettings: { model: 'private' } })));
+  const history = await call('harness_status', {});
+  const status = await call('harness_status', { runId: first.runId });
+  for (const entry of [history.runs[0], status.run]) {
+    assert.equal(entry.model, neon.model);
+    assert.equal(entry.effort, 'high');
+    assert.equal(entry.requestedEffort, 'high');
+    assert.equal(entry.initialSettings, undefined);
+  }
+  assert.equal(JSON.stringify([first, record, ...docs.values(), ...calls]).includes(handoff.routeId), false);
+  env.FACTORY_SESSION_ID = owner;
+  await route('set', { model: grok.model });
+  const fresh = await connect();
+  env.FACTORY_SESSION_ID = wrapper;
+  const more = { ...request, conversationId: first.conversationId, model: undefined, effort: undefined };
+  assert.equal((await fresh.call('harness_continue', { ...more, handoff })).status, 'invalid');
+  assert.equal((await fresh.call('harness_continue', { ...more, effort: 'xhigh' })).status, 'error');
+  const next = await fresh.call('harness_continue', more);
+  assert.equal(next.status, 'success', next.error);
+  assert.equal(next.conversationId, first.conversationId);
+  assert.deepEqual(calls.map(c => [c.model, c.effort]), [[neon.model, 'high'], [neon.model, 'high']]);
+});
+
+it('rejects invalidated assignments, missing one-off handoffs and unconfirmed settings without silent fallback', async t => {
+  const { request, call, route, calls, failConfirmation } = await fixture(t);
+  await route('set', { model: 'neon high' });
+  const binding = { workstreamTaskId: task };
+  const { handoff } = await route('resolve', binding);
+  await route('clear');
+  assert.equal((await call('harness_run', { ...request, handoff })).status, 'error');
+  const one = await route('resolve', { ...binding, model: 'neon high' });
+  assert.equal((await call('harness_run', request)).status, 'error');
+  assert.equal(calls.length, 0);
+  failConfirmation();
+  const result = await call('harness_run', { ...request, handoff: one.handoff });
+  assert.equal(result.status, 'error');
+  assert.equal(result.requestedModel, neon.model);
+  assert.equal(result.requestedEffort, 'high');
+  assert.equal(result.model, null);
+  assert.equal(result.effort, null);
+  assert.equal(calls.length, 1);
+});

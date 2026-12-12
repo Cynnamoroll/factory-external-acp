@@ -11,6 +11,8 @@ import {
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isSafeEffort, isSafeModelId, normalizeModelSelection } from '../adapters/types.js';
 import type {
   HarnessDeniedAction,
   HarnessEvent,
@@ -19,6 +21,8 @@ import type {
   HarnessToolCall,
 } from '../adapters/types.js';
 import type { GitPostRunAudit } from '../git-guard/audit.js';
+import type { WrapperScope } from '../routing/index.js';
+import { selectionHistory, selectionSchema, type Selection } from './selection.js';
 
 export type StoredRunStatus =
   | 'running'
@@ -32,7 +36,13 @@ export interface RunRecord {
   ownerPid?: number;
   changesVerified?: boolean;
   provider: string;
+  // Pin verified defaults even if the session drifts or the worker exits.
+  initialSettings?: { model?: string; effort?: string };
+  selection?: Selection;
+  requestedModel?: string;
+  requestedEffort?: string;
   model?: string;
+  effort?: string;
   mode?: string;
   sandbox?: boolean;
   conversationId?: string;
@@ -64,10 +74,32 @@ export interface ConversationTarget {
   provider: string;
   cwd: string;
   conversationId: string;
+  model?: string;
+  effort?: string;
   sandbox?: boolean;
   taskId?: string;
   spaceId?: string;
   agentSessionId?: string;
+}
+
+type Choice = { model: string; effort?: string };
+export type SwitchPending = Choice & { revision: string };
+export interface SwitchTarget {
+  provider: string;
+  cwd: string;
+  conversationId: string;
+  busy: boolean;
+  confirmed?: Choice;
+  applying?: Choice;
+  uncertain: boolean;
+  epoch: string;
+  consumedRevision?: string;
+}
+
+export interface SwitchHooks {
+  scope: WrapperScope;
+  read(target: SwitchTarget): Promise<SwitchPending | undefined>;
+  validate(target: SwitchTarget, pending: SwitchPending): Promise<void>;
 }
 
 function assertRunId(runId: string): void {
@@ -84,14 +116,39 @@ function isLive(pid: number | undefined): boolean {
   }
 }
 
-function parseRecord(raw: string): RunRecord {
+type Lookup = ConversationTarget | WrapperScope;
+
+function parseRecord(raw: string, target?: Lookup): RunRecord | null {
   const record = JSON.parse(raw) as RunRecord;
   if (typeof record?.startedAt !== 'string' || typeof record.provider !== 'string') {
     throw new Error('Invalid local turn record.');
   }
+  if (target && ('conversationId' in target
+    ? record.conversationId !== target.conversationId || record.provider.toLowerCase() !== target.provider.toLowerCase()
+    : record.spaceId !== target.workstreamSpaceId || record.taskId !== target.workstreamTaskId ||
+      record.agentSessionId !== target.agentSessionId)) return null;
+  if (record.selection !== undefined && !selectionSchema.safeParse(record.selection).success) {
+    throw new Error('Invalid local selection record.');
+  }
+  if ((record.model !== undefined && !isSafeModelId(record.model)) ||
+      (record.effort !== undefined && !isSafeEffort(record.effort)) ||
+      (record.initialSettings !== undefined && (!record.initialSettings ||
+        typeof record.initialSettings !== 'object' || Array.isArray(record.initialSettings))) ||
+      (record.initialSettings?.model !== undefined && !isSafeModelId(record.initialSettings.model)) ||
+      (record.initialSettings?.effort !== undefined && !isSafeEffort(record.initialSettings.effort)) ||
+      (record.requestedModel !== undefined && !isSafeModelId(record.requestedModel)) ||
+      (record.requestedEffort !== undefined && !isSafeEffort(record.requestedEffort))) {
+    throw new Error('Invalid local model or effort.');
+  }
+  // Older records fell back to the request when no model was confirmed.
+  if (!record.initialSettings && record.model && !record.requestedModel && !record.requestedEffort && !record.effort) {
+    record.requestedModel = record.model;
+    delete record.model;
+  }
   if (record.protocol === 'acp' && record.status === 'running' && !isLive(record.ownerPid)) {
     return {
       ...record, status: 'error', changesVerified: false,
+      model: undefined, effort: undefined,
       error: 'Worker interrupted. Review the workspace before resuming the original conversation.',
     };
   }
@@ -160,10 +217,10 @@ export class RunStore {
   }
 
   public async listRuns(limit = 20): Promise<RunRecord[]> {
-    return this.readRecords(limit, false);
+    return this.readRecords(limit);
   }
 
-  private async readRecords(limit: number, requireComplete: boolean): Promise<RunRecord[]> {
+  private async readRecords(limit: number, target?: Lookup): Promise<RunRecord[]> {
     let entries: string[];
     try {
       entries = await readdir(this.runsDir);
@@ -179,10 +236,11 @@ export class RunStore {
       if (!file.endsWith('.json')) continue;
       try {
         const raw = await readFile(join(this.runsDir, file), 'utf8');
-        records.push(parseRecord(raw));
+        const record = parseRecord(raw, target);
+        if (record) records.push(record);
       } catch {
         // A damaged record might be the turn that tightened restrictions.
-        if (requireComplete) throw new Error('Incomplete local turn history. Cannot verify continuation restrictions.');
+        if (target) throw new Error('Incomplete local turn history. Cannot verify continuation restrictions.');
       }
     }
 
@@ -191,10 +249,11 @@ export class RunStore {
   }
 
   public async resolveConversation(target: ConversationTarget): Promise<RunRecord> {
-    const turns = (await this.readRecords(0, true)).filter(
-      (r) => r.conversationId === target.conversationId &&
-        r.provider.toLowerCase() === target.provider.toLowerCase(),
-    );
+    return (await this.resolveTurn(target)).previous;
+  }
+
+  public async resolveTurn(target: ConversationTarget, ownerLookup = false) {
+    const turns = await this.readRecords(0, target);
     if (!target.conversationId.trim() || !turns.length) {
       throw new Error('No local conversation for this provider. Check the conversation or start a new one.');
     }
@@ -206,16 +265,30 @@ export class RunStore {
     if (acp.some((r) => r.cwd !== cwd)) {
       throw new Error('This conversation belongs to a different workspace. Use its original workspace.');
     }
-    const previous = { ...acp[0]! };
+    const provider = target.provider.toLowerCase();
+    const { last, pin, head, consumed, ...state } = selectionHistory(provider, acp);
+    const previous = { ...last };
+    if ((ownerLookup || last.selection) && acp.length !== turns.length) {
+      throw new Error('Cannot verify a mixed legacy and ACP conversation.');
+    }
     for (const key of ['spaceId', 'taskId', 'agentSessionId'] as const) {
       const bound = new Set(acp.map((r) => r[key]).filter(Boolean));
-      if (bound.size > 1 || (target[key] !== undefined && bound.size && !bound.has(target[key]))) {
+      if (bound.size > 1 || (target[key] !== undefined && bound.size && !bound.has(target[key])) ||
+          ((ownerLookup || last.selection) && acp.some(r => !r[key]))) {
         throw new Error('This conversation belongs to another Workstream, task or agent. Use its original link.');
       }
       previous[key] = bound.values().next().value;
     }
-    if (acp.some((r) => r.status === 'running')) {
+    const active = acp.filter(r => r.status === 'running');
+    if (active.length && (!ownerLookup || active.length > 1)) {
       throw new Error('A turn is already running for this conversation. Wait for it or stop it first.');
+    }
+    const requested = normalizeModelSelection(provider, target.model, target.effort);
+    for (const key of ['model', 'effort'] as const) {
+      if (requested[key] !== undefined && pin[key] !== requested[key]) {
+        throw new Error('Cannot change the model or effort for this conversation. Start a new conversation explicitly.');
+      }
+      previous[key === 'model' ? 'requestedModel' : 'requestedEffort'] = pin[key];
     }
     if (previous.provider === 'antigravity') {
       // The sandbox is a launch flag, not a setting restored by session/load.
@@ -228,13 +301,57 @@ export class RunStore {
       }
       previous.sandbox = required || target.sandbox === true;
     }
-    return previous;
+    const thread: SwitchTarget = {
+      provider, cwd, conversationId: target.conversationId, busy: !!active.length, ...state,
+    };
+    return { previous, thread, head, consumed };
+  }
+
+  public async withSwitchTarget<T>(
+    scope: WrapperScope, fn: (target: SwitchTarget) => Promise<T>, expectedHead?: string,
+  ): Promise<T> {
+    const { workstreamSpaceId: spaceId, workstreamTaskId: taskId, agentSessionId } = scope;
+    if (!spaceId || !taskId || !agentSessionId || !scope.orchestratorSessionId ||
+        scope.orchestratorSessionId === agentSessionId) throw new Error('Missing or invalid linked wrapper.');
+    return this.withSelectionLock({ spaceId, taskId, agentSessionId }, async () => {
+      const linked = await this.readRecords(0, scope);
+      const first = linked[0];
+      if (!first?.conversationId || linked.some(r => r.protocol !== 'acp' || r.provider !== first.provider ||
+          r.conversationId !== first.conversationId || r.cwd !== first.cwd)) {
+        throw new Error('Cannot identify one linked ACP conversation for this wrapper and task.');
+      }
+      const { thread, head } = await this.resolveTurn({
+        provider: first.provider, cwd: first.cwd, conversationId: first.conversationId, spaceId, taskId, agentSessionId,
+      }, true);
+      if (expectedHead !== undefined && head !== expectedHead) throw new Error('The linked history changed.');
+      if (!thread.confirmed) throw new Error('The linked conversation has no verified model yet.');
+      return await fn(thread);
+    });
+  }
+
+  public async withSelectionLock<T>(
+    { spaceId, taskId, agentSessionId }: Pick<RunRecord, 'spaceId' | 'taskId' | 'agentSessionId'>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (!spaceId || !taskId || !agentSessionId) return fn();
+    const release = await this.claim(['selection', spaceId, taskId, agentSessionId],
+      'The linked selection is being updated. Check it again.', Date.now() + 5000);
+    try {
+      return await fn();
+    } finally {
+      await release();
+    }
   }
 
   public async claimConversation(provider: string, conversationId: string): Promise<() => Promise<void>> {
+    return this.claim([provider, conversationId],
+      'A turn is already running for this conversation. Wait for it or stop it first.');
+  }
+
+  private async claim(identity: string[], conflict: string, deadline = 0): Promise<() => Promise<void>> {
     // Each contender creates its own ticket before checking peers. Never unlink a
     // competing process's ticket; a crash leaves an inert ticket rather than a stale lock.
-    const key = createHash('sha256').update(JSON.stringify([provider, conversationId])).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
     const dir = join(this.baseDir, 'turns', key);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const ticket = `${process.pid}-${randomUUID()}`;
@@ -244,7 +361,10 @@ export class RunStore {
     try {
       const peers = await readdir(dir);
       if (peers.some((name) => name !== ticket && isLive(Number(name.split('-')[0])))) {
-        throw new Error('A turn is already running for this conversation. Wait for it or stop it first.');
+        if (Date.now() >= deadline) throw new Error(conflict);
+        await release();
+        await delay(15 + Math.random() * 25);
+        return this.claim(identity, conflict, deadline);
       }
       return release;
     } catch (error) {

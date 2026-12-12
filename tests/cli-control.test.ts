@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -20,6 +20,7 @@ async function fixture(t: TestContext) {
     turns.push(options);
     return {
       provider, conversationId: 'session', status: 'success', durationSeconds: 1, exitCode: 0,
+      model: options.model, effort: options.effort,
       response: 'Done', rawEventsCount: 1, stderr: 'PRIVATE-STDERR', warnings: [], deniedActions: [],
       toolCalls: [{ name: 'read', output: 'PRIVATE-OUTPUT', status: 'done' }],
     };
@@ -37,6 +38,18 @@ async function fixture(t: TestContext) {
 }
 
 describe('Standalone ACP CLI', () => {
+  it('reports the package version for every version alias and help without starting a turn', async t => {
+    const { run, turns } = await fixture(t);
+    const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    for (const alias of ['-v', '--version', 'version']) {
+      assert.deepEqual(await run(alias), { code: 0, out: `${version}\n`, err: '' });
+    }
+    const help = await run('--help');
+    assert.equal(help.code, 0);
+    assert.equal(help.out.split('\n')[0], `fbe (factory-byok-extended v${version})`);
+    assert.equal(turns.length, 0);
+  });
+
   it('reports only recorded Git attempts and qualifies Codex logs in results and history', async t => {
     const { dir, run, registry, runStore } = await fixture(t);
     execFileSync('/usr/bin/git', ['init', '-q', '-b', 'main'], { cwd: dir });

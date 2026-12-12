@@ -46,11 +46,15 @@ export async function prepareDelegation(
     taskId: args.workstreamTaskId,
     agentSessionId: args.agentSessionId,
   };
+  let previousBinding: Pick<RunRecord, 'spaceId' | 'taskId' | 'agentSessionId'> | undefined;
   if (conversationId !== undefined) {
-    const previous = await runStore.resolveConversation({ ...target, conversationId, sandbox: args.sandbox });
+    const previous = await runStore.resolveConversation({
+      ...target, conversationId, sandbox: args.sandbox, model: args.model, effort: args.effort,
+    });
     target.spaceId ??= previous.spaceId;
     target.taskId ??= previous.taskId;
     target.agentSessionId ??= previous.agentSessionId;
+    previousBinding = { spaceId: previous.spaceId, taskId: previous.taskId, agentSessionId: previous.agentSessionId };
   }
   if ((target.taskId || args.createWorkstreamTask) && !target.spaceId) {
     const spaceId = await discoverActiveSpaceId(target.spaceId, {
@@ -75,7 +79,7 @@ export async function prepareDelegation(
         spaceOptions,
       })
     : undefined;
-  return { target, sync, agentLabel: adapter.agentLabel };
+  return { target, sync, agentLabel: adapter.agentLabel, previousBinding };
 }
 
 export const CODEX_LOG_WARNING =
@@ -97,7 +101,7 @@ export function publicRecord(record: RunRecord) {
       warnings: runWarnings(provider),
       nextStep: 'Legacy logs preserved. Start a new ACP conversation explicitly.' };
   }
-  const { ownerPid, prompt, response, ...summary } = record;
+  const { ownerPid, prompt, response, initialSettings, selection, ...summary } = record;
   return {
     ...summary,
     warnings: runWarnings(record.provider, record.warnings),

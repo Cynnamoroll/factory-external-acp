@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { isEligiblePermission } from '../acp/permissions.js';
+import { isDeepStrictEqual } from 'node:util';
+import { isEligiblePermission, isPermissionExpiry } from '../acp/permissions.js';
 import { activity } from '../runner/progress.js';
 import type {
   HarnessEvent,
@@ -20,11 +21,23 @@ export interface Decision {
   decision: HarnessPermissionDecision;
 }
 
+export type ReviewHandler = (
+  request: HarnessPermissionRequest & { reviewId: string; expiresAt: string },
+  signal: AbortSignal,
+  onReady: () => void,
+) => Promise<HarnessPermissionDecision>;
+
 interface TurnOptions {
   provider: string;
   cwd: string;
   conversationId?: string;
   interactive?: boolean;
+  review?: ReviewHandler;
+  verifyHuman?: () => Promise<boolean>;
+}
+
+function copyAction({ conversationId, toolCallId, cwd, title, kind, command, paths }: HarnessPermissionRequest) {
+  return { conversationId, toolCallId, cwd, title, kind, command, paths: [...paths] };
 }
 
 // Only the connected MCP server holds the reply capability, never RunStore or the task.
@@ -37,12 +50,21 @@ export class Turn<T> {
   result?: T;
   private pending?: {
     action: PendingPermission;
+    reviewId?: string;
+    ready: boolean;
+    announced: boolean;
     settle: (decision: HarnessPermissionDecision) => void;
   };
   private readonly waiters = new Set<() => void>();
   private idle?: NodeJS.Timeout;
+  private expired = false;
+
+  get permissionExpired(): boolean {
+    return this.expired;
+  }
 
   constructor(private readonly options: TurnOptions) {
+    this.options = { ...options };
     this.canDecide = options.interactive === true && (options.provider === 'antigravity' || options.provider === 'grok');
     this.conversationId = options.conversationId;
     this.renew();
@@ -86,49 +108,86 @@ export class Turn<T> {
       !this.canDecide || signal.aborted || this.controller.signal.aborted ||
       this.pending || this.result || !this.conversationId ||
       request.conversationId !== this.conversationId || request.cwd !== this.options.cwd ||
+      (this.options.provider === 'grok' && request.kind !== 'execute') ||
       !request.toolCallId || !isEligiblePermission(request)
     ) return 'deny';
 
+    const { review } = this.options;
+    const lifetime = new AbortController();
     const expires = Date.now() + 120_000;
+    const original = copyAction(request);
     const action: PendingPermission = {
+      ...original,
       requestId: randomUUID(),
       expiresAt: new Date(expires).toISOString(),
-      conversationId: request.conversationId,
-      toolCallId: request.toolCallId,
-      title: request.title,
-      kind: request.kind,
-      command: request.command,
-      paths: [...request.paths],
-      cwd: request.cwd,
     };
     this.renew();
     return new Promise<HarnessPermissionDecision>((resolve) => {
       const deny = () => settle('deny');
-      const timer = setTimeout(deny, expires - Date.now());
-      const settle = (decision: HarnessPermissionDecision) => {
+      const timer = setTimeout(() => settle('deny', true), expires - Date.now());
+      const settle = (decision: HarnessPermissionDecision, timedOut = false) => {
+        // A late verifier or broker result must never settle a newer request.
+        if (this.pending?.action !== action) return;
+        const expired = timedOut || isPermissionExpiry(signal) ||
+          (!signal.aborted && !this.controller.signal.aborted && Date.now() >= expires);
+        this.expired ||= expired;
+        const allowed = decision === 'allow_once' && !expired &&
+          !signal.aborted && !this.controller.signal.aborted && this.conversationId === action.conversationId &&
+          isEligiblePermission(request) && isDeepStrictEqual(original, copyAction(request));
         clearTimeout(timer);
         signal.removeEventListener('abort', deny);
+        this.controller.signal.removeEventListener('abort', deny);
         this.pending = undefined;
-        this.progress = decision === 'allow_once' ? 'Allowed one action' : 'Action denied';
-        resolve(decision);
+        lifetime.abort();
+        this.progress = allowed ? 'Allowed one action' : 'Action denied';
+        resolve(allowed ? 'allow_once' : 'deny');
+        this.notify();
       };
-      this.pending = { action, settle };
+      const reviewId = review ? randomUUID() : undefined;
+      this.pending = { action, settle, reviewId, ready: !review, announced: false };
       signal.addEventListener('abort', deny, { once: true });
-      this.notify();
+      this.controller.signal.addEventListener('abort', deny, { once: true });
+      if (!review || !reviewId) return this.notify();
+
+      const onReady = () => {
+        if (this.pending?.action !== action || this.pending.ready) return;
+        this.pending.ready = true;
+        this.notify();
+      };
+      const reviewRequest = { ...copyAction(action), reviewId, expiresAt: action.expiresAt };
+      Object.freeze(reviewRequest.paths);
+      try {
+        void review(Object.freeze(reviewRequest), lifetime.signal, onReady).then(decision => {
+          settle(this.pending?.ready ? decision : 'deny');
+        }, deny);
+      } catch {
+        deny();
+      }
     });
   };
 
   decide(reply: Decision): boolean {
-    const action = this.pending?.action;
-    if (!this.canDecide || !action || action.conversationId !== reply.conversationId ||
+    const pending = this.pending;
+    if (!this.canDecide || !pending?.ready || pending.reviewId) return false;
+    const { action, settle } = pending;
+    if (action.conversationId !== reply.conversationId ||
         action.toolCallId !== reply.toolCallId || action.requestId !== reply.requestId ||
         this.controller.signal.aborted || Date.parse(action.expiresAt) <= Date.now() ||
         (reply.decision !== 'allow_once' && reply.decision !== 'deny')) return false;
     if (reply.decision === 'allow_once' && !isEligiblePermission(action)) {
-      this.pending!.settle('deny');
+      settle('deny');
       return false;
     }
-    this.pending!.settle(reply.decision);
+    const { verifyHuman } = this.options;
+    if (reply.decision === 'allow_once' && verifyHuman) {
+      pending.ready = false;
+      this.progress = 'Verifying human review';
+      void Promise.resolve().then(() => this.pending === pending && verifyHuman()).then(
+        verified => settle(verified === true ? 'allow_once' : 'deny'), () => settle('deny'),
+      );
+    } else {
+      settle(reply.decision);
+    }
     return true;
   }
 
@@ -147,24 +206,33 @@ export class Turn<T> {
     this.notify();
   }
 
-  snapshot() {
-    const permission = this.pending?.action;
+  snapshot(announce = true) {
+    const pending = this.pending?.ready ? this.pending : undefined;
     const stopping = this.controller.signal.aborted;
+    if (pending && announce) pending.announced = true;
     return {
       runId: this.runId,
       conversationId: this.conversationId ?? null,
-      status: stopping ? 'cancelling' : permission ? 'permission_required' : 'running',
-      progress: stopping ? 'Stopping the turn' : permission ? 'Waiting for approval' : this.progress,
-      permission,
-      nextStep: permission
-        ? 'Ask the user about this exact action and workspace. Use harness_decide once with the returned IDs. Deny if unanswered or unclear.'
-        : 'Call harness_wait for this runId until the final result. Use harness_cancel to stop.',
+      status: stopping ? 'cancelling' : pending ? 'permission_required' : 'running',
+      progress: stopping ? 'Stopping the turn' : pending ? 'Waiting for approval' : this.progress,
+      ...(pending?.reviewId && {
+        approvalMode: 'orchestrator' as const, reviewId: pending.reviewId, expiresAt: pending.action.expiresAt,
+      }),
+      ...(pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } }),
+      nextStep: pending?.reviewId
+        ? 'Notify the orchestrator once with the task and reviewId only. Use harness_wait while awaiting the decision.'
+        : pending
+          ? 'Ask the user about this exact action and workspace. Use harness_decide once with the returned IDs. Deny if unanswered or unclear.'
+          : 'Call harness_wait for this runId until the final result. Use harness_cancel to stop.',
     };
   }
 
   async wait(seconds: number, signal: AbortSignal) {
     if (signal.aborted) this.cancel();
-    if (this.result || this.pending || signal.aborted) return;
+    if (this.result || signal.aborted) return;
+    // Only the first owner notice should break a bounded wait. Human review
+    // keeps returning immediately so the wrapper can ask about the action.
+    if (this.pending?.ready && (!this.pending.reviewId || !this.pending.announced)) return;
     if (!this.controller.signal.aborted) this.renew();
     await new Promise<void>((resolve) => {
       const wake = () => {

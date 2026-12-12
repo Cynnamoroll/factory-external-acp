@@ -386,6 +386,137 @@ async function workspace(t: TestContext) {
 }
 
 describe('Workstream task sync hooks', () => {
+  for (const timing of ['before start', 'on conflict'] as const) {
+    for (const change of ['removed', 'reassigned', 'done', 'canceled'] as const) {
+      it(`refuses a switched turn when its task is ${change} ${timing}`, async t => {
+        const { request, registry, success, deps } = await workspace(t);
+        const taskId = 'TASK-1';
+        const spaceId = 'space';
+        const linked = { ...request, taskId, spaceId };
+        registry.run = async () => ({ ...success, model: 'alpha' });
+        await executeHarnessRun(linked, deps);
+        const taskPath = `tasks/${taskId}/task.json`;
+        const logPath = `tasks/${taskId}/harness-run.md`;
+        const task = { id: taskId, status: 'in_review', links: [{ session_id: request.agentSessionId }] };
+        const mock = createMockDroidSpaceRunner({ initialDocs: {
+          [taskPath]: { body: JSON.stringify(task) }, [logPath]: { body: 'Prior activity' },
+        } });
+        const changed = JSON.stringify({
+          ...task,
+          ...(change === 'removed' ? { links: [] } : change === 'reassigned'
+            ? { links: [{ session_id: 'replacement' }] } : { status: change }),
+        });
+        const entry = mock.docs.get(taskPath)!;
+        const withdraw = () => { entry.body = changed; entry.version++; };
+        const sync = createWorkstreamTaskSync({ taskId, spaceId, spaceOptions: {
+          execCommand: (command, args) => {
+            if (timing === 'on conflict' && args[2] === 'write' && args[4] === taskPath && entry.version === 1) {
+              withdraw();
+            }
+            return mock.execCommand(command, args);
+          },
+        } });
+        let dispatched = 0;
+        registry.run = async () => { dispatched++; return success; };
+        await assert.rejects(executeHarnessRun({ ...linked, conversationId: success.conversationId }, {
+          ...deps, taskSync: sync.hooks,
+          switches: {
+            scope: { workstreamTaskId: taskId, workstreamSpaceId: spaceId, orchestratorSessionId: 'owner',
+              agentSessionId: request.agentSessionId },
+            read: async () => ({ revision: 'a'.repeat(64), model: 'beta' }),
+            validate: async () => {
+              assert.deepEqual(JSON.parse(entry.body), task);
+              if (timing === 'before start') withdraw();
+            },
+          },
+        }), /linked task/i);
+        assert.equal(dispatched, 0);
+        assert.equal(sync.getSummary().enabled, false);
+        assert.equal(entry.body, changed);
+        assert.equal(entry.version, 2);
+        assert.equal(mock.docs.get(logPath)?.body, 'Prior activity');
+        assert.equal(mock.calls.filter(c => c.args[2] === 'get').length, timing === 'on conflict' ? 2 : 1);
+        assert.equal(mock.calls.filter(c => c.args[2] === 'write').length, timing === 'on conflict' ? 1 : 0);
+      });
+    }
+  }
+
+  it('does not relink or reopen a task withdrawn before switched turn cleanup', async t => {
+    const { request, deps } = await workspace(t);
+    const result = await executeHarnessRun(request, deps);
+    const ctx = {
+      ...request, taskId: 'TASK-1', spaceId: 'space', requireExistingLink: true,
+      runId: result.runId, logPath: result.logPath,
+    };
+    const path = 'tasks/TASK-1/task.json';
+    const active = { id: ctx.taskId, status: 'in_review', links: [{ session_id: ctx.agentSessionId }] };
+    for (const finish of ['complete', 'error']) {
+      const mock = createMockDroidSpaceRunner({ initialDocs: { [path]: { body: JSON.stringify(active) } } });
+      const sync = createWorkstreamTaskSync({ spaceOptions: { execCommand: mock.execCommand } });
+      await sync.hooks.onStart!(ctx);
+      const entry = mock.docs.get(path)!;
+      const running = JSON.parse(entry.body);
+      assert.equal(running.status, 'in_progress');
+      entry.body = JSON.stringify({ ...running, ...(finish === 'complete' ? { status: 'done' } : { links: [] }) });
+      entry.version++;
+      const withdrawn = structuredClone(mock.docs);
+      if (finish === 'complete') await sync.hooks.onComplete!(ctx, result);
+      else await sync.hooks.onError!(ctx, new Error('Turn stopped'));
+      assert.deepEqual(mock.docs, withdrawn);
+      assert.ok(sync.getSummary().errors.length);
+    }
+  });
+
+  it('shows only ACP-confirmed settings for each turn and clears stale task fields', async (t) => {
+    const { request, registry, success, deps } = await workspace(t);
+    const mock = createMockDroidSpaceRunner({ attachedSpaceId: 'space' });
+    const options = { createTask: true, spaceOptions: { execCommand: mock.execCommand, env: {} } };
+    const first = createWorkstreamTaskSync(options);
+    const selection = { model: 'gemini-4-neon', effort: 'high' };
+    const task = () => JSON.parse(mock.docs.get(first.getSummary().taskPath!)!.body) as WorkstreamTaskDocument;
+    const log = () => mock.docs.get(first.getSummary().runLogPath!)!.body;
+    registry.run = async () => {
+      assert.equal(task().fields?.model, null);
+      assert.equal(task().fields?.effort, null);
+      assert.doesNotMatch(log(), /neon|high/);
+      return { ...success, ...selection };
+    };
+    await executeHarnessRun({ ...request, ...selection }, { ...deps, taskSync: first.hooks });
+    assert.equal(task().fields?.model, selection.model);
+    assert.equal(task().fields?.effort, selection.effort);
+    assert.match(log(), /ACP confirmed.*gemini-4-neon.*high/);
+    const previous = log();
+
+    const next = createWorkstreamTaskSync(options);
+    registry.run = async () => {
+      assert.equal(task().fields?.model, null);
+      assert.equal(task().fields?.effort, null);
+      return { ...success, status: 'error', model: 'unsafe\nmodel', effort: 'unsafe `effort`' };
+    };
+    await executeHarnessRun({ ...request, conversationId: success.conversationId }, { ...deps, taskSync: next.hooks });
+    assert.equal(task().fields?.model, null);
+    assert.equal(task().fields?.effort, null);
+    assert.equal(task().fields?.last_run_status, 'error');
+    assert.ok(log().endsWith(previous));
+    assert.doesNotMatch(log().slice(0, -previous.length), /gemini|high|unsafe|private/);
+    assert.match(log(), /not confirmed/);
+  });
+
+  it('reports confirmed model-only turns without implying an effort', async (t) => {
+    const { request, registry, success, deps } = await workspace(t);
+    const mock = createMockDroidSpaceRunner({ attachedSpaceId: 'space' });
+    const sync = createWorkstreamTaskSync({
+      createTask: true, spaceOptions: { execCommand: mock.execCommand, env: {} },
+    });
+    const provider = 'grok';
+    const model = 'grok-4.7';
+    registry.run = async () => ({ ...success, provider, model });
+    await executeHarnessRun({ ...request, provider, model }, { ...deps, taskSync: sync.hooks });
+    const log = mock.docs.get(sync.getSummary().runLogPath!)!.body;
+    assert.match(log, /ACP confirmed.*grok-4\.7/);
+    assert.doesNotMatch(log, /effort|private/i);
+  });
+
   for (const [provider, attempts] of [['codex', 0], ['codex', 1], ['antigravity', 1]] as const) {
     it(`labels ${attempts} recorded blocked Git attempts for ${provider} independently of the HEAD audit`, async (t) => {
       const { request, registry, success, deps } = await workspace(t);

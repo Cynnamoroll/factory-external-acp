@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { delimiter } from 'node:path';
 import { createDefaultRegistry, type HarnessRegistry } from '../adapters/registry.js';
+import { isSafeEffort, isSafeModelId, normalizeModelSelection } from '../adapters/types.js';
 import type {
   HarnessEvent,
   HarnessMode,
@@ -14,9 +15,11 @@ import {
   type GitPostRunAudit,
 } from '../git-guard/audit.js';
 import { withGitGuard, type BlockedGitAttempt, type GitGuardOptions } from '../git-guard/shim.js';
+import { readSwitchPending } from '../routing/switch-store.js';
 import { snapshotChanges, summarizeChanges } from './changes.js';
 import { gitChange, summarizeAudit, summarizeEvent, summarizeTool } from './progress.js';
-import { RunStore, type RunRecord, type StoredRunStatus } from './run-store.js';
+import { RunStore, type RunRecord, type StoredRunStatus, type SwitchHooks } from './run-store.js';
+import { selectionSchema } from './selection.js';
 
 export const EDIT_ONLY_PROMPT_PREFIX = [
   '[Edit-Only Boundary]',
@@ -29,9 +32,11 @@ export const EDIT_ONLY_PROMPT_PREFIX = [
 export interface TaskSyncContext {
   runId: string;
   agentSessionId?: string;
+  requireExistingLink?: boolean;
   provider: string;
   agentLabel?: string;
-  model?: string;
+  requestedModel?: string;
+  requestedEffort?: string;
   mode?: string;
   cwd: string;
   prompt: string;
@@ -84,6 +89,7 @@ export interface RunnerDependencies {
   taskSync?: TaskSyncHooks;
   gitGuardOptions?: GitGuardOptions;
   runIdGenerator?: () => string;
+  switches?: SwitchHooks;
 }
 
 export interface RunnerExecutionResult {
@@ -122,6 +128,53 @@ function buildGuardedExtraEnv(
   return result;
 }
 
+async function prepareContinuation(
+  store: RunStore, request: HarnessExecutionRequest & { conversationId: string }, hooks?: SwitchHooks,
+) {
+  const { previous, thread, head, consumed } = await store.resolveTurn(request);
+  const inherited = { model: previous.requestedModel, effort: previous.requestedEffort };
+  const linked = previous.spaceId && previous.taskId && previous.agentSessionId;
+  const scope = hooks?.scope;
+  if (scope && (!linked || scope.workstreamSpaceId !== previous.spaceId ||
+      scope.workstreamTaskId !== previous.taskId || scope.agentSessionId !== previous.agentSessionId)) {
+    throw new Error('Cannot change the linked wrapper or task for a follow-up.');
+  }
+  const pending = linked && await store.withSelectionLock(previous, () =>
+    hooks ? hooks.read(thread) : readSwitchPending(store.baseDir, thread));
+  if (!pending) {
+    if (thread.uncertain) throw new Error('Uncertain configuration. Ask the orchestrator to set or clear the switch.');
+    return { previous, settings: inherited,
+      selection: previous.selection && selectionSchema.parse({ version: 1, previous: head }) };
+  }
+  if (!hooks || !thread.confirmed || consumed.has(pending.revision) ||
+      request.model !== undefined || request.effort !== undefined || !request.prompt.trim()) {
+    throw new Error('A pending switch requires new work from the verified wrapper without a settings override.');
+  }
+  const settings = normalizeModelSelection(thread.provider, pending.model, pending.effort);
+  if (!settings.model || settings.model !== pending.model || settings.effort !== pending.effort) {
+    throw new Error('Cannot verify the queued model or effort.');
+  }
+  const selection = selectionSchema.parse({ version: 1, previous: head, revision: pending.revision });
+  await hooks.validate(thread, pending);
+  return {
+    previous, settings, selection,
+    claimSwitch: (record: RunRecord) => store.withSwitchTarget(hooks.scope, async current => {
+      const latest = await hooks.read(current);
+      if (current.busy || current.provider !== thread.provider || current.cwd !== thread.cwd ||
+          current.conversationId !== thread.conversationId || current.epoch !== thread.epoch ||
+          record.agentSessionId !== previous.agentSessionId || record.taskId !== previous.taskId ||
+          record.spaceId !== previous.spaceId || latest?.revision !== selection.revision ||
+          latest?.model !== settings.model || latest?.effort !== settings.effort) {
+        throw new Error('The linked conversation or queued selection changed. Check the switch again.');
+      }
+      // Saving the attempt spends exactly this revision. A later queue operation
+      // can replace the metadata without being erased when this turn finishes.
+      request.signal?.throwIfAborted();
+      await store.saveRun(record);
+    }, head),
+  };
+}
+
 export async function executeHarnessRun(
   request: HarnessExecutionRequest,
   deps: RunnerDependencies = {},
@@ -140,17 +193,19 @@ export async function executeHarnessRun(
     ? await runStore.claimConversation(provider, conversationId)
     : undefined;
   try {
-    const prior = conversationId !== undefined
-      ? await runStore.resolveConversation({ ...request, provider, cwd, conversationId })
+    const continuation = conversationId !== undefined
+      ? await prepareContinuation(runStore, { ...request, provider, cwd, conversationId }, deps.switches)
       : undefined;
+    const prior = continuation?.previous;
+    const selection = continuation?.settings ?? normalizeModelSelection(provider, request.model, request.effort);
     return await runTurn({
-      ...request, provider, cwd,
+      ...request, provider, cwd, ...selection,
       sandbox: request.sandbox ?? prior?.sandbox,
       mode: request.mode ?? (prior?.mode === 'plan' ? 'plan' : undefined),
       taskId: request.taskId ?? prior?.taskId,
       spaceId: request.spaceId ?? prior?.spaceId,
       agentSessionId: request.agentSessionId ?? prior?.agentSessionId,
-    }, { ...deps, registry, runStore }, adapter.agentLabel);
+    }, { ...deps, registry, runStore }, adapter.agentLabel, continuation);
   } finally {
     await release?.();
   }
@@ -160,21 +215,26 @@ async function runTurn(
   request: HarnessExecutionRequest,
   deps: RunnerDependencies & { registry: HarnessRegistry; runStore: RunStore },
   agentLabel: string,
+  continuation?: Awaited<ReturnType<typeof prepareContinuation>>,
 ): Promise<RunnerExecutionResult> {
   const { registry, runStore, taskSync } = deps;
-  const { cwd, provider, model, mode, signal } = request;
+  const { cwd, provider, model, effort, mode, signal } = request;
   const runId = deps.runIdGenerator?.() ?? randomUUID();
   const logPath = runStore.getLogPath(runId);
   const startedMs = Date.now();
   const ctx: TaskSyncContext = {
-    runId, provider, cwd, agentLabel, model, mode, logPath,
+    runId, provider, cwd, agentLabel, mode, logPath,
+    requireExistingLink: !!continuation?.selection,
+    requestedModel: model, requestedEffort: effort,
     prompt: request.prompt,
     taskId: request.taskId,
     spaceId: request.spaceId,
     agentSessionId: request.agentSessionId,
   };
   const running: RunRecord = {
-    runId, provider, cwd, model, mode, logPath,
+    runId, provider, cwd, mode, logPath,
+    initialSettings: {}, requestedModel: model, requestedEffort: effort,
+    selection: continuation?.selection,
     sandbox: provider === 'antigravity' ? request.sandbox ?? false : undefined,
     protocol: 'acp',
     ownerPid: process.pid,
@@ -187,8 +247,6 @@ async function runTurn(
     agentSessionId: ctx.agentSessionId,
   };
   if (await runStore.getRun(runId)) throw new Error('Run ID already exists. Original logs were preserved.');
-  // Binding an existing task is a precondition, not a best-effort progress event.
-  await taskSync?.onStart?.(ctx);
   let writes = Promise.resolve();
   const pending = new Set<Promise<void>>();
   const warnings = new Set<string>();
@@ -199,24 +257,52 @@ async function runTurn(
       warnings.add('A progress update could not be delivered.');
     }
   };
-  // onStart can discover the active space and create a new linked task.
-  Object.assign(running, {
-    taskId: ctx.taskId, spaceId: ctx.spaceId, agentSessionId: ctx.agentSessionId,
-  });
   let mismatchedSession = false;
-  const associate = (id?: string) => {
+  let ready = false;
+  const confirmation = (settings: Pick<HarnessRunResult, 'model' | 'effort'>) => {
+    const confirmedModel = isSafeModelId(settings.model) ? settings.model : undefined;
+    const confirmedEffort = isSafeEffort(settings.effort) ? settings.effort : undefined;
+    const expectedModel = running.model ?? model;
+    const expectedEffort = running.effort ?? effort;
+    if ((expectedModel !== undefined && confirmedModel !== expectedModel) ||
+        (expectedEffort !== undefined && confirmedEffort !== expectedEffort)) return;
+    return { model: confirmedModel, effort: confirmedEffort };
+  };
+  const beforePrompt: NonNullable<HarnessRunOptions['beforePrompt']> = async settings => {
+    const initialSettings = confirmation(settings);
+    if (ready || mismatchedSession || settings.provider !== provider || !settings.conversationId.trim() ||
+        (running.conversationId && settings.conversationId !== running.conversationId) || !initialSettings) {
+      throw new Error('Could not verify the ACP session and settings.');
+    }
+    signal?.throwIfAborted();
+    const verified = { ...running, conversationId: settings.conversationId, initialSettings, ...initialSettings };
+    await writes;
+    await runStore.withSelectionLock(verified, () => runStore.saveRun(verified));
+    Object.assign(running, verified);
+    ready = true;
+  };
+  const associate = (id?: string, initialSettings?: RunRecord['initialSettings']) => {
     if (!id) return;
     if (running.conversationId && running.conversationId !== id) {
       mismatchedSession = true;
-    } else if (!running.conversationId) {
+    } else if (!ready && !running.selection && (!running.conversationId || initialSettings)) {
       running.conversationId = id;
+      if (initialSettings) {
+        running.initialSettings = initialSettings;
+        running.model = initialSettings.model;
+        running.effort = initialSettings.effort;
+      }
       writes = writes.then(() => runStore.saveRun(running)).catch(() => {
         warnings.add('The live conversation link could not be saved.');
       });
     }
   };
   const onEvent = (event: HarnessEvent) => {
-    if (event.type === 'init' || event.type === 'result') associate(event.conversationId);
+    if (event.type === 'init' || event.type === 'result') {
+      const confirmed = event.provider === provider && (!running.selection || ready) ? confirmation(event) : undefined;
+      event = { ...event, model: confirmed?.model, effort: confirmed?.effort };
+      associate(event.conversationId, event.type === 'init' ? confirmed : undefined);
+    }
     const safe = summarizeEvent(event);
     if (safe) {
       writes = writes.then(() => runStore.appendEventLog(runId, safe)).catch(() => {
@@ -235,7 +321,7 @@ async function runTurn(
   });
   const onPermission: HarnessRunOptions['onPermission'] = request.onPermission
     ? async (action, actionSignal) => {
-        if (mismatchedSession || running.conversationId !== action.conversationId ||
+        if ((running.selection && !ready) || mismatchedSession || running.conversationId !== action.conversationId ||
             action.cwd !== cwd || signal?.aborted || actionSignal.aborted) return 'deny';
         permissionEvent('waiting');
         let allowed = false;
@@ -255,8 +341,25 @@ async function runTurn(
   let blocked: BlockedGitAttempt[] = [];
   let failure: Error | undefined;
   let adapterResult: HarnessRunResult;
+  // onStart publishes running activity. Claim first, then release the short
+  // selection lock before task sync so a newer request can queue independently.
+  const claimSwitch = continuation?.claimSwitch;
+  if (claimSwitch) await claimSwitch(running);
+  let started = false;
   try {
-    await runStore.saveRun(running);
+    if (claimSwitch) signal?.throwIfAborted();
+    await taskSync?.onStart?.(ctx);
+    started = true;
+    if (claimSwitch) {
+      if (running.taskId !== ctx.taskId || running.spaceId !== ctx.spaceId ||
+          running.agentSessionId !== ctx.agentSessionId) {
+        throw new Error('The linked task changed after the switch claim.');
+      }
+    } else {
+      // A new task or its space may only be known after onStart.
+      Object.assign(running, { taskId: ctx.taskId, spaceId: ctx.spaceId, agentSessionId: ctx.agentSessionId });
+      await runStore.withSelectionLock(running, () => runStore.saveRun(running));
+    }
     signal?.throwIfAborted();
     adapterResult = await withGitGuard(async (guard) => {
       const extraEnv = buildGuardedExtraEnv(guard.binDir, guard.buildEnv(process.env), request.extraEnv);
@@ -264,8 +367,7 @@ async function runTurn(
         signal?.throwIfAborted();
         return await registry.run(provider, {
           prompt: wrapEditOnlyPrompt(request.prompt),
-          cwd, model, mode, signal, onPermission, extraEnv,
-          effort: request.effort,
+          cwd, model, effort, mode, signal, onPermission, beforePrompt, extraEnv,
           allowShell: request.allowShell,
           conversationId: request.conversationId,
           addDirs: request.addDirs,
@@ -282,6 +384,7 @@ async function runTurn(
       throw new Error('The provider returned a different conversation. The original link was preserved.');
     }
   } catch (error) {
+    if (!claimSwitch && !started) throw error;
     failure = error instanceof Error ? error : new Error('The external turn failed.');
     adapterResult = {
       provider, status: 'error', exitCode: null, response: '', stderr: '',
@@ -294,8 +397,15 @@ async function runTurn(
   await Promise.all([writes, ...pending]);
 
   if (!changesVerified) warnings.add('File changes could not be verified. Review the workspace manually.');
+  const confirmed = running.selection && !ready ? undefined : confirmation(adapterResult);
   adapterResult = {
     ...adapterResult,
+    model: confirmed?.model,
+    effort: confirmed?.effort,
+    ...(!confirmed && adapterResult.status === 'success' ? {
+      status: 'error',
+      error: 'ACP did not confirm the requested model or effort. Review any partial work.',
+    } : {}),
     conversationId: running.conversationId,
     warnings: [...adapterResult.warnings, ...warnings],
     ...(signal?.aborted ? {
@@ -310,7 +420,8 @@ async function runTurn(
   const record: RunRecord = {
     ...running,
     ownerPid: undefined,
-    model: adapterResult.model ?? model,
+    model: adapterResult.model,
+    effort: adapterResult.effort,
     status, gitAudit, changesVerified,
     finishedAt: new Date().toISOString(),
     durationMs: Date.now() - startedMs,
@@ -326,7 +437,7 @@ async function runTurn(
     runId, status, gitAudit, logPath, adapterResult, record: { ...record, error },
   };
   try {
-    await runStore.saveRun(record);
+    await runStore.withSelectionLock(record, () => runStore.saveRun(record));
   } finally {
     if (failure && status === 'error') {
       await observe(() => taskSync?.onError?.(ctx, failure!, result));

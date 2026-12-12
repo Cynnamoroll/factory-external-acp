@@ -1,5 +1,7 @@
 import {
   formatHarnessAgentTitle,
+  isSafeEffort,
+  isSafeModelId,
   isValidAgentLabel,
 } from '../adapters/types.js';
 import { activity, gitChange } from '../runner/progress.js';
@@ -210,6 +212,14 @@ function outcome(result?: RunnerExecutionResult): { stage: string; text: string;
   }
 }
 
+function confirmedSettings(result?: RunnerExecutionResult) {
+  const { model, effort } = result?.record ?? {};
+  return {
+    model: isSafeModelId(model) ? model : null,
+    effort: isSafeEffort(effort) ? effort : null,
+  };
+}
+
 function renderUpdate(
   title: string,
   startedAt: string,
@@ -220,6 +230,10 @@ function renderUpdate(
   const lines = [`## ${title} · ${startedAt}`, '', message, ''];
   if (result) {
     const { gitAudit, record, adapterResult } = result;
+    const { model, effort } = confirmedSettings(result);
+    const settings = [model && `model \`${model}\``, effort && `effort \`${effort}\``].filter(Boolean);
+    if (settings.length) lines.push(`ACP confirmed ${settings.join(' and ')}.`, '');
+    else if (record.requestedModel || record.requestedEffort) lines.push('Requested settings were not confirmed by ACP.', '');
     if (record.changesVerified) {
       const count = gitAudit.changedFiles.length;
       lines.push(`**${count} ${count === 1 ? 'file' : 'files'} changed during the turn**`);
@@ -287,6 +301,12 @@ export function createWorkstreamTaskSync(
         if ((!current && !generated) || (current && current.id !== taskId)) {
           throw new Error('The requested task does not exist in this space.');
         }
+        // A switch must never recreate a withdrawn link. Recheck the version
+        // being written, including every retry after a concurrent task edit.
+        if (ctx.requireExistingLink && (!current || !['todo', 'in_progress', 'in_review'].includes(current.status) ||
+            !ctx.agentSessionId || !current.links?.some(link => link.session_id === ctx.agentSessionId))) {
+          throw new Error('The original wrapper is no longer linked to an active task.');
+        }
         if ((initial && generated && current) ||
             (!initial && current?.fields?.harness_turn_started_at !== startedAt)) {
           throw new Error('Another turn now owns this task.');
@@ -309,6 +329,7 @@ export function createWorkstreamTaskSync(
           fields: {
             ...current?.fields,
             harness: ctx.provider,
+            ...confirmedSettings(result),
             harness_turn_started_at: startedAt,
             last_run_status: result?.status ?? (stage === 'error' ? 'error' : 'running'),
             changed_files_count: result?.record.changesVerified ? result.gitAudit.changedFiles.length : null,
@@ -355,6 +376,7 @@ export function createWorkstreamTaskSync(
           await updateTask(ctx, stage, status, result);
         } catch {
           recordError('Could not update the linked task. Check for newer activity.');
+          if (ctx.requireExistingLink) return;
         }
       }
       try {
@@ -415,6 +437,7 @@ export function createWorkstreamTaskSync(
         summary.enabled = true;
         await enqueue(ctx, 'Working under the edit-only Git guard. Vendor rules may allow or deny actions without a prompt.');
       } catch {
+        summary.enabled = false;
         const message = 'Could not verify the linked task. Check its ID, space and agent before retrying.';
         recordError(message);
         throw new Error(message);

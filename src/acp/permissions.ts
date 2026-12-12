@@ -114,6 +114,15 @@ function grokExecute(params: RequestPermissionRequest, cwd: string): HarnessPerm
     title: call.title ?? '', command: raw.command, paths: [] };
 }
 
+// The upstream turn can time out too. Identify just the permission timer
+// by the exact abort reason propagated through AbortSignal.any.
+const permissionTimers = new WeakMap<AbortSignal, AbortSignal>();
+
+export function isPermissionExpiry(signal: AbortSignal): boolean {
+  const timer = permissionTimers.get(signal);
+  return timer?.aborted === true && timer.reason === signal.reason;
+}
+
 export async function decidePermission(
   params: RequestPermissionRequest,
   options: HarnessRunOptions,
@@ -141,7 +150,9 @@ export async function decidePermission(
     onBlocked?.(request.command);
   }
   if (eligible && options.onPermission) {
-    const decision = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+    const timer = AbortSignal.timeout(120_000);
+    const decision = AbortSignal.any([signal, timer]);
+    permissionTimers.set(decision, timer);
     try {
       const answer = await Promise.race([
         options.onPermission(request, decision),

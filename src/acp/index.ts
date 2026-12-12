@@ -10,7 +10,7 @@ import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult 
 import { codexEnv, connectCodex } from '../codex/index.js';
 import { TurnEvents } from './events.js';
 import { decidePermission } from './permissions.js';
-import { configure, launchArgs, TurnError } from './settings.js';
+import { configure, launchArgs, matchesSettings, TurnError } from './settings.js';
 
 export { isEligiblePermission } from './permissions.js';
 
@@ -79,6 +79,11 @@ async function session(
   }
   const caps = init.agentCapabilities;
   const params: NewSessionRequest = { cwd: options.cwd, mcpServers: [] };
+  if (events.result.provider === 'codex' && options.model !== undefined) {
+    if (!caps?.sessionCapabilities?.options) throw new TurnError('Codex did not advertise initial session settings.');
+    params.configOptions = [{ configId: 'model', value: options.model }];
+    if (options.effort !== undefined) params.configOptions.push({ configId: 'thought_level', value: options.effort });
+  }
   let sessionId = options.conversationId;
   let config: SessionConfigOption[];
   signal.throwIfAborted();
@@ -98,7 +103,6 @@ async function session(
   }
   if (!sessionId?.trim()) throw new TurnError('The ACP server returned no session ID.');
   events.result.conversationId = sessionId;
-  events.emit({ type: 'init', conversationId: sessionId, cwd: options.cwd });
   return { sessionId, config, canClose: !!caps?.sessionCapabilities?.close };
 }
 
@@ -108,6 +112,7 @@ async function execute(
   events: TurnEvents,
   signal: AbortSignal,
   grace: number,
+  onDrift: () => void,
 ) {
   const args = launchArgs(adapter, options);
   const result = events.result;
@@ -119,10 +124,17 @@ async function execute(
   const decisions = new AbortController();
   const seen = new Set<string>();
   let live = false;
+  let configured = false;
   const app = new ClientApp()
     .onNotification('session/update', ({ params }) => {
       // session/load replays history before responding. Only the prompt owns live output.
-      if (live && !signal.aborted && params.sessionId === result.conversationId) events.update(params.update);
+      if (!configured || signal.aborted || params.sessionId !== result.conversationId) return;
+      if (params.update.sessionUpdate === 'config_option_update' &&
+          !matchesSettings(params.update.configOptions, { model: result.model, effort: result.effort, mode: options.mode })) {
+        onDrift();
+        return;
+      }
+      if (live) events.update(params.update);
     })
     .onRequest('session/request_permission', async ({ params }) => {
       if (!live || params.sessionId !== result.conversationId || signal.aborted) {
@@ -168,7 +180,7 @@ async function execute(
   let spawnError: Error | undefined;
   child.once('error', error => { spawnError = error; });
   const connection = adapter.id === 'codex'
-    ? connectCodex(app, child, options.cwd, env.PATH!)
+    ? connectCodex(app, child, options.cwd, env.PATH!, onDrift)
     : app.connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
   const { agent } = connection;
   let closeAcknowledged = false;
@@ -187,7 +199,30 @@ async function execute(
   try {
     const { sessionId, config, canClose } = await session(agent, options, events, signal);
     try {
-      result.model = await configure(adapter.id, agent, sessionId, config, options, signal);
+      try {
+        Object.assign(result, await configure(adapter.id, agent, sessionId, config, options, signal));
+        configured = true;
+        // Watch for drift while the runner commits the verified selection.
+        // Output and permission requests still belong to no live prompt.
+        signal.throwIfAborted();
+        if (options.beforePrompt) {
+          try {
+            await options.beforePrompt({
+              provider: adapter.id, conversationId: sessionId, model: result.model, effort: result.effort,
+            });
+          } catch {
+            delete result.model;
+            delete result.effort;
+            throw new TurnError('Could not verify and save the ACP configuration. No prompt sent.');
+          }
+        }
+      } finally {
+        // Preserve the conversation binding even when a setting is rejected.
+        events.emit({
+          type: 'init', conversationId: sessionId, cwd: options.cwd,
+          model: signal.aborted ? undefined : result.model, effort: signal.aborted ? undefined : result.effort,
+        });
+      }
       signal.throwIfAborted();
       live = true;
       const reply = await agent.request('session/prompt', {
@@ -196,6 +231,7 @@ async function execute(
       events.complete(reply);
     } finally {
       live = false;
+      configured = false;
       decisions.abort();
       if (canClose && !signal.aborted) {
         try {
@@ -250,6 +286,7 @@ export async function runAcpTurn(
   const timeout = options.timeoutSeconds ?? adapter.defaultTimeoutSeconds ?? 600;
   const grace = adapter.killGraceMs ?? 1500;
   const deadline = new AbortController();
+  const drift = new AbortController();
   const signal = options.signal ? AbortSignal.any([deadline.signal, options.signal]) : deadline.signal;
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -257,7 +294,8 @@ export async function runAcpTurn(
       throw new TurnError('Invalid ACP timeoutSeconds.');
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1000);
-    await execute(adapter, { ...options, cwd: resolve(options.cwd) }, events, signal, grace);
+    await execute(adapter, { ...options, cwd: resolve(options.cwd) }, events,
+      AbortSignal.any([signal, drift.signal]), grace, () => drift.abort());
   } catch (error) {
     result.status = 'error';
     if (error instanceof RequestError && error.code === -32000) {
@@ -274,7 +312,12 @@ export async function runAcpTurn(
   } finally {
     clearTimeout(timer);
   }
-  if (signal.aborted) {
+  if (drift.signal.aborted) {
+    delete result.model;
+    delete result.effort;
+    result.status = 'error';
+    result.error = 'The ACP session settings changed. The turn was stopped. Review partial work.';
+  } else if (signal.aborted) {
     result.status = options.signal?.aborted ? 'cancelled' : 'timeout';
     result.error = result.status === 'cancelled' ? 'Turn stopped.' : 'ACP turn timed out.';
   }

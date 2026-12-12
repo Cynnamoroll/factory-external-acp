@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -54,7 +55,9 @@ export async function withWorkspace(
   const root = await realpath(await mkdtemp(join(tmpdir(), 'fbe-e2e-')));
   try {
     const cwd = join(root, 'repo');
-    const env = { ...getDefaultEnvironment(), DROID_PLUGIN_DATA: join(root, 'data'), TMPDIR: root };
+    const env = {
+      ...getDefaultEnvironment(), DROID_PLUGIN_DATA: join(root, 'data'), FBE_ROUTE_DATA: join(root, 'route-data'), TMPDIR: root,
+    };
     await mkdir(cwd);
     // Keep an unborn HEAD and an unrelated dirty file: no identity, signing or commit needed.
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd, env });
@@ -74,7 +77,7 @@ export async function withWorkspace(
       Object.assign(env, { HOME: root, PATH: bin });
     } else {
       if (process.env.FBE_ACP_DIAGNOSTICS === '1') Object.assign(env, { FBE_ACP_DIAGNOSTICS: '1' });
-      for (const name of ['LANG', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
+      for (const name of ['LANG', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'FACTORY_SESSION_ID']) {
         if (process.env[name]) Object.assign(env, { [name]: process.env[name] });
       }
     }
@@ -86,7 +89,7 @@ export async function withWorkspace(
   }
 }
 
-export async function withServer(workspace: Workspace, test: (client: Client) => Promise<void>) {
+export async function withServer<T>(workspace: Workspace, test: (client: Client) => Promise<T>) {
   const client = new Client({ name: 'fbe-e2e', version: '1.0.0' });
   try {
     await client.connect(new StdioClientTransport({
@@ -96,10 +99,94 @@ export async function withServer(workspace: Workspace, test: (client: Client) =>
       env: workspace.env,
       stderr: 'ignore',
     }));
-    await test(client);
+    return await test(client);
   } finally {
     await client.close();
   }
+}
+
+export async function checkToolCatalog(client: Client) {
+  const { tools } = await client.listTools();
+  expect(tools.map(t => t.name).sort()).toEqual([
+    'harness_audit_git', 'harness_cancel', 'harness_continue', 'harness_decide',
+    'harness_list', 'harness_models', 'harness_permissions', 'harness_route', 'harness_run', 'harness_status',
+    'harness_switch', 'harness_wait',
+  ]);
+  const schema = tools.find(t => t.name === 'harness_switch')!.inputSchema;
+  const required = ['action', 'agentSessionId', 'orchestratorSessionId', 'workstreamSpaceId', 'workstreamTaskId'];
+  expect(Object.keys(schema.properties ?? {}).sort()).toEqual([...required, 'model', 'effort', 'expectedRevision'].sort());
+  expect([...(schema.required ?? [])].sort()).toEqual(required);
+  expect((schema.properties?.action as { enum: string[] }).enum.sort()).toEqual(['clear', 'set', 'show']);
+}
+
+export async function events({ root }: Workspace) {
+  return (await readFile(join(root, 'events'), 'utf8')).trim().split('\n');
+}
+
+export async function assertClosed({ root }: Workspace) {
+  const pids = (await readFile(join(root, 'pid'), 'utf8')).trim().split('\n').map(Number);
+  for (const pid of pids) {
+    expect(pid).toBeGreaterThan(0);
+    await expect.poll(() => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ESRCH';
+      }
+    }).toBe(true);
+  }
+  expect((await readdir(root)).some(name => name.startsWith('fbe-git-guard-'))).toBe(false);
+}
+
+export async function routingFixture({ root, env }: Workspace, scenario = 'routing') {
+  if (env.HOME !== root || env.PATH !== join(root, 'bin')) throw new Error('Expected an isolated fixture.');
+  const owner = { workstreamSpaceId: randomUUID(), orchestratorSessionId: randomUUID() };
+  const peer = randomUUID();
+  const sessions = [owner.orchestratorSessionId, peer];
+  const docs: Record<string, { id: string; version: string; body: string }> = {};
+  function task(provider: Provider) {
+    const workstreamTaskId = `TASK-E2E-${randomUUID()}`;
+    const agentSessionId = randomUUID();
+    sessions.push(agentSessionId);
+    docs[`tasks/${workstreamTaskId}/task.json`] = {
+      id: randomUUID(), version: '1', body: JSON.stringify({
+        id: workstreamTaskId, title: `${labels[provider]} Test`, created_by_session_id: owner.orchestratorSessionId,
+        status: 'todo', links: [{ session_id: agentSessionId }],
+      }),
+    };
+    docs[`tasks/${workstreamTaskId}/harness-run.md`] = { id: randomUUID(), version: '1', body: 'Prior activity.' };
+    return { workstreamTaskId, agentSessionId, workstreamSpaceId: owner.workstreamSpaceId };
+  }
+  const first = task('antigravity');
+  const second = task('grok');
+  const attach = (spaceId: string, ownerSessionId: string = owner.orchestratorSessionId) =>
+    writeFile(join(root, 'space.json'), JSON.stringify({ spaceId, mission: { ownerSessionId }, sessions, docs }));
+  await attach(owner.workstreamSpaceId);
+  await copyFile(join(root, 'bin', 'agy'), join(root, 'bin', 'droid'));
+  await writeFile(join(root, 'scenario'), scenario);
+  return { owner, peer, first, second, attach };
+}
+
+export function preToolUse(workspace: Workspace, actor: string, name: string, input: object, blocked = false) {
+  const payload = { session_id: actor, hook_event_name: 'PreToolUse' };
+  const hook = spawnSync(process.execPath, [join(plugin, 'hooks', 'route-context.mjs')], {
+    cwd: workspace.root, timeout: 2000, encoding: 'utf8',
+    env: { ...workspace.env, ...payload, DROID_PLUGIN_DATA: workspace.env.FBE_ROUTE_DATA },
+    input: JSON.stringify({ ...payload, tool_name: `factory-byok-extended__${name}`, tool_input: input }),
+  });
+  expect(hook.status, 'Unexpected PreToolUse result').toBe(blocked ? 2 : 0);
+  expect(hook.stdout.length).toBe(0);
+}
+
+export async function linkedSessions(workspace: Workspace, scenario: string) {
+  const fixture = await routingFixture(workspace, scenario);
+  await mkdir(workspace.env.FBE_ROUTE_DATA!, { mode: 0o700 });
+  const connect = <T>(actor: string, fn: (client: Client) => Promise<T>) =>
+    withServer({ ...workspace, env: { ...workspace.env, FACTORY_SESSION_ID: actor } }, fn);
+  const orchestrator = <T>(fn: (client: Client) => Promise<T>) => connect(fixture.owner.orchestratorSessionId, fn);
+  const wrapper = <T>(link: typeof fixture.first, fn: (client: Client) => Promise<T>) => connect(link.agentSessionId, fn);
+  return { ...fixture, orchestrator, wrapper };
 }
 
 type LivePhase = 'new' | 'resume' | 'new-approved' | 'resume-approved';
@@ -158,10 +245,17 @@ export interface Turn {
   provider: Provider;
   status: string;
   conversationId: string | null;
+  requestedModel?: string | null;
+  requestedEffort?: string | null;
+  model?: string | null;
+  effort?: string | null;
   agentLabel: string;
   progress: string;
   nextStep: string;
   workstreamSync: WorkstreamSyncSummary;
+  approvalMode?: 'human' | 'orchestrator';
+  reviewId?: string;
+  expiresAt?: string;
   permission?: {
     requestId: string;
     conversationId: string;
@@ -180,6 +274,57 @@ export interface Turn {
   changesVerified: boolean;
   gitAudit: NonNullable<RunRecord['gitAudit']>;
   deniedActions: unknown[];
+}
+
+export interface Selection {
+  provider: Provider;
+  model: string;
+  effort?: string;
+}
+
+export interface Owner {
+  workstreamSpaceId: string;
+  orchestratorSessionId: string;
+}
+
+export const neon: Selection = { provider: 'antigravity', model: 'gemini-4-neon', effort: 'high' };
+
+interface Resolution {
+  status: 'selected' | 'unset' | 'cleared' | 'ambiguous' | 'error';
+  route: { provider: Provider; agentLabel: string; model?: string; effort?: string } | null;
+  choices?: unknown[];
+  handoff?: { orchestratorSessionId: string; routeId: string };
+}
+
+export async function route(
+  client: Client, owner: Owner, action: 'show' | 'set' | 'resolve' | 'clear',
+  request: Partial<Selection> & { workstreamTaskId?: string } = {},
+  expected: Selection | Exclude<Resolution['status'], 'selected'> = 'unset',
+) {
+  const result = await call<Resolution>(client, 'harness_route', { ...owner, action, ...request }, expected === 'error');
+  const selected = typeof expected !== 'string';
+  expect(result.status).toBe(selected ? 'selected' : expected);
+  if (selected) {
+    expect(result.route).toEqual({ ...expected, agentLabel: labels[expected.provider] });
+  } else {
+    expect(result.route).toBe(null);
+  }
+  if (selected && action === 'resolve' && request.workstreamTaskId) {
+    expect(result.handoff?.orchestratorSessionId === owner.orchestratorSessionId, 'Unexpected handoff owner').toBe(true);
+    expect(Boolean(result.handoff?.routeId), 'Missing task handoff').toBe(true);
+  } else expect(result.handoff).toBeUndefined();
+  return result;
+}
+
+export function checkSettings(turn: Turn, run: RunRecord, selection: Selection) {
+  expect(turn.requestedModel).toBe(selection.model);
+  expect(turn.requestedEffort ?? undefined).toBe(selection.effort);
+  expect(run.requestedModel).toBe(selection.model);
+  expect(run.requestedEffort ?? undefined).toBe(selection.effort);
+  expect(turn.model).toBe(selection.model);
+  expect(run.model).toBe(selection.model);
+  expect(run.effort ?? null).toBe(turn.effort ?? null);
+  if (selection.effort) expect(turn.effort).toBe(selection.effort);
 }
 
 export function exactAction(turn: Turn, cwd: string, command: string) {

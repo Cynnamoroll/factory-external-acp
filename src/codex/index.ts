@@ -1,7 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
-import { AgentApp, type AgentContext, type ClientApp, type PromptResponse, type SessionUpdate } from '@agentclientprotocol/sdk/unstable';
-import type { HarnessModelInfo } from '../adapters/types.js';
+import {
+  AgentApp, type AgentContext, type ClientApp, type InitialSessionConfigOption, type PromptResponse, type SessionUpdate,
+} from '@agentclientprotocol/sdk/unstable';
+import { isSafeEffort, isSafeModelId, type HarnessModelInfo } from '../adapters/types.js';
+import { catalog, confirmedConfig, requestedSelection, visibleModelId, type CodexSelection } from './models.js';
 import { AppServer, fields, identifier, type Fields } from './rpc.js';
 
 const approvals = {
@@ -35,25 +38,7 @@ export async function listCodexModels(binary: string, path?: string): Promise<Ha
   try {
     const server = new AppServer(child);
     await server.initialize();
-    const models: HarnessModelInfo[] = [];
-    const visited = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const result = await server.request('model/list', { limit: 100, includeHidden: false, cursor });
-      if (!Array.isArray(result.data)) throw new Error();
-      for (const entry of result.data) {
-        const item = fields(entry);
-        if (item.hidden) continue;
-        const id = identifier(item.id);
-        models.push({ provider: 'codex', id, displayName: identifier(item.displayName ?? id) });
-      }
-      cursor = result.nextCursor ? identifier(result.nextCursor) : undefined;
-      if (cursor) {
-        if (visited.has(cursor)) throw new Error();
-        visited.add(cursor);
-      }
-    } while (cursor);
-    return models;
+    return (await catalog(server)).map(entry => entry.info);
   } catch {
     throw new Error('Unable to list Codex models through App Server.');
   } finally {
@@ -89,9 +74,10 @@ class Turn {
     private cwd: string,
   ) {}
 
-  start(text: string) {
+  start(text: string, selection?: CodexSelection) {
     void this.server.request('turn/start', {
       threadId: this.sessionId, input: [{ type: 'text', text }], cwd: this.cwd,
+      model: selection?.model, effort: selection?.effort,
       ...approvals,
       sandboxPolicy: {
         type: 'workspaceWrite', writableRoots: [this.cwd], networkAccess: false,
@@ -99,7 +85,7 @@ class Turn {
       },
     }).then(reply => {
       this.id = identifier(fields(reply.turn).id);
-      if (this.cancelled) this.interrupt();
+      if (this.cancelled) this.sendInterrupt();
     }).catch(() => this.fail());
     return this.result;
   }
@@ -109,8 +95,17 @@ class Turn {
     this.reject(new Error('Codex turn failed.'));
   }
 
+  owns(turnId: unknown) {
+    return !this.finished && (this.id === undefined || turnId === this.id);
+  }
+
   interrupt() {
+    if (this.cancelled) return;
     this.cancelled = true;
+    this.sendInterrupt();
+  }
+
+  private sendInterrupt() {
     if (!this.id || this.finished) return;
     void this.server.request('turn/interrupt', { threadId: this.sessionId, turnId: this.id }).catch(() => this.fail());
   }
@@ -179,18 +174,30 @@ class Turn {
   }
 }
 
-export function connectCodex(app: ClientApp, child: ChildProcessWithoutNullStreams, cwd: string, path: string) {
+export function connectCodex(
+  app: ClientApp, child: ChildProcessWithoutNullStreams, cwd: string, path: string, onDrift: () => void,
+) {
   const server = new AppServer(child);
   let sessionId: string | undefined;
+  let selection: CodexSelection | undefined;
+  let model: string | undefined;
+  let effort: string | undefined;
+  let drifted = false;
   let turn: Turn | undefined;
   server.onNotification = (method, params) => {
     // turn/start returns Turn metadata only. Refuse any subsequent settings
     // change that does not match the verified start/resume policy.
-    if (method === 'thread/settings/updated' && sessionId && params.threadId === sessionId) {
-      const settings = fields(params.threadSettings);
-      if (!confirmed(settings, fields(settings.sandboxPolicy), cwd)) {
+    if (sessionId && params.threadId === sessionId && !drifted) {
+      const settings = method === 'thread/settings/updated' ? fields(params.threadSettings ?? {}) : undefined;
+      if ((method === 'model/rerouted' && turn?.owns(params.turnId)) ||
+          (settings && (!confirmed(settings, fields(settings.sandboxPolicy ?? {}), cwd) ||
+            (model !== undefined && settings.model !== model) ||
+            (settings.effort != null && !isSafeEffort(settings.effort)) ||
+            (effort !== undefined && settings.effort !== effort)))) {
+        drifted = true;
         turn?.interrupt();
-        throw new Error('Codex safeguards changed.');
+        onDrift();
+        return;
       }
     }
     turn?.notify(method, params);
@@ -211,11 +218,14 @@ export function connectCodex(app: ClientApp, child: ChildProcessWithoutNullStrea
     if (method === 'applyPatchApproval' || method === 'execCommandApproval') return { decision: 'abort' };
     throw new Error('Unsupported Codex request.');
   };
-  const open = async (dir: string, threadId?: string) => {
+  const open = async (dir: string, initial?: InitialSessionConfigOption[], threadId?: string) => {
     if (dir !== cwd || sessionId) throw new Error('Wrong workspace or session.');
+    selection = await requestedSelection(server, initial);
     const reply = await server.request(threadId ? 'thread/resume' : 'thread/start', {
+      model: selection?.model,
       cwd, ...approvals, sandbox: 'workspace-write', threadId, ...(threadId && { excludeTurns: true }),
       config: {
+        model_reasoning_effort: selection?.effort,
         // Shell startup can replace inherited PATH. Rebind the current turn's
         // guard even when a resumed thread points at an expired shim directory.
         allow_login_shell: false,
@@ -230,28 +240,36 @@ export function connectCodex(app: ClientApp, child: ChildProcessWithoutNullStrea
     if (thread.cwd !== cwd || (threadId && thread.id !== threadId) || !confirmed(reply, sandbox, cwd)) {
       throw new Error('Codex did not confirm the requested safeguards.');
     }
+    model = reply.model == null ? undefined : identifier(reply.model);
+    effort = reply.reasoningEffort == null ? undefined : identifier(reply.reasoningEffort);
+    if ((model !== undefined && !isSafeModelId(model)) || (effort !== undefined && !isSafeEffort(effort)) ||
+        (selection && (model !== selection.model || (selection.effort !== undefined && effort !== selection.effort)))) {
+      throw new Error('Codex did not confirm the requested selection.');
+    }
     sessionId = identifier(thread.id);
-    return { sessionId };
+    const visibleId = selection?.id ?? (model && await visibleModelId(server, model));
+    return { sessionId, configOptions: confirmedConfig(visibleId, effort) };
   };
   const bridge = new AgentApp()
     .onRequest('initialize', async () => {
       // The CLI gates granular approvalPolicy on this protocol capability.
       await server.initialize({ experimentalApi: true, requestAttestation: false });
-      return { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+      return { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { options: {}, resume: {}, close: {} } } };
     })
-    .onRequest('session/new', ({ params }) => open(params.cwd))
+    .onRequest('session/options', () => ({}))
+    .onRequest('session/new', ({ params }) => open(params.cwd, params.configOptions))
     .onRequest('session/resume', async ({ params }) => {
-      await open(params.cwd, identifier(params.sessionId));
-      return {};
+      const { configOptions } = await open(params.cwd, params.configOptions, identifier(params.sessionId));
+      return { configOptions };
     })
     .onRequest('session/prompt', async ({ params, client }) => {
       const block = params.prompt[0];
-      if (!sessionId || sessionId !== params.sessionId || turn || params.prompt.length !== 1 || block?.type !== 'text') {
+      if (drifted || !sessionId || sessionId !== params.sessionId || turn || params.prompt.length !== 1 || block?.type !== 'text') {
         throw new Error('Unsupported prompt or session.');
       }
       turn = new Turn(server, client, sessionId, cwd);
       try {
-        return await turn.start(block.text);
+        return await turn.start(block.text, selection);
       } finally {
         turn = undefined;
       }

@@ -9,6 +9,40 @@
           "timeout": 15
         }
       ]
+    },
+    {
+      "matcher": "^(?:factory-byok-extended_{2,3}|mcp__factory-byok-extended__)harness_(?:route|permissions|switch|run|continue)$",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "node \"${DROID_PLUGIN_ROOT}/hooks/route-context.mjs\"",
+          "timeout": 2,
+          "onFailure": "block"
+        }
+      ]
+    }
+  ],
+  "SessionStart": [
+    {
+      "matcher": "^(startup|resume|compact)$",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "node \"${DROID_PLUGIN_ROOT}/hooks/route-context.mjs\"",
+          "timeout": 2
+        }
+      ]
+    }
+  ],
+  "UserPromptSubmit": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "node \"${DROID_PLUGIN_ROOT}/hooks/route-context.mjs\"",
+          "timeout": 2
+        }
+      ]
     }
   ]
 }

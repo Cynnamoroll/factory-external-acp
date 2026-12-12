@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { createDefaultRegistry } from '../src/adapters/registry.js';
 import type { HarnessEvent, HarnessRunOptions } from '../src/adapters/types.js';
 import { SUPPORTED_VERSIONS } from '../src/adapters/versions.js';
+import { executeHarnessRun, RunStore } from '../src/runner/index.js';
 import { assertCodexLifecycle } from './codex-pilot-lifecycle.js';
 import { writeCodexPeer } from './fixtures/codex-peer.js';
 
@@ -21,7 +22,7 @@ async function fixture(t: TestContext, scenario: string) {
     prompt: 'fixture', cwd, extraEnv: { PATH: `${cwd}:/usr/bin` }, ...options,
   }, event => { events.push(event); onEvent?.(event); });
   const trace = async () => (await readFile(join(cwd, 'trace'), 'utf8')).trim().split('\n');
-  return { adapter, run, events, trace, cwd };
+  return { adapter, registry, run, events, trace, cwd };
 }
 
 describe('local Codex ACP bridge', () => {
@@ -151,11 +152,13 @@ describe('local Codex ACP bridge', () => {
   });
 
   it('interrupts a turn if reported settings change after negotiation', async t => {
-    const { run, trace } = await fixture(t, 'drift');
-    const result = await run();
-    assert.equal(result.status, 'error');
-    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
-    assert.ok((await trace()).includes('turn/interrupt'));
+    for (const scenario of ['drift', 'unsafe-effort']) {
+      const { run, trace } = await fixture(t, scenario);
+      const result = await run();
+      assert.equal(result.status, 'error', scenario);
+      assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+      assert.ok((await trace()).includes('turn/interrupt'));
+    }
   });
 
   it('interrupts a stopped or timed-out vendor turn, reaping both workers', async t => {
@@ -174,15 +177,125 @@ describe('local Codex ACP bridge', () => {
     }
   });
 
-  it('rejects settings before dispatch, lists only visible models and avoids starting a thread', async t => {
+  it('rejects unsupported controls before dispatch and only lists visible model choices', async t => {
     const { run, trace, adapter } = await fixture(t, 'simple');
     for (const option of [{ mode: 'default' }, { sandbox: false }, { sandbox: true }, { addDirs: ['/'] },
-      { model: 'alternate' }, { effort: 'low' }, { jsonSchema: {} }, { allowShell: true }]) {
+      { effort: 'low' }, { model: 'b', effort: 'ultra' }, { jsonSchema: {} }, { allowShell: true }]) {
       assert.equal((await run(option)).status, 'error');
     }
     await assert.rejects(trace(), { code: 'ENOENT' });
-    assert.deepEqual((await adapter.listModels()).map(m => m.id), ['a', 'b']);
+    assert.deepEqual(await adapter.listModels(), [
+      { id: 'a', displayName: 'A', provider: 'codex', isDefault: true },
+      { id: 'b', displayName: 'B', provider: 'codex', isDefault: false,
+        supportedEfforts: ['low', 'medium'], defaultEffort: 'medium' },
+    ]);
     assert.deepEqual((await trace()).slice(1), ['initialize', 'initialized', 'model/list', 'model/list']);
+  });
+
+  it('checks visible choices and the selected model’s own efforts before opening any thread', async t => {
+    for (const [scenario, model, effort] of [
+      ['simple', 'hidden'], ['simple', 'vendor-b'], ['simple', 'alternate'], ['simple', 'b', 'high'],
+      ['simple', 'a', 'low'], ['duplicate-model', 'b'],
+    ] as const) {
+      const { run, trace } = await fixture(t, scenario);
+      const result = await run({ model, effort });
+      assert.equal(result.status, 'error');
+      assert.equal(result.model, undefined);
+      assert.equal(result.effort, undefined);
+      assert.deepEqual((await trace()).slice(1), ['initialize', 'initialized', 'model/list', 'model/list']);
+    }
+  });
+
+  it('refuses an unsafe model default without starting a turn', async t => {
+    const { run, trace } = await fixture(t, 'ultra-default');
+    assert.equal((await run()).status, 'error');
+    assert.ok(!(await trace()).includes('turn/start'));
+  });
+
+  it('pins a provider-only thread by its visible ID on a fresh runner follow-up', async t => {
+    for (const scenario of ['default-visible', 'default-collision']) {
+      const { registry, cwd, trace } = await fixture(t, scenario);
+      const baseDir = join(cwd, 'runs');
+      const request = { provider: 'codex', cwd, prompt: 'fixture' };
+      const first = await executeHarnessRun(request, { registry, runStore: new RunStore({ baseDir }) });
+      assert.equal(first.record.status, 'success');
+      assert.equal(first.record.requestedModel, undefined);
+      const next = await executeHarnessRun({ ...request, conversationId: first.record.conversationId },
+        { registry, runStore: new RunStore({ baseDir }) });
+      assert.equal(next.record.status, 'success', next.adapterResult.error);
+      assert.equal(next.record.requestedModel, 'b');
+      assert.equal(next.record.requestedEffort, 'low');
+      for (const { record, adapterResult } of [first, next]) {
+        assert.equal(record.conversationId, 'thread-1');
+        assert.equal(record.initialSettings?.model, 'b');
+        assert.equal(record.model, 'b');
+        assert.equal(adapterResult.model, 'b');
+        assert.equal(record.effort, 'low');
+        assert.doesNotMatch(JSON.stringify({ record, adapterResult }), /vendor-b/);
+      }
+      assert.deepEqual((await trace()).filter(m => /^thread\/(start|resume)$/.test(m)), ['thread/start', 'thread/resume']);
+    }
+  });
+
+  it('refuses invisible or ambiguous default bindings before the first prompt', async t => {
+    for (const scenario of ['default-hidden', 'default-duplicate-id', 'default-duplicate-slug']) {
+      const { run, trace } = await fixture(t, scenario);
+      const result = await run();
+      assert.equal(result.status, 'error', scenario);
+      assert.equal(result.model, undefined);
+      assert.ok(!(await trace()).includes('turn/start'));
+    }
+  });
+
+  it('negotiates visible model ID and optional effort over ACP on each new and resumed turn', async t => {
+    for (const scenario of ['select', 'select-only']) {
+      const { run, trace, events } = await fixture(t, scenario);
+      const effort = scenario === 'select' ? 'low' : undefined;
+      for (const conversationId of [undefined, 'thread-1']) {
+        const result = await run({ model: 'b', effort, conversationId });
+        assert.equal(result.status, 'success', result.error);
+        assert.equal(result.response, 'Ready now');
+        assert.equal(result.model, 'b');
+        assert.equal(result.effort, effort);
+        assert.equal(result.conversationId, 'thread-1');
+        const init = events.findLast(e => e.type === 'init');
+        assert.equal(init?.model, 'b');
+        assert.equal(init?.effort, effort);
+        assert.doesNotMatch(JSON.stringify({ events, result }), /PRIVATE|vendor-b|OLD/);
+      }
+      const lines = await trace();
+      for (const [i, method] of ['thread/start', 'thread/resume'].entries()) {
+        assert.deepEqual(lines.slice(i * 8 + 1, (i + 1) * 8), [
+          'initialize', 'initialized', 'model/list', 'model/list', method, 'turn/start', 'thread/unsubscribe',
+        ]);
+      }
+    }
+  });
+
+  it('refuses wrong or missing thread confirmation before sending a prompt', async t => {
+    for (const scenario of ['select-ignore-model', 'select-ignore-effort', 'select-missing-effort']) {
+      const { run, trace } = await fixture(t, scenario);
+      for (const conversationId of [undefined, 'thread-1']) {
+        const result = await run({ model: 'b', effort: 'low', conversationId });
+        assert.equal(result.status, 'error');
+        assert.equal(result.model, undefined);
+        assert.equal(result.effort, undefined);
+      }
+      assert.deepEqual((await trace()).filter(m => /^(thread|turn)\//.test(m)), ['thread/start', 'thread/resume']);
+    }
+  });
+
+  it('interrupts on model and effort drift or rerouting even around batched turn responses', async t => {
+    for (const scenario of ['select-rerouted', 'select-drift-model', 'select-drift-effort', 'select-before-id']) {
+      const { run, trace } = await fixture(t, scenario);
+      const result = await run({ conversationId: 'thread-1', model: 'b', effort: 'low' });
+      assert.equal(result.status, 'error', scenario);
+      assert.match(result.error!, /settings changed/);
+      assert.equal(result.model, undefined);
+      assert.equal(result.effort, undefined);
+      assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+      assert.equal((await trace()).filter(m => m === 'turn/interrupt').length, 1, scenario);
+    }
   });
 
   it('uses the same absolute launcher and PATH for verification and model listing', async t => {

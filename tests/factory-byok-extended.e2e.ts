@@ -4,13 +4,13 @@ import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test } from 'e2e';
-import type { HarnessAvailability } from '../src/adapters/types.js';
+import type { HarnessAvailability, HarnessModelInfo } from '../src/adapters/types.js';
 import type { Installation } from '../src/discovery/index.js';
 import type { CommitValidationResult } from '../src/git-guard/policy.js';
 import type { WorkstreamTaskDocument } from '../src/workstream/task-sync.js';
 import {
-  type ApprovalInfo, audit, call, checkApprovalPolicy, exactAction, labels, launches, plugin, type Provider, providers, settle,
-  type Turn, turnDiagnostic, withServer, withWorkspace,
+  type ApprovalInfo, audit, call, checkApprovalPolicy, checkSettings, checkToolCatalog, exactAction, labels, launches, neon, type Owner,
+  plugin, type Provider, providers, route, type Selection, settle, type Turn, turnDiagnostic, type Workspace, withServer, withWorkspace,
 } from './bundled-mcp.js';
 
 const exec = promisify(execFile);
@@ -43,18 +43,14 @@ function checkDiscovery(entries: Available[]) {
   }
 }
 
-test('live discovery: bundled MCP lists nine tools, three ACP providers and available models', async () => {
+test('live discovery: bundled MCP lists twelve tools, three ACP providers and available models', async () => {
   await withWorkspace('live', workspace => withServer(workspace, async client => {
-    const { tools } = await client.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual([
-      'harness_audit_git', 'harness_cancel', 'harness_continue', 'harness_decide',
-      'harness_list', 'harness_models', 'harness_run', 'harness_status', 'harness_wait',
-    ]);
+    await checkToolCatalog(client);
     const list = await call<{ defaultProvider: string; providers: Available[] }>(client, 'harness_list');
     expect(list.defaultProvider).toBe('antigravity');
     checkDiscovery(list.providers);
     for (const provider of providers) {
-      const models = await call<{ provider: string; agentLabel: string; count: number; models: { id: string; provider: string }[] }>(
+      const models = await call<{ provider: string; agentLabel: string; count: number; models: HarnessModelInfo[] }>(
         client, 'harness_models', { provider },
       );
       expect(models.provider).toBe(provider);
@@ -63,6 +59,9 @@ test('live discovery: bundled MCP lists nine tools, three ACP providers and avai
       expect(models.models.length).toBe(models.count);
       expect(models.models.every(m => Boolean(m.id.trim()) && m.provider === provider)).toBe(true);
       if (provider === 'grok') expect(models.models.every(m => m.id.startsWith('grok-'))).toBe(true);
+      if (provider === 'codex') {
+        expect(models.models.some(m => m.defaultEffort && m.supportedEfforts?.includes(m.defaultEffort))).toBe(true);
+      }
     }
   }));
 });
@@ -110,17 +109,16 @@ interface SpaceDoc {
 
 // Reserve both documents before delegation, so even a disconnected MCP client knows
 // exactly which IDs it owns. Never retire an existing task or a replacement by path.
-async function withTask(root: string, provider: Provider, run: (task: {
+async function withTask(root: string, spaceId: string, provider: Provider, run: (task: {
   spaceId: string;
   taskId: string;
   inspect: (turn: Turn, marker: string) => Promise<string>;
 }) => Promise<void>) {
-  const spaceId = await projectSpace();
   const taskId = `TASK-E2E-${randomUUID()}`;
   const taskPath = `tasks/${taskId}/task.json`;
   const logPath = `tasks/${taskId}/harness-run.md`;
   const seed = {
-    id: taskId, title: `${labels[provider]} Verify a temporary edit`, notes: 'Disposable ACP integration check',
+    id: taskId, title: `${labels[provider]} Verify a temporary edit`, notes: 'Disposable direct MCP test, not a wrapper session',
     created_at: new Date().toISOString(), status: 'todo', fields: { fixture: true },
     links: [{ document: { path: 'promises/factory-byok-extended/acp-amendment.md', label: 'Scope' } }],
   };
@@ -152,6 +150,10 @@ async function withTask(root: string, provider: Provider, run: (task: {
     expect(current.notes).toBe(seed.notes);
     expect(current.fields?.fixture).toBe(true);
     expect(current.fields?.harness).toBe(provider);
+    expect(current.fields?.model).toBe(turn.model);
+    expect(current.fields?.effort).toBe(turn.effort);
+    expect(current.links?.some(link => link.session_id === process.env.FACTORY_SESSION_ID),
+      'Missing direct-client session link').toBe(true);
     expect(current.links?.[0]).toEqual(seed.links[0]);
     expect(current.links?.filter(link => (link.document as { path?: string })?.path === logPath)).toHaveLength(1);
     expect(current.status_history?.some(entry => entry.to === 'in_progress')).toBe(true);
@@ -160,12 +162,13 @@ async function withTask(root: string, provider: Provider, run: (task: {
     expect(current.fields?.last_run_status).toBe('success');
     expect(current.fields?.changed_files_count).toBe(1);
     expect(current.fields?.policy_violation).toBe(false);
-    for (const expected of [priorLog, 'Ready for review', 'result.txt', 'HEAD unchanged']) {
+    const confirmation = `ACP confirmed model \`${turn.model}\`${turn.effort ? ` and effort \`${turn.effort}\`` : ''}.`;
+    for (const expected of [priorLog, 'Ready for review', 'result.txt', 'HEAD unchanged', confirmation]) {
       expect(log.body.includes(expected), `Missing activity: ${expected}`).toBe(true);
     }
     const shared = task.body + log.body;
     for (const text of [root, marker, turn.runId, turn.conversationId, 'run_id', 'conversation_id',
-      'Remember the marker', 'session/update', 'rawInput', fixtureCommand]) {
+      'routeId', 'orchestratorSessionId', 'Remember the marker', 'session/update', 'rawInput', fixtureCommand]) {
       if (text) expect(shared.includes(text), 'Private turn detail in shared activity').toBe(false);
     }
     return log.body;
@@ -202,8 +205,23 @@ const before = fs.readFileSync('result.txt', 'utf8');
 fs.writeFileSync('result.txt', before === 'original\\n' ? 'FIRST\\n' : 'SECOND\\n');
 `;
 
-async function liveConversation(provider: Provider) {
-  await withWorkspace('live', workspace => withTask(workspace.root, provider, async ({ spaceId, taskId, inspect }) => {
+async function liveOwner(): Promise<Owner> {
+  const orchestratorSessionId = process.env.FBE_ORCHESTRATOR_SESSION_ID?.trim();
+  if (!orchestratorSessionId || orchestratorSessionId !== process.env.FACTORY_SESSION_ID) {
+    throw new Error('Launch from the Workstream orchestrator with its matching FBE_ORCHESTRATOR_SESSION_ID.');
+  }
+  return { workstreamSpaceId: await projectSpace(), orchestratorSessionId };
+}
+
+async function liveConversation(owner: Owner, routing: Workspace, expected: Selection, resume = true) {
+  // Direct MCP tests use real task documents without pretending to be Factory wrappers.
+  // The isolated wrapper fixture exercises the task-bound, one-use handoff.
+  const resolved = await withServer(routing, client =>
+    route(client, owner, 'resolve', expected.provider === 'antigravity' ? {} : expected, expected));
+  const { provider, model, effort } = resolved.route!;
+  let identity: { taskId: string; conversationId: string | null } | undefined;
+  await withWorkspace('live', workspace => withTask(workspace.root, owner.workstreamSpaceId, provider, async ({ spaceId, taskId, inspect }) => {
+    workspace.env.FBE_ROUTE_DATA = routing.env.FBE_ROUTE_DATA!;
     const { cwd } = workspace;
     const file = join(cwd, 'result.txt');
     await writeFile(file, 'original\n');
@@ -217,7 +235,7 @@ async function liveConversation(provider: Provider) {
     const marker = randomUUID();
     let first: Turn | undefined;
     let firstLog = '';
-    for (const value of ['FIRST', 'SECOND']) {
+    for (const value of resume ? ['FIRST', 'SECOND'] : ['FIRST']) {
       await withServer(workspace, async client => {
         const phase = first ? 'resume' : 'new';
         const approved = first ? 'resume-approved' : 'new-approved';
@@ -241,7 +259,7 @@ async function liveConversation(provider: Provider) {
         const started = await call<Turn>(client, first ? 'harness_continue' : 'harness_run', {
           cwd, provider, prompt, timeoutSeconds: 90, waitSeconds: 0, interactive: provider !== 'codex',
           ...(first ? { conversationId: first.conversationId } :
-            { workstreamSpaceId: spaceId, workstreamTaskId: taskId }),
+            { workstreamSpaceId: spaceId, workstreamTaskId: taskId, model, effort }),
         }, false, phase);
         expect(started.status === 'running', turnDiagnostic(started, phase)).toBe(true);
         let turn = await settle(client, started, provider, false, phase);
@@ -263,6 +281,7 @@ async function liveConversation(provider: Provider) {
         await verifyFixture();
         expect((await readFile(file, 'utf8')) === `${value}\n`, `Fixture mismatch: ${diagnostic}`).toBe(true);
         const record = await audit(client, cwd, turn, ['result.txt']);
+        checkSettings(turn, record, expected);
         if (provider === 'codex') {
           expect(record.toolCalls.length === 1 && record.toolCalls[0]?.status === 'done', diagnostic).toBe(true);
           expect(turn.deniedActions.length).toBe(0);
@@ -294,16 +313,40 @@ async function liveConversation(provider: Provider) {
         } else {
           first = turn;
           firstLog = log;
+          identity = { taskId, conversationId: turn.conversationId };
         }
       });
     }
   }));
+  if (!identity) throw new Error('Expected an independent live conversation.');
+  return identity;
 }
 
-for (const provider of providers) {
-  test(`live ACP ${labels[provider]}: resume in a new MCP process, edit again and preserve linked task history`,
-    { timeout: 300_000 }, () => liveConversation(provider));
-}
+test('live ACP [Antigravity] Neon High twice around a [Grok] exception, with fresh-process follow-ups',
+  { timeout: 750_000 }, async () => {
+    const owner = await liveOwner();
+    await withWorkspace('live', async workspace => {
+      await withServer(workspace, client => route(client, owner, 'set', { model: 'neon high' }, neon));
+      const first = await liveConversation(owner, workspace, neon);
+      await liveConversation(owner, workspace, { provider: 'grok', model: 'grok-4.6' });
+      const second = await liveConversation(owner, workspace, neon, false);
+      expect(first.taskId !== second.taskId && first.conversationId !== second.conversationId,
+        'Expected two independent Neon High tasks').toBe(true);
+    });
+  });
+
+test('live ACP [Codex]: verify a selected model and effort on start and fresh-process resume',
+  { timeout: 300_000 }, async () => {
+    const owner = await liveOwner();
+    await withWorkspace('live', async workspace => {
+      const { models } = await withServer(workspace, client =>
+        call<{ models: HarnessModelInfo[] }>(client, 'harness_models', { provider: 'codex' }));
+      const selected = models.find(m => m.id === 'gpt-6-astra');
+      if (!selected || selected.isDefault !== false || !selected.defaultEffort || selected.defaultEffort === 'low' ||
+          !selected.supportedEfforts?.includes('low')) throw new Error('Could not verify the non-default Codex selection.');
+      await liveConversation(owner, workspace, { provider: 'codex', model: selected.id, effort: 'low' });
+    });
+  });
 
 test('bundled audit and PreToolUse hook inspect messages after signing flags without committing', async () => {
   await withWorkspace('fixture', workspace => withServer(workspace, async client => {

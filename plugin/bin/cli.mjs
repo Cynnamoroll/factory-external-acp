@@ -113,6 +113,8 @@ var init_events = __esm({
           status: r.status,
           conversationId: r.conversationId,
           response: r.response,
+          ...r.model && { model: r.model },
+          ...r.effort && { effort: r.effort },
           error: r.error,
           durationSeconds: r.durationSeconds,
           numTurns: r.numTurns,
@@ -155,6 +157,15 @@ function trusted(file, home, cwd) {
     return false;
   }
 }
+function sameFile(a, b) {
+  try {
+    const left = statSync(a, { bigint: true });
+    const right = statSync(b, { bigint: true });
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
+}
 function grokPath(path = process.env.PATH ?? "", cwd = process.cwd(), home = homedir()) {
   if (!isAbsolute(home) || home !== resolve(home) || home === "/") return path;
   const entries = path.split(delimiter);
@@ -164,8 +175,14 @@ function grokPath(path = process.env.PATH ?? "", cwd = process.cwd(), home = hom
   const first = entries.findIndex((dir) => executable(resolve(cwd, dir, "grok")));
   if (entries[first] !== dispatcher) return path;
   const system = entries.findIndex((dir, index) => index > first && (dir === "/usr/bin" || dir === "/bin"));
-  if (system < 0 || entries.slice(first + 1, system).some((dir) => executable(resolve(cwd, dir, "grok")))) return path;
-  if (!trusted(join(dispatcher, "grok"), home, cwd) || !trusted(join(user, "grok"), home, cwd)) return path;
+  if (system < 0 || entries.slice(0, system).includes(user)) return path;
+  const binary = join(user, "grok");
+  if (!trusted(join(dispatcher, "grok"), home, cwd) || !trusted(binary, home, cwd)) return path;
+  for (const dir of entries.slice(first + 1, system)) {
+    const candidate = resolve(cwd, dir, "grok");
+    if (!executable(candidate)) continue;
+    if (!isAbsolute(dir) || dir !== resolve(dir) || !trusted(candidate, home, cwd) || !sameFile(candidate, binary)) return path;
+  }
   return [...entries.slice(0, system), user, ...entries.slice(system).filter((dir) => dir !== user)].join(delimiter);
 }
 var init_grok_path = __esm({
@@ -231,8 +248,8 @@ async function checkCliAvailability(adapter, options = {}) {
   const path = options.path ?? (binary === "grok" ? grokPath(process.env.PATH, options.cwd) : process.env.PATH ?? "");
   const resolvedPath = launcher(binary, path);
   const base = { provider: id, binary, displayName, agentLabel, protocol, launch, resolvedPath };
-  const missing = { ...base, available: false, status: "missing_binary", reason: `${displayName} not found on PATH.` };
-  if (!resolvedPath) return missing;
+  const missing2 = { ...base, available: false, status: "missing_binary", reason: `${displayName} not found on PATH.` };
+  if (!resolvedPath) return missing2;
   const { HOME, USER, SHELL, LANG } = process.env;
   const env = { PATH: path, HOME, USER, SHELL, LANG };
   if (id === "antigravity") env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
@@ -256,7 +273,7 @@ async function checkCliAvailability(adapter, options = {}) {
       }
     }
   } catch (error2) {
-    if (error2.code === "ENOENT") return missing;
+    if (error2.code === "ENOENT") return missing2;
   }
   return { ...base, available: false, status: "error", reason: `Could not verify ${displayName} version and protocol support.` };
 }
@@ -407,17 +424,17 @@ function openTaskChannel() {
   return channel;
 }
 function nextTask() {
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     if (typeof MessageChannel !== "function") {
       if (typeof setImmediate === "function") {
-        setImmediate(resolve7);
+        setImmediate(resolve8);
       } else {
-        setTimeout(resolve7, 0);
+        setTimeout(resolve8, 0);
       }
       return;
     }
     taskChannel ??= openTaskChannel();
-    if (tasksAwaited.push(resolve7) === 1) {
+    if (tasksAwaited.push(resolve8) === 1) {
       taskChannel.receiver.ref?.();
     }
     taskChannel.sender.postMessage(void 0);
@@ -775,11 +792,11 @@ var init_jsonrpc = __esm({
         const id = this.nextRequestId++;
         let cancel = () => {
         };
-        const response = new Promise((resolve7, reject) => {
+        const response = new Promise((resolve8, reject) => {
           const pendingResponse = {
             resolve: (value) => {
               try {
-                resolve7(mapResponse ? mapResponse(value) : value);
+                resolve8(mapResponse ? mapResponse(value) : value);
               } catch (error2) {
                 reject(error2);
               }
@@ -857,8 +874,8 @@ var init_jsonrpc = __esm({
         this.stream = stream;
         this.staticHandlers = handlers;
         this.fallbackHandlers = [...options?.fallbackHandlers ?? []];
-        this.closedPromise = new Promise((resolve7) => {
-          this.abortController.signal.addEventListener("abort", () => resolve7());
+        this.closedPromise = new Promise((resolve8) => {
+          this.abortController.signal.addEventListener("abort", () => resolve8());
         });
         void nextTask();
         void this.receive();
@@ -947,7 +964,7 @@ var init_jsonrpc = __esm({
         if (this.dispatchStopped(message)) {
           return;
         }
-        let current = message;
+        let current2 = message;
         let retry = false;
         try {
           for (const handler of [
@@ -955,29 +972,29 @@ var init_jsonrpc = __esm({
             ...this.dynamicHandlers.values(),
             ...this.fallbackHandlers
           ]) {
-            if (this.dispatchStopped(current)) {
+            if (this.dispatchStopped(current2)) {
               return;
             }
-            const result = await handler.handleMessage(current, this.context) ?? {
+            const result = await handler.handleMessage(current2, this.context) ?? {
               handled: true
             };
             if (result.handled) {
               return;
             }
-            current = result.message ?? current;
+            current2 = result.message ?? current2;
             retry = retry || Boolean(result.retry);
           }
           if (retry) {
-            this.retryQueue.push(current);
-          } else if (current.kind === "request") {
-            await current.responder.respondWithError(RequestError.methodNotFound(current.method));
+            this.retryQueue.push(current2);
+          } else if (current2.kind === "request") {
+            await current2.responder.respondWithError(RequestError.methodNotFound(current2.method));
           }
         } catch (error2) {
-          if (this.dispatchStopped(current)) {
+          if (this.dispatchStopped(current2)) {
             return;
           }
-          if (current.kind === "request" && !current.responder.responded) {
-            await current.responder.respondWithResult(errorToRequestResult(error2, current.responder.signal));
+          if (current2.kind === "request" && !current2.responder.responded) {
+            await current2.responder.respondWithResult(errorToRequestResult(error2, current2.responder.signal));
           } else {
             const response = errorToResult(error2);
             if ("error" in response) {
@@ -2377,8 +2394,8 @@ function datetime(args) {
     opts.push("");
   if (args.offset)
     opts.push(`([+-]\\d{2}:\\d{2})`);
-  const timeRegex = `${time3}(?:${opts.join("|")})`;
-  return new RegExp(`^${dateSource}T(?:${timeRegex})$`);
+  const timeRegex2 = `${time3}(?:${opts.join("|")})`;
+  return new RegExp(`^${dateSource}T(?:${timeRegex2})$`);
 }
 var cuid, cuid2, ulid, xid, ksuid, nanoid, duration, guid, uuid, email, _emoji, ipv4, ipv6, cidrv4, cidrv6, base64, base64url, hostname, e164, dateSource, date, string, integer, number, boolean, _null, lowercase, uppercase;
 var init_regexes = __esm({
@@ -3089,14 +3106,14 @@ var init_schemas = __esm({
         });
       } else {
         const runChecks = (payload, checks2, ctx) => {
-          let isAborted = aborted(payload);
+          let isAborted2 = aborted(payload);
           let asyncResult;
           for (const ch of checks2) {
             if (ch._zod.def.when) {
               const shouldRun = ch._zod.def.when(payload);
               if (!shouldRun)
                 continue;
-            } else if (isAborted) {
+            } else if (isAborted2) {
               continue;
             }
             const currLen = payload.issues.length;
@@ -3110,15 +3127,15 @@ var init_schemas = __esm({
                 const nextLen = payload.issues.length;
                 if (nextLen === currLen)
                   return;
-                if (!isAborted)
-                  isAborted = aborted(payload, currLen);
+                if (!isAborted2)
+                  isAborted2 = aborted(payload, currLen);
               });
             } else {
               const nextLen = payload.issues.length;
               if (nextLen === currLen)
                 continue;
-              if (!isAborted)
-                isAborted = aborted(payload, currLen);
+              if (!isAborted2)
+                isAborted2 = aborted(payload, currLen);
             }
           }
           if (asyncResult) {
@@ -7832,8 +7849,8 @@ var init_bindings = __esm({
         if (this.failed) {
           return Promise.reject(this.failure);
         }
-        return new Promise((resolve7, reject) => {
-          this.waiters.push({ resolve: resolve7, reject });
+        return new Promise((resolve8, reject) => {
+          this.waiters.push({ resolve: resolve8, reject });
         });
       }
     };
@@ -8467,6 +8484,52 @@ var init_acp2 = __esm({
   }
 });
 
+// src/adapters/types.ts
+function isSafeModelId(value) {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value);
+}
+function isSafeEffort(value) {
+  return typeof value === "string" && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
+}
+function normalizeModelSelection(provider, model, effort) {
+  if (model !== void 0 && !isSafeModelId(model)) throw new Error("Invalid model ID.");
+  if (effort !== void 0 && !isSafeEffort(effort)) throw new Error("Invalid effort.");
+  if (provider === "antigravity" && model) {
+    const parts = /^(.+)-(low|medium|high|extra|xhigh|max)$/.exec(model);
+    if (parts) {
+      if (effort !== void 0 && effort !== parts[2]) throw new Error("Model and effort disagree.");
+      model = parts[1];
+      effort = parts[2];
+    }
+  }
+  return { ...model && { model }, ...effort && { effort } };
+}
+function isValidAgentLabel(label) {
+  return typeof label === "string" && AGENT_LABEL_PATTERN.test(label) && label.slice(1, -1).trim().length > 0;
+}
+function formatHarnessAgentTitle(agentLabel, summary) {
+  if (!isValidAgentLabel(agentLabel)) {
+    throw new Error(
+      `Invalid harness agentLabel '${agentLabel}'. Expected a bracketed label such as '[Antigravity]'.`
+    );
+  }
+  const trimmed = summary.trim();
+  if (!trimmed) {
+    return agentLabel;
+  }
+  if (trimmed === agentLabel || trimmed.startsWith(`${agentLabel} `)) {
+    return trimmed;
+  }
+  return `${agentLabel} ${trimmed}`;
+}
+var AGENT_LABEL_PATTERN;
+var init_types = __esm({
+  "src/adapters/types.ts"() {
+    "use strict";
+    AGENT_LABEL_PATTERN = /^\[[^\]]+\]$/;
+  }
+});
+
 // src/codex/rpc.ts
 import { createInterface } from "node:readline";
 function fields(value) {
@@ -8543,22 +8606,99 @@ var init_rpc = __esm({
         }
       }
       request(method, params) {
-        return new Promise((resolve7, reject) => {
+        return new Promise((resolve8, reject) => {
           if (this.stopped) throw new Error("Codex disconnected.");
           const id = ++this.sequence;
-          this.pending.set(id, { resolve: resolve7, reject });
+          this.pending.set(id, { resolve: resolve8, reject });
           this.send({ id, method, params });
         });
       }
       async initialize(capabilities) {
         const result = await this.request("initialize", {
-          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.2.0" },
+          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.0" },
           capabilities
         });
         identifier(result.userAgent);
         this.send({ method: "initialized" });
       }
     };
+  }
+});
+
+// src/codex/models.ts
+function catalogEntry(item) {
+  const id = identifier(item.id);
+  const info = { provider: "codex", id, displayName: identifier(item.displayName ?? id) };
+  if (typeof item.isDefault === "boolean") info.isDefault = item.isDefault;
+  if (Array.isArray(item.supportedReasoningEfforts)) {
+    const levels = item.supportedReasoningEfforts.map((x) => identifier(fields(x).reasoningEffort));
+    info.supportedEfforts = [...new Set(levels.filter(isSafeEffort))];
+    if (typeof item.defaultReasoningEffort === "string" && info.supportedEfforts.includes(item.defaultReasoningEffort)) {
+      info.defaultEffort = item.defaultReasoningEffort;
+    }
+  }
+  return { info, slug: item.model == null ? void 0 : identifier(item.model) };
+}
+async function catalog(server) {
+  const entries = [];
+  const visited = /* @__PURE__ */ new Set();
+  let cursor;
+  do {
+    const result = await server.request("model/list", { limit: 100, includeHidden: false, cursor });
+    if (!Array.isArray(result.data)) throw new Error("Invalid Codex catalog.");
+    for (const entry of result.data) {
+      const item = fields(entry);
+      if (!item.hidden) entries.push(catalogEntry(item));
+    }
+    cursor = result.nextCursor ? identifier(result.nextCursor) : void 0;
+    if (cursor) {
+      if (visited.has(cursor)) throw new Error("Invalid Codex pagination.");
+      visited.add(cursor);
+    }
+  } while (cursor);
+  return entries;
+}
+async function requestedSelection(server, options = []) {
+  if (!options.length) return;
+  const [model, effort] = options;
+  if (options.length > 2 || model?.configId !== "model" || typeof model.value !== "string" || effort && (effort.configId !== "thought_level" || typeof effort.value !== "string")) {
+    throw new Error("Invalid Codex session options.");
+  }
+  const matches = (await catalog(server)).filter((entry) => entry.info.id === model.value);
+  const row = matches[0];
+  if (matches.length !== 1 || !row || !isSafeModelId(row.slug) || effort && !row.info.supportedEfforts?.includes(effort.value)) {
+    throw new Error("Codex selection not advertised.");
+  }
+  return { id: row.info.id, model: row.slug, effort: effort?.value };
+}
+async function visibleModelId(server, slug) {
+  const entries = await catalog(server);
+  const matches = entries.filter((entry) => entry.slug === slug);
+  const id = matches[0]?.info.id;
+  if (matches.length !== 1 || !isSafeModelId(id) || entries.filter((entry) => entry.info.id === id).length !== 1) {
+    throw new Error("Codex did not confirm a unique visible model.");
+  }
+  return id;
+}
+function confirmedConfig(model, effort) {
+  const options = [];
+  for (const [id, value] of [["model", model], ["thought_level", effort]]) {
+    if (value) options.push({
+      type: "select",
+      category: id,
+      id,
+      name: id,
+      currentValue: value,
+      options: [{ name: value, value }]
+    });
+  }
+  return options;
+}
+var init_models = __esm({
+  "src/codex/models.ts"() {
+    "use strict";
+    init_types();
+    init_rpc();
   }
 });
 
@@ -8580,31 +8720,13 @@ function codexEnv(cwd, extra) {
 }
 async function listCodexModels(binary, path) {
   const child = spawn(binary, ["app-server", "--stdio"], { cwd: "/", env: codexEnv("/", { PATH: path }) });
-  const closed = new Promise((resolve7) => child.once("close", () => resolve7()));
+  const closed = new Promise((resolve8) => child.once("close", () => resolve8()));
   child.stderr.resume();
   const timer = setTimeout(() => child.kill("SIGKILL"), 1e4);
   try {
     const server = new AppServer(child);
     await server.initialize();
-    const models = [];
-    const visited = /* @__PURE__ */ new Set();
-    let cursor;
-    do {
-      const result = await server.request("model/list", { limit: 100, includeHidden: false, cursor });
-      if (!Array.isArray(result.data)) throw new Error();
-      for (const entry of result.data) {
-        const item = fields(entry);
-        if (item.hidden) continue;
-        const id = identifier(item.id);
-        models.push({ provider: "codex", id, displayName: identifier(item.displayName ?? id) });
-      }
-      cursor = result.nextCursor ? identifier(result.nextCursor) : void 0;
-      if (cursor) {
-        if (visited.has(cursor)) throw new Error();
-        visited.add(cursor);
-      }
-    } while (cursor);
-    return models;
+    return (await catalog(server)).map((entry) => entry.info);
   } catch {
     throw new Error("Unable to list Codex models through App Server.");
   } finally {
@@ -8617,16 +8739,22 @@ function commandText(value) {
   if (typeof value !== "string") return;
   return /^(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh -c '([^']+)'$/.exec(value)?.[1] ?? value;
 }
-function connectCodex(app, child, cwd, path) {
+function connectCodex(app, child, cwd, path, onDrift) {
   const server = new AppServer(child);
   let sessionId;
+  let selection2;
+  let model;
+  let effort;
+  let drifted = false;
   let turn;
   server.onNotification = (method, params) => {
-    if (method === "thread/settings/updated" && sessionId && params.threadId === sessionId) {
-      const settings = fields(params.threadSettings);
-      if (!confirmed(settings, fields(settings.sandboxPolicy), cwd)) {
+    if (sessionId && params.threadId === sessionId && !drifted) {
+      const settings = method === "thread/settings/updated" ? fields(params.threadSettings ?? {}) : void 0;
+      if (method === "model/rerouted" && turn?.owns(params.turnId) || settings && (!confirmed(settings, fields(settings.sandboxPolicy ?? {}), cwd) || model !== void 0 && settings.model !== model || settings.effort != null && !isSafeEffort(settings.effort) || effort !== void 0 && settings.effort !== effort)) {
+        drifted = true;
         turn?.interrupt();
-        throw new Error("Codex safeguards changed.");
+        onDrift();
+        return;
       }
     }
     turn?.notify(method, params);
@@ -8646,15 +8774,18 @@ function connectCodex(app, child, cwd, path) {
     if (method === "applyPatchApproval" || method === "execCommandApproval") return { decision: "abort" };
     throw new Error("Unsupported Codex request.");
   };
-  const open = async (dir, threadId) => {
+  const open = async (dir, initial, threadId) => {
     if (dir !== cwd || sessionId) throw new Error("Wrong workspace or session.");
+    selection2 = await requestedSelection(server, initial);
     const reply = await server.request(threadId ? "thread/resume" : "thread/start", {
+      model: selection2?.model,
       cwd,
       ...approvals,
       sandbox: "workspace-write",
       threadId,
       ...threadId && { excludeTurns: true },
       config: {
+        model_reasoning_effort: selection2?.effort,
         // Shell startup can replace inherited PATH. Rebind the current turn's
         // guard even when a resumed thread points at an expired shim directory.
         allow_login_shell: false,
@@ -8672,23 +8803,29 @@ function connectCodex(app, child, cwd, path) {
     if (thread.cwd !== cwd || threadId && thread.id !== threadId || !confirmed(reply, sandbox, cwd)) {
       throw new Error("Codex did not confirm the requested safeguards.");
     }
+    model = reply.model == null ? void 0 : identifier(reply.model);
+    effort = reply.reasoningEffort == null ? void 0 : identifier(reply.reasoningEffort);
+    if (model !== void 0 && !isSafeModelId(model) || effort !== void 0 && !isSafeEffort(effort) || selection2 && (model !== selection2.model || selection2.effort !== void 0 && effort !== selection2.effort)) {
+      throw new Error("Codex did not confirm the requested selection.");
+    }
     sessionId = identifier(thread.id);
-    return { sessionId };
+    const visibleId = selection2?.id ?? (model && await visibleModelId(server, model));
+    return { sessionId, configOptions: confirmedConfig(visibleId, effort) };
   };
   const bridge = new AgentApp().onRequest("initialize", async () => {
     await server.initialize({ experimentalApi: true, requestAttestation: false });
-    return { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
-  }).onRequest("session/new", ({ params }) => open(params.cwd)).onRequest("session/resume", async ({ params }) => {
-    await open(params.cwd, identifier(params.sessionId));
-    return {};
+    return { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { options: {}, resume: {}, close: {} } } };
+  }).onRequest("session/options", () => ({})).onRequest("session/new", ({ params }) => open(params.cwd, params.configOptions)).onRequest("session/resume", async ({ params }) => {
+    const { configOptions } = await open(params.cwd, params.configOptions, identifier(params.sessionId));
+    return { configOptions };
   }).onRequest("session/prompt", async ({ params, client }) => {
     const block = params.prompt[0];
-    if (!sessionId || sessionId !== params.sessionId || turn || params.prompt.length !== 1 || block?.type !== "text") {
+    if (drifted || !sessionId || sessionId !== params.sessionId || turn || params.prompt.length !== 1 || block?.type !== "text") {
       throw new Error("Unsupported prompt or session.");
     }
     turn = new Turn(server, client, sessionId, cwd);
     try {
-      return await turn.start(block.text);
+      return await turn.start(block.text, selection2);
     } finally {
       turn = void 0;
     }
@@ -8708,6 +8845,8 @@ var init_codex = __esm({
   "src/codex/index.ts"() {
     "use strict";
     init_acp2();
+    init_types();
+    init_models();
     init_rpc();
     approvals = {
       approvalPolicy: {
@@ -8739,15 +8878,17 @@ var init_codex = __esm({
       updates = Promise.resolve();
       resolve;
       reject;
-      result = new Promise((resolve7, reject) => {
-        this.resolve = resolve7;
+      result = new Promise((resolve8, reject) => {
+        this.resolve = resolve8;
         this.reject = reject;
       });
-      start(text) {
+      start(text, selection2) {
         void this.server.request("turn/start", {
           threadId: this.sessionId,
           input: [{ type: "text", text }],
           cwd: this.cwd,
+          model: selection2?.model,
+          effort: selection2?.effort,
           ...approvals,
           sandboxPolicy: {
             type: "workspaceWrite",
@@ -8758,7 +8899,7 @@ var init_codex = __esm({
           }
         }).then((reply) => {
           this.id = identifier(fields(reply.turn).id);
-          if (this.cancelled) this.interrupt();
+          if (this.cancelled) this.sendInterrupt();
         }).catch(() => this.fail());
         return this.result;
       }
@@ -8766,8 +8907,15 @@ var init_codex = __esm({
         this.finished = true;
         this.reject(new Error("Codex turn failed."));
       }
+      owns(turnId) {
+        return !this.finished && (this.id === void 0 || turnId === this.id);
+      }
       interrupt() {
+        if (this.cancelled) return;
         this.cancelled = true;
+        this.sendInterrupt();
+      }
+      sendInterrupt() {
         if (!this.id || this.finished) return;
         void this.server.request("turn/interrupt", { threadId: this.sessionId, turnId: this.id }).catch(() => this.fail());
       }
@@ -8944,11 +9092,11 @@ function safePath(cwd, path) {
   if (!path || sensitive.test(path)) return false;
   const rel = relative(cwd, resolve3(cwd, path));
   if (!rel || rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute4(rel)) return false;
-  let current = cwd;
+  let current2 = cwd;
   try {
     for (const part of rel.split(sep2)) {
-      current = join4(current, part);
-      if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+      current2 = join4(current2, part);
+      if (lstatSync(current2, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
     }
     return true;
   } catch {
@@ -9033,7 +9181,9 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
     onBlocked?.(request.command);
   }
   if (eligible && options.onPermission) {
-    const decision = AbortSignal.any([signal, AbortSignal.timeout(12e4)]);
+    const timer = AbortSignal.timeout(12e4);
+    const decision = AbortSignal.any([signal, timer]);
+    permissionTimers.set(decision, timer);
     try {
       const answer = await Promise.race([
         options.onPermission(request, decision),
@@ -9046,11 +9196,12 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
   if (!selected || signal.aborted) return cancelled;
   return { outcome: { outcome: "selected", optionId: selected.optionId } };
 }
-var sensitive;
+var sensitive, permissionTimers;
 var init_permissions = __esm({
   "src/acp/permissions.ts"() {
     "use strict";
     sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
+    permissionTimers = /* @__PURE__ */ new WeakMap();
   }
 });
 
@@ -9066,6 +9217,8 @@ function launchArgs(adapter, options) {
     throw new TurnError("ACP does not support shell permission overrides or bypasses.");
   }
   if (options.jsonSchema !== void 0) throw new TurnError("ACP does not support jsonSchema.");
+  if (options.model !== void 0 && !isSafeModelId(options.model)) throw new TurnError("Invalid model ID.");
+  if (options.effort !== void 0 && !isSafeEffort(options.effort)) throw new TurnError("Invalid effort.");
   if (options.conversationId !== void 0 && !options.conversationId.trim()) {
     throw new TurnError("Cannot resume an empty ACP session ID. Start a new conversation explicitly.");
   }
@@ -9074,9 +9227,7 @@ function launchArgs(adapter, options) {
     if (options.mode !== void 0 || options.sandbox !== void 0 || options.addDirs?.length) {
       throw new TurnError("Codex requires its fixed workspace sandbox. Mode, sandbox and directory overrides are unsupported.");
     }
-    if (options.model !== void 0 || options.effort !== void 0) {
-      throw new TurnError("Codex model and effort overrides are not supported by this bridge.");
-    }
+    if (options.effort !== void 0 && !options.model) throw new TurnError("Codex effort requires an explicit model.");
     return args;
   }
   if (adapter.id === "grok") {
@@ -9098,44 +9249,48 @@ function launchArgs(adapter, options) {
 function select(config2, category) {
   const matches = config2.filter((x) => (x.category ?? x.id) === category);
   const item = matches[0];
-  return matches.length === 1 && item?.type === "select" ? item : void 0;
+  return matches.length === 1 && item?.type === "select" && item.id.trim() && !config2.some((x) => x !== item && x.id === item.id) ? item : void 0;
 }
 function values(config2, id) {
   const items = select(config2, id)?.options ?? [];
   return items.flatMap((x) => "options" in x ? x.options : [x]).map((x) => x.value);
 }
+function current(config2, id) {
+  const value = select(config2, id)?.currentValue;
+  if (value && value.trim() === value && values(config2, id).filter((x) => x === value).length === 1) return value;
+}
+function matchesSettings(config2, expected) {
+  return (expected.model === void 0 || current(config2, "model") === expected.model) && (expected.effort === void 0 || current(config2, "thought_level") === expected.effort) && (expected.mode === void 0 || current(config2, "mode") === expected.mode);
+}
 async function configure(provider, agent, sessionId, config2, options, signal) {
-  let { model, effort } = options;
-  const models = values(config2, "model");
-  if (provider === "antigravity" && model && !models.includes(model)) {
-    const parts = /^(.+)-(low|medium|high|extra|xhigh|max)$/.exec(model);
-    if (parts && models.includes(parts[1])) {
-      if (effort !== void 0 && effort !== parts[2]) throw new TurnError("Model and effort disagree.");
-      model = parts[1];
-      effort = parts[2];
-    }
-  }
+  const { model, effort } = normalizeModelSelection(provider, options.model, options.effort);
   const requested = { model, thought_level: effort, mode: options.mode };
   for (const [id, value] of Object.entries(requested)) {
     if (value === void 0) continue;
     const setting = select(config2, id);
-    if (!setting || !value || !values(config2, id).includes(value)) {
+    if (!setting || !value || values(config2, id).filter((x) => x === value).length !== 1) {
       throw new TurnError(`Requested ${id} is not available in this ACP session.`);
     }
     if (setting.currentValue !== value) {
       signal.throwIfAborted();
       const reply = await agent.request("session/set_config_option", { sessionId, configId: setting.id, value });
       config2 = reply.configOptions;
+      if (current(config2, id) !== value) throw new TurnError(`The ACP server did not apply the requested ${id}.`);
     }
   }
   for (const [id, value] of Object.entries(requested)) {
-    if (value !== void 0 && select(config2, id)?.currentValue !== value) {
+    if (value !== void 0 && current(config2, id) !== value) {
       throw new TurnError(`The ACP server did not apply the requested ${id}.`);
     }
   }
   const mode = select(config2, "mode")?.currentValue;
   if (mode && (provider !== "antigravity" || !agyModes.has(mode))) throw new TurnError("Unsupported ACP permission mode.");
-  return select(config2, "model")?.currentValue;
+  const confirmedModel = current(config2, "model");
+  const confirmedEffort = current(config2, "thought_level");
+  return {
+    ...isSafeModelId(confirmedModel) && { model: confirmedModel },
+    ...isSafeEffort(confirmedEffort) && { effort: confirmedEffort }
+  };
 }
 var TurnError, agyModes, launches;
 var init_settings = __esm({
@@ -9144,6 +9299,7 @@ var init_settings = __esm({
     init_antigravity();
     init_codex2();
     init_grok();
+    init_types();
     TurnError = class extends Error {
     };
     agyModes = /* @__PURE__ */ new Set(["default", "accept-edits", "plan"]);
@@ -9219,6 +9375,11 @@ async function session(agent, options, events, signal) {
   }
   const caps = init.agentCapabilities;
   const params = { cwd: options.cwd, mcpServers: [] };
+  if (events.result.provider === "codex" && options.model !== void 0) {
+    if (!caps?.sessionCapabilities?.options) throw new TurnError("Codex did not advertise initial session settings.");
+    params.configOptions = [{ configId: "model", value: options.model }];
+    if (options.effort !== void 0) params.configOptions.push({ configId: "thought_level", value: options.effort });
+  }
   let sessionId = options.conversationId;
   let config2;
   signal.throwIfAborted();
@@ -9236,10 +9397,9 @@ async function session(agent, options, events, signal) {
   }
   if (!sessionId?.trim()) throw new TurnError("The ACP server returned no session ID.");
   events.result.conversationId = sessionId;
-  events.emit({ type: "init", conversationId: sessionId, cwd: options.cwd });
   return { sessionId, config: config2, canClose: !!caps?.sessionCapabilities?.close };
 }
-async function execute(adapter, options, events, signal, grace) {
+async function execute(adapter, options, events, signal, grace, onDrift) {
   const args = launchArgs(adapter, options);
   const result = events.result;
   const disclosure = adapter.id === "codex" ? "Codex workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. No escalation approvals are available." : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
@@ -9248,8 +9408,14 @@ async function execute(adapter, options, events, signal, grace) {
   const decisions = new AbortController();
   const seen = /* @__PURE__ */ new Set();
   let live = false;
+  let configured = false;
   const app = new ClientApp().onNotification("session/update", ({ params }) => {
-    if (live && !signal.aborted && params.sessionId === result.conversationId) events.update(params.update);
+    if (!configured || signal.aborted || params.sessionId !== result.conversationId) return;
+    if (params.update.sessionUpdate === "config_option_update" && !matchesSettings(params.update.configOptions, { model: result.model, effort: result.effort, mode: options.mode })) {
+      onDrift();
+      return;
+    }
+    if (live) events.update(params.update);
   }).onRequest("session/request_permission", async ({ params }) => {
     if (!live || params.sessionId !== result.conversationId || signal.aborted) {
       return { outcome: { outcome: "cancelled" } };
@@ -9304,7 +9470,7 @@ async function execute(adapter, options, events, signal, grace) {
   child.once("error", (error2) => {
     spawnError = error2;
   });
-  const connection = adapter.id === "codex" ? connectCodex(app, child, options.cwd, env.PATH) : app.connect(ndJsonStream2(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+  const connection = adapter.id === "codex" ? connectCodex(app, child, options.cwd, env.PATH, onDrift) : app.connect(ndJsonStream2(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
   const { agent } = connection;
   let closeAcknowledged = false;
   let cleanupSignal;
@@ -9323,7 +9489,33 @@ async function execute(adapter, options, events, signal, grace) {
   try {
     const { sessionId, config: config2, canClose } = await session(agent, options, events, signal);
     try {
-      result.model = await configure(adapter.id, agent, sessionId, config2, options, signal);
+      try {
+        Object.assign(result, await configure(adapter.id, agent, sessionId, config2, options, signal));
+        configured = true;
+        signal.throwIfAborted();
+        if (options.beforePrompt) {
+          try {
+            await options.beforePrompt({
+              provider: adapter.id,
+              conversationId: sessionId,
+              model: result.model,
+              effort: result.effort
+            });
+          } catch {
+            delete result.model;
+            delete result.effort;
+            throw new TurnError("Could not verify and save the ACP configuration. No prompt sent.");
+          }
+        }
+      } finally {
+        events.emit({
+          type: "init",
+          conversationId: sessionId,
+          cwd: options.cwd,
+          model: signal.aborted ? void 0 : result.model,
+          effort: signal.aborted ? void 0 : result.effort
+        });
+      }
       signal.throwIfAborted();
       live = true;
       const reply = await agent.request("session/prompt", {
@@ -9333,6 +9525,7 @@ async function execute(adapter, options, events, signal, grace) {
       events.complete(reply);
     } finally {
       live = false;
+      configured = false;
       decisions.abort();
       if (canClose && !signal.aborted) {
         try {
@@ -9381,6 +9574,7 @@ async function runAcpTurn(adapter, options, onEvent) {
   const timeout = options.timeoutSeconds ?? adapter.defaultTimeoutSeconds ?? 600;
   const grace = adapter.killGraceMs ?? 1500;
   const deadline = new AbortController();
+  const drift = new AbortController();
   const signal = options.signal ? AbortSignal.any([deadline.signal, options.signal]) : deadline.signal;
   let timer;
   try {
@@ -9388,7 +9582,14 @@ async function runAcpTurn(adapter, options, onEvent) {
       throw new TurnError("Invalid ACP timeoutSeconds.");
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1e3);
-    await execute(adapter, { ...options, cwd: resolve5(options.cwd) }, events, signal, grace);
+    await execute(
+      adapter,
+      { ...options, cwd: resolve5(options.cwd) },
+      events,
+      AbortSignal.any([signal, drift.signal]),
+      grace,
+      () => drift.abort()
+    );
   } catch (error2) {
     result.status = "error";
     if (error2 instanceof RequestError && error2.code === -32e3) {
@@ -9405,7 +9606,12 @@ async function runAcpTurn(adapter, options, onEvent) {
   } finally {
     clearTimeout(timer);
   }
-  if (signal.aborted) {
+  if (drift.signal.aborted) {
+    delete result.model;
+    delete result.effort;
+    result.status = "error";
+    result.error = "The ACP session settings changed. The turn was stopped. Review partial work.";
+  } else if (signal.aborted) {
     result.status = options.signal?.aborted ? "cancelled" : "timeout";
     result.error = result.status === "cancelled" ? "Turn stopped." : "ACP turn timed out.";
   }
@@ -9425,7 +9631,7 @@ var init_acp3 = __esm({
 
 // src/cli/main.ts
 import { accessSync as accessSync5, constants as constants5, realpathSync as realpathSync3 } from "node:fs";
-import { delimiter as delimiter7, join as join10, resolve as resolve6 } from "node:path";
+import { delimiter as delimiter7, join as join12, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/adapters/registry.ts
@@ -9566,29 +9772,7 @@ init_antigravity();
 init_codex2();
 init_grok();
 init_grok_path();
-
-// src/adapters/types.ts
-var AGENT_LABEL_PATTERN = /^\[[^\]]+\]$/;
-function isValidAgentLabel(label) {
-  return typeof label === "string" && AGENT_LABEL_PATTERN.test(label) && label.slice(1, -1).trim().length > 0;
-}
-function formatHarnessAgentTitle(agentLabel, summary) {
-  if (!isValidAgentLabel(agentLabel)) {
-    throw new Error(
-      `Invalid harness agentLabel '${agentLabel}'. Expected a bracketed label such as '[Antigravity]'.`
-    );
-  }
-  const trimmed = summary.trim();
-  if (!trimmed) {
-    return agentLabel;
-  }
-  if (trimmed === agentLabel || trimmed.startsWith(`${agentLabel} `)) {
-    return trimmed;
-  }
-  return `${agentLabel} ${trimmed}`;
-}
-
-// src/adapters/registry.ts
+init_types();
 init_codex2();
 init_grok();
 init_versions();
@@ -10545,8 +10729,8 @@ async function createGitGuardShim(options = {}) {
   const binDir = join5(rootDir, "bin");
   const shimPath = join5(binDir, "git");
   const auditLogPath = join5(rootDir, "blocked-git.jsonl");
-  const { mkdir: mkdir2 } = await import("node:fs/promises");
-  await mkdir2(binDir, { recursive: true });
+  const { mkdir: mkdir3 } = await import("node:fs/promises");
+  await mkdir3(binDir, { recursive: true });
   const script = buildShimScript({
     binDir,
     auditLogPath,
@@ -10727,13 +10911,13 @@ async function inspectCommits(cwd, revRange, maxCount = 20) {
     const trimmed = record2.trim();
     if (!trimmed) continue;
     const parts = trimmed.split("\0");
-    const hash = parts[0]?.trim() ?? "";
+    const hash2 = parts[0]?.trim() ?? "";
     const authorName = parts[1]?.trim() ?? "";
     const authorEmail = parts[2]?.trim() ?? "";
     const committerName = parts[3]?.trim() ?? "";
     const committerEmail = parts[4]?.trim() ?? "";
     const message = parts[5]?.trim() ?? "";
-    if (!hash) continue;
+    if (!hash2) continue;
     const identities = `Authored-by: ${authorName} <${authorEmail}>
 Committed-by: ${committerName} <${committerEmail}>`;
     const findings = [
@@ -10741,7 +10925,7 @@ Committed-by: ${committerName} <${committerEmail}>`;
       ...findForbiddenAttribution(message)
     ];
     commits.push({
-      hash,
+      hash: hash2,
       authorName,
       authorEmail,
       message,
@@ -10835,8 +11019,8 @@ async function capturePostRunGitAudit(cwd, before, blockedGitCommands = []) {
   };
 }
 async function auditRepoForDroidCommit(cwd, recentCommitsToScan = 5) {
-  const snapshot = await capturePreRunGitSnapshot(cwd);
-  if (!snapshot.isGitRepo) {
+  const snapshot3 = await capturePreRunGitSnapshot(cwd);
+  if (!snapshot3.isGitRepo) {
     return {
       isGitRepo: false,
       repoRoot: null,
@@ -10859,10 +11043,10 @@ async function auditRepoForDroidCommit(cwd, recentCommitsToScan = 5) {
   ]);
   const parsed = parsePorcelainStatus(statusRes.ok ? statusRes.stdout : "");
   let recentCommitFindings = [];
-  if (snapshot.headBefore && recentCommitsToScan > 0) {
+  if (snapshot3.headBefore && recentCommitsToScan > 0) {
     const recent = await inspectCommits(
       cwd,
-      snapshot.headBefore,
+      snapshot3.headBefore,
       recentCommitsToScan
     );
     recentCommitFindings = recent.filter((c) => c.attributionFindings.length > 0);
@@ -10875,13 +11059,13 @@ async function auditRepoForDroidCommit(cwd, recentCommitsToScan = 5) {
   } else if (!hasChanges) {
     summary = "Working tree is clean; nothing to commit.";
   } else {
-    summary = `Ready for Droid to review and commit ${parsed.changedFiles.length} changed file(s) on branch '${snapshot.branchBefore ?? "HEAD"}'.`;
+    summary = `Ready for Droid to review and commit ${parsed.changedFiles.length} changed file(s) on branch '${snapshot3.branchBefore ?? "HEAD"}'.`;
   }
   return {
     isGitRepo: true,
-    repoRoot: snapshot.repoRoot,
-    branch: snapshot.branchBefore,
-    head: snapshot.headBefore,
+    repoRoot: snapshot3.repoRoot,
+    branch: snapshot3.branchBefore,
+    head: snapshot3.headBefore,
     readyToCommit,
     hasChanges,
     changedFiles: parsed.changedFiles,
@@ -10895,7 +11079,8 @@ async function auditRepoForDroidCommit(cwd, recentCommitsToScan = 5) {
 }
 
 // src/runner/run-store.ts
-import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
+init_types();
+import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
 import {
   appendFile,
   mkdir,
@@ -10908,6 +11093,4146 @@ import {
 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { join as join7 } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+// src/runner/selection.ts
+import { createHash as createHash3 } from "node:crypto";
+
+// node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/external.js
+var external_exports = {};
+__export(external_exports, {
+  BRAND: () => BRAND,
+  DIRTY: () => DIRTY,
+  EMPTY_PATH: () => EMPTY_PATH,
+  INVALID: () => INVALID,
+  NEVER: () => NEVER2,
+  OK: () => OK,
+  ParseStatus: () => ParseStatus,
+  Schema: () => ZodType2,
+  ZodAny: () => ZodAny,
+  ZodArray: () => ZodArray2,
+  ZodBigInt: () => ZodBigInt,
+  ZodBoolean: () => ZodBoolean2,
+  ZodBranded: () => ZodBranded,
+  ZodCatch: () => ZodCatch2,
+  ZodDate: () => ZodDate,
+  ZodDefault: () => ZodDefault2,
+  ZodDiscriminatedUnion: () => ZodDiscriminatedUnion,
+  ZodEffects: () => ZodEffects,
+  ZodEnum: () => ZodEnum2,
+  ZodError: () => ZodError2,
+  ZodFirstPartyTypeKind: () => ZodFirstPartyTypeKind,
+  ZodFunction: () => ZodFunction,
+  ZodIntersection: () => ZodIntersection2,
+  ZodIssueCode: () => ZodIssueCode,
+  ZodLazy: () => ZodLazy,
+  ZodLiteral: () => ZodLiteral2,
+  ZodMap: () => ZodMap,
+  ZodNaN: () => ZodNaN,
+  ZodNativeEnum: () => ZodNativeEnum,
+  ZodNever: () => ZodNever2,
+  ZodNull: () => ZodNull2,
+  ZodNullable: () => ZodNullable2,
+  ZodNumber: () => ZodNumber2,
+  ZodObject: () => ZodObject2,
+  ZodOptional: () => ZodOptional2,
+  ZodParsedType: () => ZodParsedType,
+  ZodPipeline: () => ZodPipeline,
+  ZodPromise: () => ZodPromise,
+  ZodReadonly: () => ZodReadonly2,
+  ZodRecord: () => ZodRecord2,
+  ZodSchema: () => ZodType2,
+  ZodSet: () => ZodSet,
+  ZodString: () => ZodString2,
+  ZodSymbol: () => ZodSymbol,
+  ZodTransformer: () => ZodEffects,
+  ZodTuple: () => ZodTuple,
+  ZodType: () => ZodType2,
+  ZodUndefined: () => ZodUndefined,
+  ZodUnion: () => ZodUnion2,
+  ZodUnknown: () => ZodUnknown2,
+  ZodVoid: () => ZodVoid,
+  addIssueToContext: () => addIssueToContext,
+  any: () => anyType,
+  array: () => arrayType,
+  bigint: () => bigIntType,
+  boolean: () => booleanType,
+  coerce: () => coerce,
+  custom: () => custom,
+  date: () => dateType,
+  datetimeRegex: () => datetimeRegex,
+  defaultErrorMap: () => en_default2,
+  discriminatedUnion: () => discriminatedUnionType,
+  effect: () => effectsType,
+  enum: () => enumType,
+  function: () => functionType,
+  getErrorMap: () => getErrorMap,
+  getParsedType: () => getParsedType2,
+  instanceof: () => instanceOfType,
+  intersection: () => intersectionType,
+  isAborted: () => isAborted,
+  isAsync: () => isAsync,
+  isDirty: () => isDirty,
+  isValid: () => isValid,
+  late: () => late,
+  lazy: () => lazyType,
+  literal: () => literalType,
+  makeIssue: () => makeIssue,
+  map: () => mapType,
+  nan: () => nanType,
+  nativeEnum: () => nativeEnumType,
+  never: () => neverType,
+  null: () => nullType,
+  nullable: () => nullableType,
+  number: () => numberType,
+  object: () => objectType,
+  objectUtil: () => objectUtil,
+  oboolean: () => oboolean,
+  onumber: () => onumber,
+  optional: () => optionalType,
+  ostring: () => ostring,
+  pipeline: () => pipelineType,
+  preprocess: () => preprocessType,
+  promise: () => promiseType,
+  quotelessJson: () => quotelessJson,
+  record: () => recordType,
+  set: () => setType,
+  setErrorMap: () => setErrorMap,
+  strictObject: () => strictObjectType,
+  string: () => stringType,
+  symbol: () => symbolType,
+  transformer: () => effectsType,
+  tuple: () => tupleType,
+  undefined: () => undefinedType,
+  union: () => unionType,
+  unknown: () => unknownType,
+  util: () => util,
+  void: () => voidType
+});
+
+// node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/util.js
+var util;
+(function(util2) {
+  util2.assertEqual = (_) => {
+  };
+  function assertIs2(_arg) {
+  }
+  util2.assertIs = assertIs2;
+  function assertNever2(_x) {
+    throw new Error();
+  }
+  util2.assertNever = assertNever2;
+  util2.arrayToEnum = (items) => {
+    const obj = {};
+    for (const item of items) {
+      obj[item] = item;
+    }
+    return obj;
+  };
+  util2.getValidEnumValues = (obj) => {
+    const validKeys = util2.objectKeys(obj).filter((k) => typeof obj[obj[k]] !== "number");
+    const filtered = {};
+    for (const k of validKeys) {
+      filtered[k] = obj[k];
+    }
+    return util2.objectValues(filtered);
+  };
+  util2.objectValues = (obj) => {
+    return util2.objectKeys(obj).map(function(e) {
+      return obj[e];
+    });
+  };
+  util2.objectKeys = typeof Object.keys === "function" ? (obj) => Object.keys(obj) : (object2) => {
+    const keys = [];
+    for (const key in object2) {
+      if (Object.prototype.hasOwnProperty.call(object2, key)) {
+        keys.push(key);
+      }
+    }
+    return keys;
+  };
+  util2.find = (arr, checker) => {
+    for (const item of arr) {
+      if (checker(item))
+        return item;
+    }
+    return void 0;
+  };
+  util2.isInteger = typeof Number.isInteger === "function" ? (val) => Number.isInteger(val) : (val) => typeof val === "number" && Number.isFinite(val) && Math.floor(val) === val;
+  function joinValues2(array2, separator = " | ") {
+    return array2.map((val) => typeof val === "string" ? `'${val}'` : val).join(separator);
+  }
+  util2.joinValues = joinValues2;
+  util2.jsonStringifyReplacer = (_, value) => {
+    if (typeof value === "bigint") {
+      return value.toString();
+    }
+    return value;
+  };
+})(util || (util = {}));
+var objectUtil;
+(function(objectUtil2) {
+  objectUtil2.mergeShapes = (first, second) => {
+    return {
+      ...first,
+      ...second
+      // second overwrites first
+    };
+  };
+})(objectUtil || (objectUtil = {}));
+var ZodParsedType = util.arrayToEnum([
+  "string",
+  "nan",
+  "number",
+  "integer",
+  "float",
+  "boolean",
+  "date",
+  "bigint",
+  "symbol",
+  "function",
+  "undefined",
+  "null",
+  "array",
+  "object",
+  "unknown",
+  "promise",
+  "void",
+  "never",
+  "map",
+  "set"
+]);
+var getParsedType2 = (data) => {
+  const t = typeof data;
+  switch (t) {
+    case "undefined":
+      return ZodParsedType.undefined;
+    case "string":
+      return ZodParsedType.string;
+    case "number":
+      return Number.isNaN(data) ? ZodParsedType.nan : ZodParsedType.number;
+    case "boolean":
+      return ZodParsedType.boolean;
+    case "function":
+      return ZodParsedType.function;
+    case "bigint":
+      return ZodParsedType.bigint;
+    case "symbol":
+      return ZodParsedType.symbol;
+    case "object":
+      if (Array.isArray(data)) {
+        return ZodParsedType.array;
+      }
+      if (data === null) {
+        return ZodParsedType.null;
+      }
+      if (data.then && typeof data.then === "function" && data.catch && typeof data.catch === "function") {
+        return ZodParsedType.promise;
+      }
+      if (typeof Map !== "undefined" && data instanceof Map) {
+        return ZodParsedType.map;
+      }
+      if (typeof Set !== "undefined" && data instanceof Set) {
+        return ZodParsedType.set;
+      }
+      if (typeof Date !== "undefined" && data instanceof Date) {
+        return ZodParsedType.date;
+      }
+      return ZodParsedType.object;
+    default:
+      return ZodParsedType.unknown;
+  }
+};
+
+// node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/ZodError.js
+var ZodIssueCode = util.arrayToEnum([
+  "invalid_type",
+  "invalid_literal",
+  "custom",
+  "invalid_union",
+  "invalid_union_discriminator",
+  "invalid_enum_value",
+  "unrecognized_keys",
+  "invalid_arguments",
+  "invalid_return_type",
+  "invalid_date",
+  "invalid_string",
+  "too_small",
+  "too_big",
+  "invalid_intersection_types",
+  "not_multiple_of",
+  "not_finite"
+]);
+var quotelessJson = (obj) => {
+  const json = JSON.stringify(obj, null, 2);
+  return json.replace(/"([^"]+)":/g, "$1:");
+};
+var ZodError2 = class _ZodError extends Error {
+  get errors() {
+    return this.issues;
+  }
+  constructor(issues) {
+    super();
+    this.issues = [];
+    this.addIssue = (sub) => {
+      this.issues = [...this.issues, sub];
+    };
+    this.addIssues = (subs = []) => {
+      this.issues = [...this.issues, ...subs];
+    };
+    const actualProto = new.target.prototype;
+    if (Object.setPrototypeOf) {
+      Object.setPrototypeOf(this, actualProto);
+    } else {
+      this.__proto__ = actualProto;
+    }
+    this.name = "ZodError";
+    this.issues = issues;
+  }
+  format(_mapper) {
+    const mapper = _mapper || function(issue2) {
+      return issue2.message;
+    };
+    const fieldErrors = { _errors: [] };
+    const processError = (error2) => {
+      for (const issue2 of error2.issues) {
+        if (issue2.code === "invalid_union") {
+          issue2.unionErrors.map(processError);
+        } else if (issue2.code === "invalid_return_type") {
+          processError(issue2.returnTypeError);
+        } else if (issue2.code === "invalid_arguments") {
+          processError(issue2.argumentsError);
+        } else if (issue2.path.length === 0) {
+          fieldErrors._errors.push(mapper(issue2));
+        } else {
+          let curr = fieldErrors;
+          let i = 0;
+          while (i < issue2.path.length) {
+            const el = issue2.path[i];
+            const terminal = i === issue2.path.length - 1;
+            if (!terminal) {
+              curr[el] = curr[el] || { _errors: [] };
+            } else {
+              curr[el] = curr[el] || { _errors: [] };
+              curr[el]._errors.push(mapper(issue2));
+            }
+            curr = curr[el];
+            i++;
+          }
+        }
+      }
+    };
+    processError(this);
+    return fieldErrors;
+  }
+  static assert(value) {
+    if (!(value instanceof _ZodError)) {
+      throw new Error(`Not a ZodError: ${value}`);
+    }
+  }
+  toString() {
+    return this.message;
+  }
+  get message() {
+    return JSON.stringify(this.issues, util.jsonStringifyReplacer, 2);
+  }
+  get isEmpty() {
+    return this.issues.length === 0;
+  }
+  flatten(mapper = (issue2) => issue2.message) {
+    const fieldErrors = {};
+    const formErrors = [];
+    for (const sub of this.issues) {
+      if (sub.path.length > 0) {
+        const firstEl = sub.path[0];
+        fieldErrors[firstEl] = fieldErrors[firstEl] || [];
+        fieldErrors[firstEl].push(mapper(sub));
+      } else {
+        formErrors.push(mapper(sub));
+      }
+    }
+    return { formErrors, fieldErrors };
+  }
+  get formErrors() {
+    return this.flatten();
+  }
+};
+ZodError2.create = (issues) => {
+  const error2 = new ZodError2(issues);
+  return error2;
+};
+
+// node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/locales/en.js
+var errorMap = (issue2, _ctx) => {
+  let message;
+  switch (issue2.code) {
+    case ZodIssueCode.invalid_type:
+      if (issue2.received === ZodParsedType.undefined) {
+        message = "Required";
+      } else {
+        message = `Expected ${issue2.expected}, received ${issue2.received}`;
+      }
+      break;
+    case ZodIssueCode.invalid_literal:
+      message = `Invalid literal value, expected ${JSON.stringify(issue2.expected, util.jsonStringifyReplacer)}`;
+      break;
+    case ZodIssueCode.unrecognized_keys:
+      message = `Unrecognized key(s) in object: ${util.joinValues(issue2.keys, ", ")}`;
+      break;
+    case ZodIssueCode.invalid_union:
+      message = `Invalid input`;
+      break;
+    case ZodIssueCode.invalid_union_discriminator:
+      message = `Invalid discriminator value. Expected ${util.joinValues(issue2.options)}`;
+      break;
+    case ZodIssueCode.invalid_enum_value:
+      message = `Invalid enum value. Expected ${util.joinValues(issue2.options)}, received '${issue2.received}'`;
+      break;
+    case ZodIssueCode.invalid_arguments:
+      message = `Invalid function arguments`;
+      break;
+    case ZodIssueCode.invalid_return_type:
+      message = `Invalid function return type`;
+      break;
+    case ZodIssueCode.invalid_date:
+      message = `Invalid date`;
+      break;
+    case ZodIssueCode.invalid_string:
+      if (typeof issue2.validation === "object") {
+        if ("includes" in issue2.validation) {
+          message = `Invalid input: must include "${issue2.validation.includes}"`;
+          if (typeof issue2.validation.position === "number") {
+            message = `${message} at one or more positions greater than or equal to ${issue2.validation.position}`;
+          }
+        } else if ("startsWith" in issue2.validation) {
+          message = `Invalid input: must start with "${issue2.validation.startsWith}"`;
+        } else if ("endsWith" in issue2.validation) {
+          message = `Invalid input: must end with "${issue2.validation.endsWith}"`;
+        } else {
+          util.assertNever(issue2.validation);
+        }
+      } else if (issue2.validation !== "regex") {
+        message = `Invalid ${issue2.validation}`;
+      } else {
+        message = "Invalid";
+      }
+      break;
+    case ZodIssueCode.too_small:
+      if (issue2.type === "array")
+        message = `Array must contain ${issue2.exact ? "exactly" : issue2.inclusive ? `at least` : `more than`} ${issue2.minimum} element(s)`;
+      else if (issue2.type === "string")
+        message = `String must contain ${issue2.exact ? "exactly" : issue2.inclusive ? `at least` : `over`} ${issue2.minimum} character(s)`;
+      else if (issue2.type === "number")
+        message = `Number must be ${issue2.exact ? `exactly equal to ` : issue2.inclusive ? `greater than or equal to ` : `greater than `}${issue2.minimum}`;
+      else if (issue2.type === "bigint")
+        message = `Number must be ${issue2.exact ? `exactly equal to ` : issue2.inclusive ? `greater than or equal to ` : `greater than `}${issue2.minimum}`;
+      else if (issue2.type === "date")
+        message = `Date must be ${issue2.exact ? `exactly equal to ` : issue2.inclusive ? `greater than or equal to ` : `greater than `}${new Date(Number(issue2.minimum))}`;
+      else
+        message = "Invalid input";
+      break;
+    case ZodIssueCode.too_big:
+      if (issue2.type === "array")
+        message = `Array must contain ${issue2.exact ? `exactly` : issue2.inclusive ? `at most` : `less than`} ${issue2.maximum} element(s)`;
+      else if (issue2.type === "string")
+        message = `String must contain ${issue2.exact ? `exactly` : issue2.inclusive ? `at most` : `under`} ${issue2.maximum} character(s)`;
+      else if (issue2.type === "number")
+        message = `Number must be ${issue2.exact ? `exactly` : issue2.inclusive ? `less than or equal to` : `less than`} ${issue2.maximum}`;
+      else if (issue2.type === "bigint")
+        message = `BigInt must be ${issue2.exact ? `exactly` : issue2.inclusive ? `less than or equal to` : `less than`} ${issue2.maximum}`;
+      else if (issue2.type === "date")
+        message = `Date must be ${issue2.exact ? `exactly` : issue2.inclusive ? `smaller than or equal to` : `smaller than`} ${new Date(Number(issue2.maximum))}`;
+      else
+        message = "Invalid input";
+      break;
+    case ZodIssueCode.custom:
+      message = `Invalid input`;
+      break;
+    case ZodIssueCode.invalid_intersection_types:
+      message = `Intersection results could not be merged`;
+      break;
+    case ZodIssueCode.not_multiple_of:
+      message = `Number must be a multiple of ${issue2.multipleOf}`;
+      break;
+    case ZodIssueCode.not_finite:
+      message = "Number must be finite";
+      break;
+    default:
+      message = _ctx.defaultError;
+      util.assertNever(issue2);
+  }
+  return { message };
+};
+var en_default2 = errorMap;
+
+// node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/errors.js
+var overrideErrorMap = en_default2;
+function setErrorMap(map) {
+  overrideErrorMap = map;
+}
+function getErrorMap() {
+  return overrideErrorMap;
+}
+
+// node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
+var makeIssue = (params) => {
+  const { data, path, errorMaps, issueData } = params;
+  const fullPath = [...path, ...issueData.path || []];
+  const fullIssue = {
+    ...issueData,
+    path: fullPath
+  };
+  if (issueData.message !== void 0) {
+    return {
+      ...issueData,
+      path: fullPath,
+      message: issueData.message
+    };
+  }
+  let errorMessage = "";
+  const maps = errorMaps.filter((m) => !!m).slice().reverse();
+  for (const map of maps) {
+    errorMessage = map(fullIssue, { data, defaultError: errorMessage }).message;
+  }
+  return {
+    ...issueData,
+    path: fullPath,
+    message: errorMessage
+  };
+};
+var EMPTY_PATH = [];
+function addIssueToContext(ctx, issueData) {
+  const overrideMap = getErrorMap();
+  const issue2 = makeIssue({
+    issueData,
+    data: ctx.data,
+    path: ctx.path,
+    errorMaps: [
+      ctx.common.contextualErrorMap,
+      // contextual error map is first priority
+      ctx.schemaErrorMap,
+      // then schema-bound map if available
+      overrideMap,
+      // then global override map
+      overrideMap === en_default2 ? void 0 : en_default2
+      // then global default map
+    ].filter((x) => !!x)
+  });
+  ctx.common.issues.push(issue2);
+}
+var ParseStatus = class _ParseStatus {
+  constructor() {
+    this.value = "valid";
+  }
+  dirty() {
+    if (this.value === "valid")
+      this.value = "dirty";
+  }
+  abort() {
+    if (this.value !== "aborted")
+      this.value = "aborted";
+  }
+  static mergeArray(status, results) {
+    const arrayValue = [];
+    for (const s of results) {
+      if (s.status === "aborted")
+        return INVALID;
+      if (s.status === "dirty")
+        status.dirty();
+      arrayValue.push(s.value);
+    }
+    return { status: status.value, value: arrayValue };
+  }
+  static async mergeObjectAsync(status, pairs) {
+    const syncPairs = [];
+    for (const pair of pairs) {
+      const key = await pair.key;
+      const value = await pair.value;
+      syncPairs.push({
+        key,
+        value
+      });
+    }
+    return _ParseStatus.mergeObjectSync(status, syncPairs);
+  }
+  static mergeObjectSync(status, pairs) {
+    const finalObject = {};
+    for (const pair of pairs) {
+      const { key, value } = pair;
+      if (key.status === "aborted")
+        return INVALID;
+      if (value.status === "aborted")
+        return INVALID;
+      if (key.status === "dirty")
+        status.dirty();
+      if (value.status === "dirty")
+        status.dirty();
+      if (key.value !== "__proto__" && (typeof value.value !== "undefined" || pair.alwaysSet)) {
+        finalObject[key.value] = value.value;
+      }
+    }
+    return { status: status.value, value: finalObject };
+  }
+};
+var INVALID = Object.freeze({
+  status: "aborted"
+});
+var DIRTY = (value) => ({ status: "dirty", value });
+var OK = (value) => ({ status: "valid", value });
+var isAborted = (x) => x.status === "aborted";
+var isDirty = (x) => x.status === "dirty";
+var isValid = (x) => x.status === "valid";
+var isAsync = (x) => typeof Promise !== "undefined" && x instanceof Promise;
+
+// node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/errorUtil.js
+var errorUtil;
+(function(errorUtil2) {
+  errorUtil2.errToObj = (message) => typeof message === "string" ? { message } : message || {};
+  errorUtil2.toString = (message) => typeof message === "string" ? message : message?.message;
+})(errorUtil || (errorUtil = {}));
+
+// node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
+var ParseInputLazyPath = class {
+  constructor(parent, value, path, key) {
+    this._cachedPath = [];
+    this.parent = parent;
+    this.data = value;
+    this._path = path;
+    this._key = key;
+  }
+  get path() {
+    if (!this._cachedPath.length) {
+      if (Array.isArray(this._key)) {
+        this._cachedPath.push(...this._path, ...this._key);
+      } else {
+        this._cachedPath.push(...this._path, this._key);
+      }
+    }
+    return this._cachedPath;
+  }
+};
+var handleResult = (ctx, result) => {
+  if (isValid(result)) {
+    return { success: true, data: result.value };
+  } else {
+    if (!ctx.common.issues.length) {
+      throw new Error("Validation failed but no issues detected.");
+    }
+    return {
+      success: false,
+      get error() {
+        if (this._error)
+          return this._error;
+        const error2 = new ZodError2(ctx.common.issues);
+        this._error = error2;
+        return this._error;
+      }
+    };
+  }
+};
+function processCreateParams(params) {
+  if (!params)
+    return {};
+  const { errorMap: errorMap2, invalid_type_error, required_error, description } = params;
+  if (errorMap2 && (invalid_type_error || required_error)) {
+    throw new Error(`Can't use "invalid_type_error" or "required_error" in conjunction with custom error map.`);
+  }
+  if (errorMap2)
+    return { errorMap: errorMap2, description };
+  const customMap = (iss, ctx) => {
+    const { message } = params;
+    if (iss.code === "invalid_enum_value") {
+      return { message: message ?? ctx.defaultError };
+    }
+    if (typeof ctx.data === "undefined") {
+      return { message: message ?? required_error ?? ctx.defaultError };
+    }
+    if (iss.code !== "invalid_type")
+      return { message: ctx.defaultError };
+    return { message: message ?? invalid_type_error ?? ctx.defaultError };
+  };
+  return { errorMap: customMap, description };
+}
+var ZodType2 = class {
+  get description() {
+    return this._def.description;
+  }
+  _getType(input) {
+    return getParsedType2(input.data);
+  }
+  _getOrReturnCtx(input, ctx) {
+    return ctx || {
+      common: input.parent.common,
+      data: input.data,
+      parsedType: getParsedType2(input.data),
+      schemaErrorMap: this._def.errorMap,
+      path: input.path,
+      parent: input.parent
+    };
+  }
+  _processInputParams(input) {
+    return {
+      status: new ParseStatus(),
+      ctx: {
+        common: input.parent.common,
+        data: input.data,
+        parsedType: getParsedType2(input.data),
+        schemaErrorMap: this._def.errorMap,
+        path: input.path,
+        parent: input.parent
+      }
+    };
+  }
+  _parseSync(input) {
+    const result = this._parse(input);
+    if (isAsync(result)) {
+      throw new Error("Synchronous parse encountered promise.");
+    }
+    return result;
+  }
+  _parseAsync(input) {
+    const result = this._parse(input);
+    return Promise.resolve(result);
+  }
+  parse(data, params) {
+    const result = this.safeParse(data, params);
+    if (result.success)
+      return result.data;
+    throw result.error;
+  }
+  safeParse(data, params) {
+    const ctx = {
+      common: {
+        issues: [],
+        async: params?.async ?? false,
+        contextualErrorMap: params?.errorMap
+      },
+      path: params?.path || [],
+      schemaErrorMap: this._def.errorMap,
+      parent: null,
+      data,
+      parsedType: getParsedType2(data)
+    };
+    const result = this._parseSync({ data, path: ctx.path, parent: ctx });
+    return handleResult(ctx, result);
+  }
+  "~validate"(data) {
+    const ctx = {
+      common: {
+        issues: [],
+        async: !!this["~standard"].async
+      },
+      path: [],
+      schemaErrorMap: this._def.errorMap,
+      parent: null,
+      data,
+      parsedType: getParsedType2(data)
+    };
+    if (!this["~standard"].async) {
+      try {
+        const result = this._parseSync({ data, path: [], parent: ctx });
+        return isValid(result) ? {
+          value: result.value
+        } : {
+          issues: ctx.common.issues
+        };
+      } catch (err) {
+        if (err?.message?.toLowerCase()?.includes("encountered")) {
+          this["~standard"].async = true;
+        }
+        ctx.common = {
+          issues: [],
+          async: true
+        };
+      }
+    }
+    return this._parseAsync({ data, path: [], parent: ctx }).then((result) => isValid(result) ? {
+      value: result.value
+    } : {
+      issues: ctx.common.issues
+    });
+  }
+  async parseAsync(data, params) {
+    const result = await this.safeParseAsync(data, params);
+    if (result.success)
+      return result.data;
+    throw result.error;
+  }
+  async safeParseAsync(data, params) {
+    const ctx = {
+      common: {
+        issues: [],
+        contextualErrorMap: params?.errorMap,
+        async: true
+      },
+      path: params?.path || [],
+      schemaErrorMap: this._def.errorMap,
+      parent: null,
+      data,
+      parsedType: getParsedType2(data)
+    };
+    const maybeAsyncResult = this._parse({ data, path: ctx.path, parent: ctx });
+    const result = await (isAsync(maybeAsyncResult) ? maybeAsyncResult : Promise.resolve(maybeAsyncResult));
+    return handleResult(ctx, result);
+  }
+  refine(check2, message) {
+    const getIssueProperties = (val) => {
+      if (typeof message === "string" || typeof message === "undefined") {
+        return { message };
+      } else if (typeof message === "function") {
+        return message(val);
+      } else {
+        return message;
+      }
+    };
+    return this._refinement((val, ctx) => {
+      const result = check2(val);
+      const setError = () => ctx.addIssue({
+        code: ZodIssueCode.custom,
+        ...getIssueProperties(val)
+      });
+      if (typeof Promise !== "undefined" && result instanceof Promise) {
+        return result.then((data) => {
+          if (!data) {
+            setError();
+            return false;
+          } else {
+            return true;
+          }
+        });
+      }
+      if (!result) {
+        setError();
+        return false;
+      } else {
+        return true;
+      }
+    });
+  }
+  refinement(check2, refinementData) {
+    return this._refinement((val, ctx) => {
+      if (!check2(val)) {
+        ctx.addIssue(typeof refinementData === "function" ? refinementData(val, ctx) : refinementData);
+        return false;
+      } else {
+        return true;
+      }
+    });
+  }
+  _refinement(refinement) {
+    return new ZodEffects({
+      schema: this,
+      typeName: ZodFirstPartyTypeKind.ZodEffects,
+      effect: { type: "refinement", refinement }
+    });
+  }
+  superRefine(refinement) {
+    return this._refinement(refinement);
+  }
+  constructor(def) {
+    this.spa = this.safeParseAsync;
+    this._def = def;
+    this.parse = this.parse.bind(this);
+    this.safeParse = this.safeParse.bind(this);
+    this.parseAsync = this.parseAsync.bind(this);
+    this.safeParseAsync = this.safeParseAsync.bind(this);
+    this.spa = this.spa.bind(this);
+    this.refine = this.refine.bind(this);
+    this.refinement = this.refinement.bind(this);
+    this.superRefine = this.superRefine.bind(this);
+    this.optional = this.optional.bind(this);
+    this.nullable = this.nullable.bind(this);
+    this.nullish = this.nullish.bind(this);
+    this.array = this.array.bind(this);
+    this.promise = this.promise.bind(this);
+    this.or = this.or.bind(this);
+    this.and = this.and.bind(this);
+    this.transform = this.transform.bind(this);
+    this.brand = this.brand.bind(this);
+    this.default = this.default.bind(this);
+    this.catch = this.catch.bind(this);
+    this.describe = this.describe.bind(this);
+    this.pipe = this.pipe.bind(this);
+    this.readonly = this.readonly.bind(this);
+    this.isNullable = this.isNullable.bind(this);
+    this.isOptional = this.isOptional.bind(this);
+    this["~standard"] = {
+      version: 1,
+      vendor: "zod",
+      validate: (data) => this["~validate"](data)
+    };
+  }
+  optional() {
+    return ZodOptional2.create(this, this._def);
+  }
+  nullable() {
+    return ZodNullable2.create(this, this._def);
+  }
+  nullish() {
+    return this.nullable().optional();
+  }
+  array() {
+    return ZodArray2.create(this);
+  }
+  promise() {
+    return ZodPromise.create(this, this._def);
+  }
+  or(option) {
+    return ZodUnion2.create([this, option], this._def);
+  }
+  and(incoming) {
+    return ZodIntersection2.create(this, incoming, this._def);
+  }
+  transform(transform2) {
+    return new ZodEffects({
+      ...processCreateParams(this._def),
+      schema: this,
+      typeName: ZodFirstPartyTypeKind.ZodEffects,
+      effect: { type: "transform", transform: transform2 }
+    });
+  }
+  default(def) {
+    const defaultValueFunc = typeof def === "function" ? def : () => def;
+    return new ZodDefault2({
+      ...processCreateParams(this._def),
+      innerType: this,
+      defaultValue: defaultValueFunc,
+      typeName: ZodFirstPartyTypeKind.ZodDefault
+    });
+  }
+  brand() {
+    return new ZodBranded({
+      typeName: ZodFirstPartyTypeKind.ZodBranded,
+      type: this,
+      ...processCreateParams(this._def)
+    });
+  }
+  catch(def) {
+    const catchValueFunc = typeof def === "function" ? def : () => def;
+    return new ZodCatch2({
+      ...processCreateParams(this._def),
+      innerType: this,
+      catchValue: catchValueFunc,
+      typeName: ZodFirstPartyTypeKind.ZodCatch
+    });
+  }
+  describe(description) {
+    const This = this.constructor;
+    return new This({
+      ...this._def,
+      description
+    });
+  }
+  pipe(target) {
+    return ZodPipeline.create(this, target);
+  }
+  readonly() {
+    return ZodReadonly2.create(this);
+  }
+  isOptional() {
+    return this.safeParse(void 0).success;
+  }
+  isNullable() {
+    return this.safeParse(null).success;
+  }
+};
+var cuidRegex = /^c[^\s-]{8,}$/i;
+var cuid2Regex = /^[0-9a-z]+$/;
+var ulidRegex = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
+var uuidRegex = /^[0-9a-fA-F]{8}\b-[0-9a-fA-F]{4}\b-[0-9a-fA-F]{4}\b-[0-9a-fA-F]{4}\b-[0-9a-fA-F]{12}$/i;
+var nanoidRegex = /^[a-z0-9_-]{21}$/i;
+var jwtRegex = /^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]*$/;
+var durationRegex = /^[-+]?P(?!$)(?:(?:[-+]?\d+Y)|(?:[-+]?\d+[.,]\d+Y$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:(?:[-+]?\d+W)|(?:[-+]?\d+[.,]\d+W$))?(?:(?:[-+]?\d+D)|(?:[-+]?\d+[.,]\d+D$))?(?:T(?=[\d+-])(?:(?:[-+]?\d+H)|(?:[-+]?\d+[.,]\d+H$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:[-+]?\d+(?:[.,]\d+)?S)?)??$/;
+var emailRegex = /^(?!\.)(?!.*\.\.)([A-Z0-9_'+\-\.]*)[A-Z0-9_+-]@([A-Z0-9][A-Z0-9\-]*\.)+[A-Z]{2,}$/i;
+var _emojiRegex = `^(\\p{Extended_Pictographic}|\\p{Emoji_Component})+$`;
+var emojiRegex;
+var ipv4Regex = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/;
+var ipv4CidrRegex = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/(3[0-2]|[12]?[0-9])$/;
+var ipv6Regex = /^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))$/;
+var ipv6CidrRegex = /^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$/;
+var base64Regex = /^([0-9a-zA-Z+/]{4})*(([0-9a-zA-Z+/]{2}==)|([0-9a-zA-Z+/]{3}=))?$/;
+var base64urlRegex = /^([0-9a-zA-Z-_]{4})*(([0-9a-zA-Z-_]{2}(==)?)|([0-9a-zA-Z-_]{3}(=)?))?$/;
+var dateRegexSource = `((\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-((0[13578]|1[02])-(0[1-9]|[12]\\d|3[01])|(0[469]|11)-(0[1-9]|[12]\\d|30)|(02)-(0[1-9]|1\\d|2[0-8])))`;
+var dateRegex = new RegExp(`^${dateRegexSource}$`);
+function timeRegexSource(args) {
+  let secondsRegexSource = `[0-5]\\d`;
+  if (args.precision) {
+    secondsRegexSource = `${secondsRegexSource}\\.\\d{${args.precision}}`;
+  } else if (args.precision == null) {
+    secondsRegexSource = `${secondsRegexSource}(\\.\\d+)?`;
+  }
+  const secondsQuantifier = args.precision ? "+" : "?";
+  return `([01]\\d|2[0-3]):[0-5]\\d(:${secondsRegexSource})${secondsQuantifier}`;
+}
+function timeRegex(args) {
+  return new RegExp(`^${timeRegexSource(args)}$`);
+}
+function datetimeRegex(args) {
+  let regex = `${dateRegexSource}T${timeRegexSource(args)}`;
+  const opts = [];
+  opts.push(args.local ? `Z?` : `Z`);
+  if (args.offset)
+    opts.push(`([+-]\\d{2}:?\\d{2})`);
+  regex = `${regex}(${opts.join("|")})`;
+  return new RegExp(`^${regex}$`);
+}
+function isValidIP(ip, version2) {
+  if ((version2 === "v4" || !version2) && ipv4Regex.test(ip)) {
+    return true;
+  }
+  if ((version2 === "v6" || !version2) && ipv6Regex.test(ip)) {
+    return true;
+  }
+  return false;
+}
+function isValidJWT2(jwt, alg) {
+  if (!jwtRegex.test(jwt))
+    return false;
+  try {
+    const [header] = jwt.split(".");
+    if (!header)
+      return false;
+    const base642 = header.replace(/-/g, "+").replace(/_/g, "/").padEnd(header.length + (4 - header.length % 4) % 4, "=");
+    const decoded = JSON.parse(atob(base642));
+    if (typeof decoded !== "object" || decoded === null)
+      return false;
+    if ("typ" in decoded && decoded?.typ !== "JWT")
+      return false;
+    if (!decoded.alg)
+      return false;
+    if (alg && decoded.alg !== alg)
+      return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function isValidCidr(ip, version2) {
+  if ((version2 === "v4" || !version2) && ipv4CidrRegex.test(ip)) {
+    return true;
+  }
+  if ((version2 === "v6" || !version2) && ipv6CidrRegex.test(ip)) {
+    return true;
+  }
+  return false;
+}
+var ZodString2 = class _ZodString2 extends ZodType2 {
+  _parse(input) {
+    if (this._def.coerce) {
+      input.data = String(input.data);
+    }
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.string) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.string,
+        received: ctx2.parsedType
+      });
+      return INVALID;
+    }
+    const status = new ParseStatus();
+    let ctx = void 0;
+    for (const check2 of this._def.checks) {
+      if (check2.kind === "min") {
+        if (input.data.length < check2.value) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_small,
+            minimum: check2.value,
+            type: "string",
+            inclusive: true,
+            exact: false,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "max") {
+        if (input.data.length > check2.value) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_big,
+            maximum: check2.value,
+            type: "string",
+            inclusive: true,
+            exact: false,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "length") {
+        const tooBig = input.data.length > check2.value;
+        const tooSmall = input.data.length < check2.value;
+        if (tooBig || tooSmall) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          if (tooBig) {
+            addIssueToContext(ctx, {
+              code: ZodIssueCode.too_big,
+              maximum: check2.value,
+              type: "string",
+              inclusive: true,
+              exact: true,
+              message: check2.message
+            });
+          } else if (tooSmall) {
+            addIssueToContext(ctx, {
+              code: ZodIssueCode.too_small,
+              minimum: check2.value,
+              type: "string",
+              inclusive: true,
+              exact: true,
+              message: check2.message
+            });
+          }
+          status.dirty();
+        }
+      } else if (check2.kind === "email") {
+        if (!emailRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "email",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "emoji") {
+        if (!emojiRegex) {
+          emojiRegex = new RegExp(_emojiRegex, "u");
+        }
+        if (!emojiRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "emoji",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "uuid") {
+        if (!uuidRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "uuid",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "nanoid") {
+        if (!nanoidRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "nanoid",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "cuid") {
+        if (!cuidRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "cuid",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "cuid2") {
+        if (!cuid2Regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "cuid2",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "ulid") {
+        if (!ulidRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "ulid",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "url") {
+        try {
+          new URL(input.data);
+        } catch {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "url",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "regex") {
+        check2.regex.lastIndex = 0;
+        const testResult = check2.regex.test(input.data);
+        if (!testResult) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "regex",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "trim") {
+        input.data = input.data.trim();
+      } else if (check2.kind === "includes") {
+        if (!input.data.includes(check2.value, check2.position)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: { includes: check2.value, position: check2.position },
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "toLowerCase") {
+        input.data = input.data.toLowerCase();
+      } else if (check2.kind === "toUpperCase") {
+        input.data = input.data.toUpperCase();
+      } else if (check2.kind === "startsWith") {
+        if (!input.data.startsWith(check2.value)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: { startsWith: check2.value },
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "endsWith") {
+        if (!input.data.endsWith(check2.value)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: { endsWith: check2.value },
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "datetime") {
+        const regex = datetimeRegex(check2);
+        if (!regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: "datetime",
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "date") {
+        const regex = dateRegex;
+        if (!regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: "date",
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "time") {
+        const regex = timeRegex(check2);
+        if (!regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: "time",
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "duration") {
+        if (!durationRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "duration",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "ip") {
+        if (!isValidIP(input.data, check2.version)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "ip",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "jwt") {
+        if (!isValidJWT2(input.data, check2.alg)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "jwt",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "cidr") {
+        if (!isValidCidr(input.data, check2.version)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "cidr",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "base64") {
+        if (!base64Regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "base64",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "base64url") {
+        if (!base64urlRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "base64url",
+            code: ZodIssueCode.invalid_string,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else {
+        util.assertNever(check2);
+      }
+    }
+    return { status: status.value, value: input.data };
+  }
+  _regex(regex, validation, message) {
+    return this.refinement((data) => regex.test(data), {
+      validation,
+      code: ZodIssueCode.invalid_string,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  _addCheck(check2) {
+    return new _ZodString2({
+      ...this._def,
+      checks: [...this._def.checks, check2]
+    });
+  }
+  email(message) {
+    return this._addCheck({ kind: "email", ...errorUtil.errToObj(message) });
+  }
+  url(message) {
+    return this._addCheck({ kind: "url", ...errorUtil.errToObj(message) });
+  }
+  emoji(message) {
+    return this._addCheck({ kind: "emoji", ...errorUtil.errToObj(message) });
+  }
+  uuid(message) {
+    return this._addCheck({ kind: "uuid", ...errorUtil.errToObj(message) });
+  }
+  nanoid(message) {
+    return this._addCheck({ kind: "nanoid", ...errorUtil.errToObj(message) });
+  }
+  cuid(message) {
+    return this._addCheck({ kind: "cuid", ...errorUtil.errToObj(message) });
+  }
+  cuid2(message) {
+    return this._addCheck({ kind: "cuid2", ...errorUtil.errToObj(message) });
+  }
+  ulid(message) {
+    return this._addCheck({ kind: "ulid", ...errorUtil.errToObj(message) });
+  }
+  base64(message) {
+    return this._addCheck({ kind: "base64", ...errorUtil.errToObj(message) });
+  }
+  base64url(message) {
+    return this._addCheck({
+      kind: "base64url",
+      ...errorUtil.errToObj(message)
+    });
+  }
+  jwt(options) {
+    return this._addCheck({ kind: "jwt", ...errorUtil.errToObj(options) });
+  }
+  ip(options) {
+    return this._addCheck({ kind: "ip", ...errorUtil.errToObj(options) });
+  }
+  cidr(options) {
+    return this._addCheck({ kind: "cidr", ...errorUtil.errToObj(options) });
+  }
+  datetime(options) {
+    if (typeof options === "string") {
+      return this._addCheck({
+        kind: "datetime",
+        precision: null,
+        offset: false,
+        local: false,
+        message: options
+      });
+    }
+    return this._addCheck({
+      kind: "datetime",
+      precision: typeof options?.precision === "undefined" ? null : options?.precision,
+      offset: options?.offset ?? false,
+      local: options?.local ?? false,
+      ...errorUtil.errToObj(options?.message)
+    });
+  }
+  date(message) {
+    return this._addCheck({ kind: "date", message });
+  }
+  time(options) {
+    if (typeof options === "string") {
+      return this._addCheck({
+        kind: "time",
+        precision: null,
+        message: options
+      });
+    }
+    return this._addCheck({
+      kind: "time",
+      precision: typeof options?.precision === "undefined" ? null : options?.precision,
+      ...errorUtil.errToObj(options?.message)
+    });
+  }
+  duration(message) {
+    return this._addCheck({ kind: "duration", ...errorUtil.errToObj(message) });
+  }
+  regex(regex, message) {
+    return this._addCheck({
+      kind: "regex",
+      regex,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  includes(value, options) {
+    return this._addCheck({
+      kind: "includes",
+      value,
+      position: options?.position,
+      ...errorUtil.errToObj(options?.message)
+    });
+  }
+  startsWith(value, message) {
+    return this._addCheck({
+      kind: "startsWith",
+      value,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  endsWith(value, message) {
+    return this._addCheck({
+      kind: "endsWith",
+      value,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  min(minLength, message) {
+    return this._addCheck({
+      kind: "min",
+      value: minLength,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  max(maxLength, message) {
+    return this._addCheck({
+      kind: "max",
+      value: maxLength,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  length(len, message) {
+    return this._addCheck({
+      kind: "length",
+      value: len,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  /**
+   * Equivalent to `.min(1)`
+   */
+  nonempty(message) {
+    return this.min(1, errorUtil.errToObj(message));
+  }
+  trim() {
+    return new _ZodString2({
+      ...this._def,
+      checks: [...this._def.checks, { kind: "trim" }]
+    });
+  }
+  toLowerCase() {
+    return new _ZodString2({
+      ...this._def,
+      checks: [...this._def.checks, { kind: "toLowerCase" }]
+    });
+  }
+  toUpperCase() {
+    return new _ZodString2({
+      ...this._def,
+      checks: [...this._def.checks, { kind: "toUpperCase" }]
+    });
+  }
+  get isDatetime() {
+    return !!this._def.checks.find((ch) => ch.kind === "datetime");
+  }
+  get isDate() {
+    return !!this._def.checks.find((ch) => ch.kind === "date");
+  }
+  get isTime() {
+    return !!this._def.checks.find((ch) => ch.kind === "time");
+  }
+  get isDuration() {
+    return !!this._def.checks.find((ch) => ch.kind === "duration");
+  }
+  get isEmail() {
+    return !!this._def.checks.find((ch) => ch.kind === "email");
+  }
+  get isURL() {
+    return !!this._def.checks.find((ch) => ch.kind === "url");
+  }
+  get isEmoji() {
+    return !!this._def.checks.find((ch) => ch.kind === "emoji");
+  }
+  get isUUID() {
+    return !!this._def.checks.find((ch) => ch.kind === "uuid");
+  }
+  get isNANOID() {
+    return !!this._def.checks.find((ch) => ch.kind === "nanoid");
+  }
+  get isCUID() {
+    return !!this._def.checks.find((ch) => ch.kind === "cuid");
+  }
+  get isCUID2() {
+    return !!this._def.checks.find((ch) => ch.kind === "cuid2");
+  }
+  get isULID() {
+    return !!this._def.checks.find((ch) => ch.kind === "ulid");
+  }
+  get isIP() {
+    return !!this._def.checks.find((ch) => ch.kind === "ip");
+  }
+  get isCIDR() {
+    return !!this._def.checks.find((ch) => ch.kind === "cidr");
+  }
+  get isBase64() {
+    return !!this._def.checks.find((ch) => ch.kind === "base64");
+  }
+  get isBase64url() {
+    return !!this._def.checks.find((ch) => ch.kind === "base64url");
+  }
+  get minLength() {
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      }
+    }
+    return min;
+  }
+  get maxLength() {
+    let max = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return max;
+  }
+};
+ZodString2.create = (params) => {
+  return new ZodString2({
+    checks: [],
+    typeName: ZodFirstPartyTypeKind.ZodString,
+    coerce: params?.coerce ?? false,
+    ...processCreateParams(params)
+  });
+};
+function floatSafeRemainder2(val, step) {
+  const valDecCount = (val.toString().split(".")[1] || "").length;
+  const stepDecCount = (step.toString().split(".")[1] || "").length;
+  const decCount = valDecCount > stepDecCount ? valDecCount : stepDecCount;
+  const valInt = Number.parseInt(val.toFixed(decCount).replace(".", ""));
+  const stepInt = Number.parseInt(step.toFixed(decCount).replace(".", ""));
+  return valInt % stepInt / 10 ** decCount;
+}
+var ZodNumber2 = class _ZodNumber extends ZodType2 {
+  constructor() {
+    super(...arguments);
+    this.min = this.gte;
+    this.max = this.lte;
+    this.step = this.multipleOf;
+  }
+  _parse(input) {
+    if (this._def.coerce) {
+      input.data = Number(input.data);
+    }
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.number) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.number,
+        received: ctx2.parsedType
+      });
+      return INVALID;
+    }
+    let ctx = void 0;
+    const status = new ParseStatus();
+    for (const check2 of this._def.checks) {
+      if (check2.kind === "int") {
+        if (!util.isInteger(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_type,
+            expected: "integer",
+            received: "float",
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "min") {
+        const tooSmall = check2.inclusive ? input.data < check2.value : input.data <= check2.value;
+        if (tooSmall) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_small,
+            minimum: check2.value,
+            type: "number",
+            inclusive: check2.inclusive,
+            exact: false,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "max") {
+        const tooBig = check2.inclusive ? input.data > check2.value : input.data >= check2.value;
+        if (tooBig) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_big,
+            maximum: check2.value,
+            type: "number",
+            inclusive: check2.inclusive,
+            exact: false,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "multipleOf") {
+        if (floatSafeRemainder2(input.data, check2.value) !== 0) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.not_multiple_of,
+            multipleOf: check2.value,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "finite") {
+        if (!Number.isFinite(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.not_finite,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else {
+        util.assertNever(check2);
+      }
+    }
+    return { status: status.value, value: input.data };
+  }
+  gte(value, message) {
+    return this.setLimit("min", value, true, errorUtil.toString(message));
+  }
+  gt(value, message) {
+    return this.setLimit("min", value, false, errorUtil.toString(message));
+  }
+  lte(value, message) {
+    return this.setLimit("max", value, true, errorUtil.toString(message));
+  }
+  lt(value, message) {
+    return this.setLimit("max", value, false, errorUtil.toString(message));
+  }
+  setLimit(kind, value, inclusive, message) {
+    return new _ZodNumber({
+      ...this._def,
+      checks: [
+        ...this._def.checks,
+        {
+          kind,
+          value,
+          inclusive,
+          message: errorUtil.toString(message)
+        }
+      ]
+    });
+  }
+  _addCheck(check2) {
+    return new _ZodNumber({
+      ...this._def,
+      checks: [...this._def.checks, check2]
+    });
+  }
+  int(message) {
+    return this._addCheck({
+      kind: "int",
+      message: errorUtil.toString(message)
+    });
+  }
+  positive(message) {
+    return this._addCheck({
+      kind: "min",
+      value: 0,
+      inclusive: false,
+      message: errorUtil.toString(message)
+    });
+  }
+  negative(message) {
+    return this._addCheck({
+      kind: "max",
+      value: 0,
+      inclusive: false,
+      message: errorUtil.toString(message)
+    });
+  }
+  nonpositive(message) {
+    return this._addCheck({
+      kind: "max",
+      value: 0,
+      inclusive: true,
+      message: errorUtil.toString(message)
+    });
+  }
+  nonnegative(message) {
+    return this._addCheck({
+      kind: "min",
+      value: 0,
+      inclusive: true,
+      message: errorUtil.toString(message)
+    });
+  }
+  multipleOf(value, message) {
+    return this._addCheck({
+      kind: "multipleOf",
+      value,
+      message: errorUtil.toString(message)
+    });
+  }
+  finite(message) {
+    return this._addCheck({
+      kind: "finite",
+      message: errorUtil.toString(message)
+    });
+  }
+  safe(message) {
+    return this._addCheck({
+      kind: "min",
+      inclusive: true,
+      value: Number.MIN_SAFE_INTEGER,
+      message: errorUtil.toString(message)
+    })._addCheck({
+      kind: "max",
+      inclusive: true,
+      value: Number.MAX_SAFE_INTEGER,
+      message: errorUtil.toString(message)
+    });
+  }
+  get minValue() {
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      }
+    }
+    return min;
+  }
+  get maxValue() {
+    let max = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return max;
+  }
+  get isInt() {
+    return !!this._def.checks.find((ch) => ch.kind === "int" || ch.kind === "multipleOf" && util.isInteger(ch.value));
+  }
+  get isFinite() {
+    let max = null;
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "finite" || ch.kind === "int" || ch.kind === "multipleOf") {
+        return true;
+      } else if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      } else if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return Number.isFinite(min) && Number.isFinite(max);
+  }
+};
+ZodNumber2.create = (params) => {
+  return new ZodNumber2({
+    checks: [],
+    typeName: ZodFirstPartyTypeKind.ZodNumber,
+    coerce: params?.coerce || false,
+    ...processCreateParams(params)
+  });
+};
+var ZodBigInt = class _ZodBigInt extends ZodType2 {
+  constructor() {
+    super(...arguments);
+    this.min = this.gte;
+    this.max = this.lte;
+  }
+  _parse(input) {
+    if (this._def.coerce) {
+      try {
+        input.data = BigInt(input.data);
+      } catch {
+        return this._getInvalidInput(input);
+      }
+    }
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.bigint) {
+      return this._getInvalidInput(input);
+    }
+    let ctx = void 0;
+    const status = new ParseStatus();
+    for (const check2 of this._def.checks) {
+      if (check2.kind === "min") {
+        const tooSmall = check2.inclusive ? input.data < check2.value : input.data <= check2.value;
+        if (tooSmall) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_small,
+            type: "bigint",
+            minimum: check2.value,
+            inclusive: check2.inclusive,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "max") {
+        const tooBig = check2.inclusive ? input.data > check2.value : input.data >= check2.value;
+        if (tooBig) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_big,
+            type: "bigint",
+            maximum: check2.value,
+            inclusive: check2.inclusive,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "multipleOf") {
+        if (input.data % check2.value !== BigInt(0)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.not_multiple_of,
+            multipleOf: check2.value,
+            message: check2.message
+          });
+          status.dirty();
+        }
+      } else {
+        util.assertNever(check2);
+      }
+    }
+    return { status: status.value, value: input.data };
+  }
+  _getInvalidInput(input) {
+    const ctx = this._getOrReturnCtx(input);
+    addIssueToContext(ctx, {
+      code: ZodIssueCode.invalid_type,
+      expected: ZodParsedType.bigint,
+      received: ctx.parsedType
+    });
+    return INVALID;
+  }
+  gte(value, message) {
+    return this.setLimit("min", value, true, errorUtil.toString(message));
+  }
+  gt(value, message) {
+    return this.setLimit("min", value, false, errorUtil.toString(message));
+  }
+  lte(value, message) {
+    return this.setLimit("max", value, true, errorUtil.toString(message));
+  }
+  lt(value, message) {
+    return this.setLimit("max", value, false, errorUtil.toString(message));
+  }
+  setLimit(kind, value, inclusive, message) {
+    return new _ZodBigInt({
+      ...this._def,
+      checks: [
+        ...this._def.checks,
+        {
+          kind,
+          value,
+          inclusive,
+          message: errorUtil.toString(message)
+        }
+      ]
+    });
+  }
+  _addCheck(check2) {
+    return new _ZodBigInt({
+      ...this._def,
+      checks: [...this._def.checks, check2]
+    });
+  }
+  positive(message) {
+    return this._addCheck({
+      kind: "min",
+      value: BigInt(0),
+      inclusive: false,
+      message: errorUtil.toString(message)
+    });
+  }
+  negative(message) {
+    return this._addCheck({
+      kind: "max",
+      value: BigInt(0),
+      inclusive: false,
+      message: errorUtil.toString(message)
+    });
+  }
+  nonpositive(message) {
+    return this._addCheck({
+      kind: "max",
+      value: BigInt(0),
+      inclusive: true,
+      message: errorUtil.toString(message)
+    });
+  }
+  nonnegative(message) {
+    return this._addCheck({
+      kind: "min",
+      value: BigInt(0),
+      inclusive: true,
+      message: errorUtil.toString(message)
+    });
+  }
+  multipleOf(value, message) {
+    return this._addCheck({
+      kind: "multipleOf",
+      value,
+      message: errorUtil.toString(message)
+    });
+  }
+  get minValue() {
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      }
+    }
+    return min;
+  }
+  get maxValue() {
+    let max = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return max;
+  }
+};
+ZodBigInt.create = (params) => {
+  return new ZodBigInt({
+    checks: [],
+    typeName: ZodFirstPartyTypeKind.ZodBigInt,
+    coerce: params?.coerce ?? false,
+    ...processCreateParams(params)
+  });
+};
+var ZodBoolean2 = class extends ZodType2 {
+  _parse(input) {
+    if (this._def.coerce) {
+      input.data = Boolean(input.data);
+    }
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.boolean) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.boolean,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodBoolean2.create = (params) => {
+  return new ZodBoolean2({
+    typeName: ZodFirstPartyTypeKind.ZodBoolean,
+    coerce: params?.coerce || false,
+    ...processCreateParams(params)
+  });
+};
+var ZodDate = class _ZodDate extends ZodType2 {
+  _parse(input) {
+    if (this._def.coerce) {
+      input.data = new Date(input.data);
+    }
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.date) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.date,
+        received: ctx2.parsedType
+      });
+      return INVALID;
+    }
+    if (Number.isNaN(input.data.getTime())) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_date
+      });
+      return INVALID;
+    }
+    const status = new ParseStatus();
+    let ctx = void 0;
+    for (const check2 of this._def.checks) {
+      if (check2.kind === "min") {
+        if (input.data.getTime() < check2.value) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_small,
+            message: check2.message,
+            inclusive: true,
+            exact: false,
+            minimum: check2.value,
+            type: "date"
+          });
+          status.dirty();
+        }
+      } else if (check2.kind === "max") {
+        if (input.data.getTime() > check2.value) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_big,
+            message: check2.message,
+            inclusive: true,
+            exact: false,
+            maximum: check2.value,
+            type: "date"
+          });
+          status.dirty();
+        }
+      } else {
+        util.assertNever(check2);
+      }
+    }
+    return {
+      status: status.value,
+      value: new Date(input.data.getTime())
+    };
+  }
+  _addCheck(check2) {
+    return new _ZodDate({
+      ...this._def,
+      checks: [...this._def.checks, check2]
+    });
+  }
+  min(minDate, message) {
+    return this._addCheck({
+      kind: "min",
+      value: minDate.getTime(),
+      message: errorUtil.toString(message)
+    });
+  }
+  max(maxDate, message) {
+    return this._addCheck({
+      kind: "max",
+      value: maxDate.getTime(),
+      message: errorUtil.toString(message)
+    });
+  }
+  get minDate() {
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      }
+    }
+    return min != null ? new Date(min) : null;
+  }
+  get maxDate() {
+    let max = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return max != null ? new Date(max) : null;
+  }
+};
+ZodDate.create = (params) => {
+  return new ZodDate({
+    checks: [],
+    coerce: params?.coerce || false,
+    typeName: ZodFirstPartyTypeKind.ZodDate,
+    ...processCreateParams(params)
+  });
+};
+var ZodSymbol = class extends ZodType2 {
+  _parse(input) {
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.symbol) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.symbol,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodSymbol.create = (params) => {
+  return new ZodSymbol({
+    typeName: ZodFirstPartyTypeKind.ZodSymbol,
+    ...processCreateParams(params)
+  });
+};
+var ZodUndefined = class extends ZodType2 {
+  _parse(input) {
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.undefined) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.undefined,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodUndefined.create = (params) => {
+  return new ZodUndefined({
+    typeName: ZodFirstPartyTypeKind.ZodUndefined,
+    ...processCreateParams(params)
+  });
+};
+var ZodNull2 = class extends ZodType2 {
+  _parse(input) {
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.null) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.null,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodNull2.create = (params) => {
+  return new ZodNull2({
+    typeName: ZodFirstPartyTypeKind.ZodNull,
+    ...processCreateParams(params)
+  });
+};
+var ZodAny = class extends ZodType2 {
+  constructor() {
+    super(...arguments);
+    this._any = true;
+  }
+  _parse(input) {
+    return OK(input.data);
+  }
+};
+ZodAny.create = (params) => {
+  return new ZodAny({
+    typeName: ZodFirstPartyTypeKind.ZodAny,
+    ...processCreateParams(params)
+  });
+};
+var ZodUnknown2 = class extends ZodType2 {
+  constructor() {
+    super(...arguments);
+    this._unknown = true;
+  }
+  _parse(input) {
+    return OK(input.data);
+  }
+};
+ZodUnknown2.create = (params) => {
+  return new ZodUnknown2({
+    typeName: ZodFirstPartyTypeKind.ZodUnknown,
+    ...processCreateParams(params)
+  });
+};
+var ZodNever2 = class extends ZodType2 {
+  _parse(input) {
+    const ctx = this._getOrReturnCtx(input);
+    addIssueToContext(ctx, {
+      code: ZodIssueCode.invalid_type,
+      expected: ZodParsedType.never,
+      received: ctx.parsedType
+    });
+    return INVALID;
+  }
+};
+ZodNever2.create = (params) => {
+  return new ZodNever2({
+    typeName: ZodFirstPartyTypeKind.ZodNever,
+    ...processCreateParams(params)
+  });
+};
+var ZodVoid = class extends ZodType2 {
+  _parse(input) {
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.undefined) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.void,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodVoid.create = (params) => {
+  return new ZodVoid({
+    typeName: ZodFirstPartyTypeKind.ZodVoid,
+    ...processCreateParams(params)
+  });
+};
+var ZodArray2 = class _ZodArray extends ZodType2 {
+  _parse(input) {
+    const { ctx, status } = this._processInputParams(input);
+    const def = this._def;
+    if (ctx.parsedType !== ZodParsedType.array) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.array,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    if (def.exactLength !== null) {
+      const tooBig = ctx.data.length > def.exactLength.value;
+      const tooSmall = ctx.data.length < def.exactLength.value;
+      if (tooBig || tooSmall) {
+        addIssueToContext(ctx, {
+          code: tooBig ? ZodIssueCode.too_big : ZodIssueCode.too_small,
+          minimum: tooSmall ? def.exactLength.value : void 0,
+          maximum: tooBig ? def.exactLength.value : void 0,
+          type: "array",
+          inclusive: true,
+          exact: true,
+          message: def.exactLength.message
+        });
+        status.dirty();
+      }
+    }
+    if (def.minLength !== null) {
+      if (ctx.data.length < def.minLength.value) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.too_small,
+          minimum: def.minLength.value,
+          type: "array",
+          inclusive: true,
+          exact: false,
+          message: def.minLength.message
+        });
+        status.dirty();
+      }
+    }
+    if (def.maxLength !== null) {
+      if (ctx.data.length > def.maxLength.value) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.too_big,
+          maximum: def.maxLength.value,
+          type: "array",
+          inclusive: true,
+          exact: false,
+          message: def.maxLength.message
+        });
+        status.dirty();
+      }
+    }
+    if (ctx.common.async) {
+      return Promise.all([...ctx.data].map((item, i) => {
+        return def.type._parseAsync(new ParseInputLazyPath(ctx, item, ctx.path, i));
+      })).then((result2) => {
+        return ParseStatus.mergeArray(status, result2);
+      });
+    }
+    const result = [...ctx.data].map((item, i) => {
+      return def.type._parseSync(new ParseInputLazyPath(ctx, item, ctx.path, i));
+    });
+    return ParseStatus.mergeArray(status, result);
+  }
+  get element() {
+    return this._def.type;
+  }
+  min(minLength, message) {
+    return new _ZodArray({
+      ...this._def,
+      minLength: { value: minLength, message: errorUtil.toString(message) }
+    });
+  }
+  max(maxLength, message) {
+    return new _ZodArray({
+      ...this._def,
+      maxLength: { value: maxLength, message: errorUtil.toString(message) }
+    });
+  }
+  length(len, message) {
+    return new _ZodArray({
+      ...this._def,
+      exactLength: { value: len, message: errorUtil.toString(message) }
+    });
+  }
+  nonempty(message) {
+    return this.min(1, message);
+  }
+};
+ZodArray2.create = (schema, params) => {
+  return new ZodArray2({
+    type: schema,
+    minLength: null,
+    maxLength: null,
+    exactLength: null,
+    typeName: ZodFirstPartyTypeKind.ZodArray,
+    ...processCreateParams(params)
+  });
+};
+function deepPartialify(schema) {
+  if (schema instanceof ZodObject2) {
+    const newShape = {};
+    for (const key in schema.shape) {
+      const fieldSchema = schema.shape[key];
+      newShape[key] = ZodOptional2.create(deepPartialify(fieldSchema));
+    }
+    return new ZodObject2({
+      ...schema._def,
+      shape: () => newShape
+    });
+  } else if (schema instanceof ZodArray2) {
+    return new ZodArray2({
+      ...schema._def,
+      type: deepPartialify(schema.element)
+    });
+  } else if (schema instanceof ZodOptional2) {
+    return ZodOptional2.create(deepPartialify(schema.unwrap()));
+  } else if (schema instanceof ZodNullable2) {
+    return ZodNullable2.create(deepPartialify(schema.unwrap()));
+  } else if (schema instanceof ZodTuple) {
+    return ZodTuple.create(schema.items.map((item) => deepPartialify(item)));
+  } else {
+    return schema;
+  }
+}
+var ZodObject2 = class _ZodObject extends ZodType2 {
+  constructor() {
+    super(...arguments);
+    this._cached = null;
+    this.nonstrict = this.passthrough;
+    this.augment = this.extend;
+  }
+  _getCached() {
+    if (this._cached !== null)
+      return this._cached;
+    const shape = this._def.shape();
+    const keys = util.objectKeys(shape);
+    this._cached = { shape, keys };
+    return this._cached;
+  }
+  _parse(input) {
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.object) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.object,
+        received: ctx2.parsedType
+      });
+      return INVALID;
+    }
+    const { status, ctx } = this._processInputParams(input);
+    const { shape, keys: shapeKeys } = this._getCached();
+    const extraKeys = [];
+    if (!(this._def.catchall instanceof ZodNever2 && this._def.unknownKeys === "strip")) {
+      for (const key in ctx.data) {
+        if (!shapeKeys.includes(key)) {
+          extraKeys.push(key);
+        }
+      }
+    }
+    const pairs = [];
+    for (const key of shapeKeys) {
+      const keyValidator = shape[key];
+      const value = ctx.data[key];
+      pairs.push({
+        key: { status: "valid", value: key },
+        value: keyValidator._parse(new ParseInputLazyPath(ctx, value, ctx.path, key)),
+        alwaysSet: key in ctx.data
+      });
+    }
+    if (this._def.catchall instanceof ZodNever2) {
+      const unknownKeys = this._def.unknownKeys;
+      if (unknownKeys === "passthrough") {
+        for (const key of extraKeys) {
+          pairs.push({
+            key: { status: "valid", value: key },
+            value: { status: "valid", value: ctx.data[key] }
+          });
+        }
+      } else if (unknownKeys === "strict") {
+        if (extraKeys.length > 0) {
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.unrecognized_keys,
+            keys: extraKeys
+          });
+          status.dirty();
+        }
+      } else if (unknownKeys === "strip") {
+      } else {
+        throw new Error(`Internal ZodObject error: invalid unknownKeys value.`);
+      }
+    } else {
+      const catchall = this._def.catchall;
+      for (const key of extraKeys) {
+        const value = ctx.data[key];
+        pairs.push({
+          key: { status: "valid", value: key },
+          value: catchall._parse(
+            new ParseInputLazyPath(ctx, value, ctx.path, key)
+            //, ctx.child(key), value, getParsedType(value)
+          ),
+          alwaysSet: key in ctx.data
+        });
+      }
+    }
+    if (ctx.common.async) {
+      return Promise.resolve().then(async () => {
+        const syncPairs = [];
+        for (const pair of pairs) {
+          const key = await pair.key;
+          const value = await pair.value;
+          syncPairs.push({
+            key,
+            value,
+            alwaysSet: pair.alwaysSet
+          });
+        }
+        return syncPairs;
+      }).then((syncPairs) => {
+        return ParseStatus.mergeObjectSync(status, syncPairs);
+      });
+    } else {
+      return ParseStatus.mergeObjectSync(status, pairs);
+    }
+  }
+  get shape() {
+    return this._def.shape();
+  }
+  strict(message) {
+    errorUtil.errToObj;
+    return new _ZodObject({
+      ...this._def,
+      unknownKeys: "strict",
+      ...message !== void 0 ? {
+        errorMap: (issue2, ctx) => {
+          const defaultError = this._def.errorMap?.(issue2, ctx).message ?? ctx.defaultError;
+          if (issue2.code === "unrecognized_keys")
+            return {
+              message: errorUtil.errToObj(message).message ?? defaultError
+            };
+          return {
+            message: defaultError
+          };
+        }
+      } : {}
+    });
+  }
+  strip() {
+    return new _ZodObject({
+      ...this._def,
+      unknownKeys: "strip"
+    });
+  }
+  passthrough() {
+    return new _ZodObject({
+      ...this._def,
+      unknownKeys: "passthrough"
+    });
+  }
+  // const AugmentFactory =
+  //   <Def extends ZodObjectDef>(def: Def) =>
+  //   <Augmentation extends ZodRawShape>(
+  //     augmentation: Augmentation
+  //   ): ZodObject<
+  //     extendShape<ReturnType<Def["shape"]>, Augmentation>,
+  //     Def["unknownKeys"],
+  //     Def["catchall"]
+  //   > => {
+  //     return new ZodObject({
+  //       ...def,
+  //       shape: () => ({
+  //         ...def.shape(),
+  //         ...augmentation,
+  //       }),
+  //     }) as any;
+  //   };
+  extend(augmentation) {
+    return new _ZodObject({
+      ...this._def,
+      shape: () => ({
+        ...this._def.shape(),
+        ...augmentation
+      })
+    });
+  }
+  /**
+   * Prior to zod@1.0.12 there was a bug in the
+   * inferred type of merged objects. Please
+   * upgrade if you are experiencing issues.
+   */
+  merge(merging) {
+    const merged = new _ZodObject({
+      unknownKeys: merging._def.unknownKeys,
+      catchall: merging._def.catchall,
+      shape: () => ({
+        ...this._def.shape(),
+        ...merging._def.shape()
+      }),
+      typeName: ZodFirstPartyTypeKind.ZodObject
+    });
+    return merged;
+  }
+  // merge<
+  //   Incoming extends AnyZodObject,
+  //   Augmentation extends Incoming["shape"],
+  //   NewOutput extends {
+  //     [k in keyof Augmentation | keyof Output]: k extends keyof Augmentation
+  //       ? Augmentation[k]["_output"]
+  //       : k extends keyof Output
+  //       ? Output[k]
+  //       : never;
+  //   },
+  //   NewInput extends {
+  //     [k in keyof Augmentation | keyof Input]: k extends keyof Augmentation
+  //       ? Augmentation[k]["_input"]
+  //       : k extends keyof Input
+  //       ? Input[k]
+  //       : never;
+  //   }
+  // >(
+  //   merging: Incoming
+  // ): ZodObject<
+  //   extendShape<T, ReturnType<Incoming["_def"]["shape"]>>,
+  //   Incoming["_def"]["unknownKeys"],
+  //   Incoming["_def"]["catchall"],
+  //   NewOutput,
+  //   NewInput
+  // > {
+  //   const merged: any = new ZodObject({
+  //     unknownKeys: merging._def.unknownKeys,
+  //     catchall: merging._def.catchall,
+  //     shape: () =>
+  //       objectUtil.mergeShapes(this._def.shape(), merging._def.shape()),
+  //     typeName: ZodFirstPartyTypeKind.ZodObject,
+  //   }) as any;
+  //   return merged;
+  // }
+  setKey(key, schema) {
+    return this.augment({ [key]: schema });
+  }
+  // merge<Incoming extends AnyZodObject>(
+  //   merging: Incoming
+  // ): //ZodObject<T & Incoming["_shape"], UnknownKeys, Catchall> = (merging) => {
+  // ZodObject<
+  //   extendShape<T, ReturnType<Incoming["_def"]["shape"]>>,
+  //   Incoming["_def"]["unknownKeys"],
+  //   Incoming["_def"]["catchall"]
+  // > {
+  //   // const mergedShape = objectUtil.mergeShapes(
+  //   //   this._def.shape(),
+  //   //   merging._def.shape()
+  //   // );
+  //   const merged: any = new ZodObject({
+  //     unknownKeys: merging._def.unknownKeys,
+  //     catchall: merging._def.catchall,
+  //     shape: () =>
+  //       objectUtil.mergeShapes(this._def.shape(), merging._def.shape()),
+  //     typeName: ZodFirstPartyTypeKind.ZodObject,
+  //   }) as any;
+  //   return merged;
+  // }
+  catchall(index) {
+    return new _ZodObject({
+      ...this._def,
+      catchall: index
+    });
+  }
+  pick(mask) {
+    const shape = {};
+    for (const key of util.objectKeys(mask)) {
+      if (mask[key] && this.shape[key]) {
+        shape[key] = this.shape[key];
+      }
+    }
+    return new _ZodObject({
+      ...this._def,
+      shape: () => shape
+    });
+  }
+  omit(mask) {
+    const shape = {};
+    for (const key of util.objectKeys(this.shape)) {
+      if (!mask[key]) {
+        shape[key] = this.shape[key];
+      }
+    }
+    return new _ZodObject({
+      ...this._def,
+      shape: () => shape
+    });
+  }
+  /**
+   * @deprecated
+   */
+  deepPartial() {
+    return deepPartialify(this);
+  }
+  partial(mask) {
+    const newShape = {};
+    for (const key of util.objectKeys(this.shape)) {
+      const fieldSchema = this.shape[key];
+      if (mask && !mask[key]) {
+        newShape[key] = fieldSchema;
+      } else {
+        newShape[key] = fieldSchema.optional();
+      }
+    }
+    return new _ZodObject({
+      ...this._def,
+      shape: () => newShape
+    });
+  }
+  required(mask) {
+    const newShape = {};
+    for (const key of util.objectKeys(this.shape)) {
+      if (mask && !mask[key]) {
+        newShape[key] = this.shape[key];
+      } else {
+        const fieldSchema = this.shape[key];
+        let newField = fieldSchema;
+        while (newField instanceof ZodOptional2) {
+          newField = newField._def.innerType;
+        }
+        newShape[key] = newField;
+      }
+    }
+    return new _ZodObject({
+      ...this._def,
+      shape: () => newShape
+    });
+  }
+  keyof() {
+    return createZodEnum(util.objectKeys(this.shape));
+  }
+};
+ZodObject2.create = (shape, params) => {
+  return new ZodObject2({
+    shape: () => shape,
+    unknownKeys: "strip",
+    catchall: ZodNever2.create(),
+    typeName: ZodFirstPartyTypeKind.ZodObject,
+    ...processCreateParams(params)
+  });
+};
+ZodObject2.strictCreate = (shape, params) => {
+  return new ZodObject2({
+    shape: () => shape,
+    unknownKeys: "strict",
+    catchall: ZodNever2.create(),
+    typeName: ZodFirstPartyTypeKind.ZodObject,
+    ...processCreateParams(params)
+  });
+};
+ZodObject2.lazycreate = (shape, params) => {
+  return new ZodObject2({
+    shape,
+    unknownKeys: "strip",
+    catchall: ZodNever2.create(),
+    typeName: ZodFirstPartyTypeKind.ZodObject,
+    ...processCreateParams(params)
+  });
+};
+var ZodUnion2 = class extends ZodType2 {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    const options = this._def.options;
+    function handleResults(results) {
+      for (const result of results) {
+        if (result.result.status === "valid") {
+          return result.result;
+        }
+      }
+      for (const result of results) {
+        if (result.result.status === "dirty") {
+          ctx.common.issues.push(...result.ctx.common.issues);
+          return result.result;
+        }
+      }
+      const unionErrors = results.map((result) => new ZodError2(result.ctx.common.issues));
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_union,
+        unionErrors
+      });
+      return INVALID;
+    }
+    if (ctx.common.async) {
+      return Promise.all(options.map(async (option) => {
+        const childCtx = {
+          ...ctx,
+          common: {
+            ...ctx.common,
+            issues: []
+          },
+          parent: null
+        };
+        return {
+          result: await option._parseAsync({
+            data: ctx.data,
+            path: ctx.path,
+            parent: childCtx
+          }),
+          ctx: childCtx
+        };
+      })).then(handleResults);
+    } else {
+      let dirty = void 0;
+      const issues = [];
+      for (const option of options) {
+        const childCtx = {
+          ...ctx,
+          common: {
+            ...ctx.common,
+            issues: []
+          },
+          parent: null
+        };
+        const result = option._parseSync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: childCtx
+        });
+        if (result.status === "valid") {
+          return result;
+        } else if (result.status === "dirty" && !dirty) {
+          dirty = { result, ctx: childCtx };
+        }
+        if (childCtx.common.issues.length) {
+          issues.push(childCtx.common.issues);
+        }
+      }
+      if (dirty) {
+        ctx.common.issues.push(...dirty.ctx.common.issues);
+        return dirty.result;
+      }
+      const unionErrors = issues.map((issues2) => new ZodError2(issues2));
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_union,
+        unionErrors
+      });
+      return INVALID;
+    }
+  }
+  get options() {
+    return this._def.options;
+  }
+};
+ZodUnion2.create = (types, params) => {
+  return new ZodUnion2({
+    options: types,
+    typeName: ZodFirstPartyTypeKind.ZodUnion,
+    ...processCreateParams(params)
+  });
+};
+var getDiscriminator = (type) => {
+  if (type instanceof ZodLazy) {
+    return getDiscriminator(type.schema);
+  } else if (type instanceof ZodEffects) {
+    return getDiscriminator(type.innerType());
+  } else if (type instanceof ZodLiteral2) {
+    return [type.value];
+  } else if (type instanceof ZodEnum2) {
+    return type.options;
+  } else if (type instanceof ZodNativeEnum) {
+    return util.objectValues(type.enum);
+  } else if (type instanceof ZodDefault2) {
+    return getDiscriminator(type._def.innerType);
+  } else if (type instanceof ZodUndefined) {
+    return [void 0];
+  } else if (type instanceof ZodNull2) {
+    return [null];
+  } else if (type instanceof ZodOptional2) {
+    return [void 0, ...getDiscriminator(type.unwrap())];
+  } else if (type instanceof ZodNullable2) {
+    return [null, ...getDiscriminator(type.unwrap())];
+  } else if (type instanceof ZodBranded) {
+    return getDiscriminator(type.unwrap());
+  } else if (type instanceof ZodReadonly2) {
+    return getDiscriminator(type.unwrap());
+  } else if (type instanceof ZodCatch2) {
+    return getDiscriminator(type._def.innerType);
+  } else {
+    return [];
+  }
+};
+var ZodDiscriminatedUnion = class _ZodDiscriminatedUnion extends ZodType2 {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.object) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.object,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const discriminator = this.discriminator;
+    const discriminatorValue = ctx.data[discriminator];
+    const option = this.optionsMap.get(discriminatorValue);
+    if (!option) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_union_discriminator,
+        options: Array.from(this.optionsMap.keys()),
+        path: [discriminator]
+      });
+      return INVALID;
+    }
+    if (ctx.common.async) {
+      return option._parseAsync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      });
+    } else {
+      return option._parseSync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      });
+    }
+  }
+  get discriminator() {
+    return this._def.discriminator;
+  }
+  get options() {
+    return this._def.options;
+  }
+  get optionsMap() {
+    return this._def.optionsMap;
+  }
+  /**
+   * The constructor of the discriminated union schema. Its behaviour is very similar to that of the normal z.union() constructor.
+   * However, it only allows a union of objects, all of which need to share a discriminator property. This property must
+   * have a different value for each object in the union.
+   * @param discriminator the name of the discriminator property
+   * @param types an array of object schemas
+   * @param params
+   */
+  static create(discriminator, options, params) {
+    const optionsMap = /* @__PURE__ */ new Map();
+    for (const type of options) {
+      const discriminatorValues = getDiscriminator(type.shape[discriminator]);
+      if (!discriminatorValues.length) {
+        throw new Error(`A discriminator value for key \`${discriminator}\` could not be extracted from all schema options`);
+      }
+      for (const value of discriminatorValues) {
+        if (optionsMap.has(value)) {
+          throw new Error(`Discriminator property ${String(discriminator)} has duplicate value ${String(value)}`);
+        }
+        optionsMap.set(value, type);
+      }
+    }
+    return new _ZodDiscriminatedUnion({
+      typeName: ZodFirstPartyTypeKind.ZodDiscriminatedUnion,
+      discriminator,
+      options,
+      optionsMap,
+      ...processCreateParams(params)
+    });
+  }
+};
+function mergeValues2(a, b) {
+  const aType = getParsedType2(a);
+  const bType = getParsedType2(b);
+  if (a === b) {
+    return { valid: true, data: a };
+  } else if (aType === ZodParsedType.object && bType === ZodParsedType.object) {
+    const bKeys = util.objectKeys(b);
+    const sharedKeys = util.objectKeys(a).filter((key) => bKeys.indexOf(key) !== -1);
+    const newObj = { ...a, ...b };
+    for (const key of sharedKeys) {
+      const sharedValue = mergeValues2(a[key], b[key]);
+      if (!sharedValue.valid) {
+        return { valid: false };
+      }
+      newObj[key] = sharedValue.data;
+    }
+    return { valid: true, data: newObj };
+  } else if (aType === ZodParsedType.array && bType === ZodParsedType.array) {
+    if (a.length !== b.length) {
+      return { valid: false };
+    }
+    const newArray = [];
+    for (let index = 0; index < a.length; index++) {
+      const itemA = a[index];
+      const itemB = b[index];
+      const sharedValue = mergeValues2(itemA, itemB);
+      if (!sharedValue.valid) {
+        return { valid: false };
+      }
+      newArray.push(sharedValue.data);
+    }
+    return { valid: true, data: newArray };
+  } else if (aType === ZodParsedType.date && bType === ZodParsedType.date && +a === +b) {
+    return { valid: true, data: a };
+  } else {
+    return { valid: false };
+  }
+}
+var ZodIntersection2 = class extends ZodType2 {
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    const handleParsed = (parsedLeft, parsedRight) => {
+      if (isAborted(parsedLeft) || isAborted(parsedRight)) {
+        return INVALID;
+      }
+      const merged = mergeValues2(parsedLeft.value, parsedRight.value);
+      if (!merged.valid) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.invalid_intersection_types
+        });
+        return INVALID;
+      }
+      if (isDirty(parsedLeft) || isDirty(parsedRight)) {
+        status.dirty();
+      }
+      return { status: status.value, value: merged.data };
+    };
+    if (ctx.common.async) {
+      return Promise.all([
+        this._def.left._parseAsync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        }),
+        this._def.right._parseAsync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        })
+      ]).then(([left, right]) => handleParsed(left, right));
+    } else {
+      return handleParsed(this._def.left._parseSync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      }), this._def.right._parseSync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      }));
+    }
+  }
+};
+ZodIntersection2.create = (left, right, params) => {
+  return new ZodIntersection2({
+    left,
+    right,
+    typeName: ZodFirstPartyTypeKind.ZodIntersection,
+    ...processCreateParams(params)
+  });
+};
+var ZodTuple = class _ZodTuple extends ZodType2 {
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.array) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.array,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    if (ctx.data.length < this._def.items.length) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.too_small,
+        minimum: this._def.items.length,
+        inclusive: true,
+        exact: false,
+        type: "array"
+      });
+      return INVALID;
+    }
+    const rest = this._def.rest;
+    if (!rest && ctx.data.length > this._def.items.length) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.too_big,
+        maximum: this._def.items.length,
+        inclusive: true,
+        exact: false,
+        type: "array"
+      });
+      status.dirty();
+    }
+    const items = [...ctx.data].map((item, itemIndex) => {
+      const schema = this._def.items[itemIndex] || this._def.rest;
+      if (!schema)
+        return null;
+      return schema._parse(new ParseInputLazyPath(ctx, item, ctx.path, itemIndex));
+    }).filter((x) => !!x);
+    if (ctx.common.async) {
+      return Promise.all(items).then((results) => {
+        return ParseStatus.mergeArray(status, results);
+      });
+    } else {
+      return ParseStatus.mergeArray(status, items);
+    }
+  }
+  get items() {
+    return this._def.items;
+  }
+  rest(rest) {
+    return new _ZodTuple({
+      ...this._def,
+      rest
+    });
+  }
+};
+ZodTuple.create = (schemas, params) => {
+  if (!Array.isArray(schemas)) {
+    throw new Error("You must pass an array of schemas to z.tuple([ ... ])");
+  }
+  return new ZodTuple({
+    items: schemas,
+    typeName: ZodFirstPartyTypeKind.ZodTuple,
+    rest: null,
+    ...processCreateParams(params)
+  });
+};
+var ZodRecord2 = class _ZodRecord extends ZodType2 {
+  get keySchema() {
+    return this._def.keyType;
+  }
+  get valueSchema() {
+    return this._def.valueType;
+  }
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.object) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.object,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const pairs = [];
+    const keyType = this._def.keyType;
+    const valueType = this._def.valueType;
+    for (const key in ctx.data) {
+      pairs.push({
+        key: keyType._parse(new ParseInputLazyPath(ctx, key, ctx.path, key)),
+        value: valueType._parse(new ParseInputLazyPath(ctx, ctx.data[key], ctx.path, key)),
+        alwaysSet: key in ctx.data
+      });
+    }
+    if (ctx.common.async) {
+      return ParseStatus.mergeObjectAsync(status, pairs);
+    } else {
+      return ParseStatus.mergeObjectSync(status, pairs);
+    }
+  }
+  get element() {
+    return this._def.valueType;
+  }
+  static create(first, second, third) {
+    if (second instanceof ZodType2) {
+      return new _ZodRecord({
+        keyType: first,
+        valueType: second,
+        typeName: ZodFirstPartyTypeKind.ZodRecord,
+        ...processCreateParams(third)
+      });
+    }
+    return new _ZodRecord({
+      keyType: ZodString2.create(),
+      valueType: first,
+      typeName: ZodFirstPartyTypeKind.ZodRecord,
+      ...processCreateParams(second)
+    });
+  }
+};
+var ZodMap = class extends ZodType2 {
+  get keySchema() {
+    return this._def.keyType;
+  }
+  get valueSchema() {
+    return this._def.valueType;
+  }
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.map) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.map,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const keyType = this._def.keyType;
+    const valueType = this._def.valueType;
+    const pairs = [...ctx.data.entries()].map(([key, value], index) => {
+      return {
+        key: keyType._parse(new ParseInputLazyPath(ctx, key, ctx.path, [index, "key"])),
+        value: valueType._parse(new ParseInputLazyPath(ctx, value, ctx.path, [index, "value"]))
+      };
+    });
+    if (ctx.common.async) {
+      const finalMap = /* @__PURE__ */ new Map();
+      return Promise.resolve().then(async () => {
+        for (const pair of pairs) {
+          const key = await pair.key;
+          const value = await pair.value;
+          if (key.status === "aborted" || value.status === "aborted") {
+            return INVALID;
+          }
+          if (key.status === "dirty" || value.status === "dirty") {
+            status.dirty();
+          }
+          finalMap.set(key.value, value.value);
+        }
+        return { status: status.value, value: finalMap };
+      });
+    } else {
+      const finalMap = /* @__PURE__ */ new Map();
+      for (const pair of pairs) {
+        const key = pair.key;
+        const value = pair.value;
+        if (key.status === "aborted" || value.status === "aborted") {
+          return INVALID;
+        }
+        if (key.status === "dirty" || value.status === "dirty") {
+          status.dirty();
+        }
+        finalMap.set(key.value, value.value);
+      }
+      return { status: status.value, value: finalMap };
+    }
+  }
+};
+ZodMap.create = (keyType, valueType, params) => {
+  return new ZodMap({
+    valueType,
+    keyType,
+    typeName: ZodFirstPartyTypeKind.ZodMap,
+    ...processCreateParams(params)
+  });
+};
+var ZodSet = class _ZodSet extends ZodType2 {
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.set) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.set,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const def = this._def;
+    if (def.minSize !== null) {
+      if (ctx.data.size < def.minSize.value) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.too_small,
+          minimum: def.minSize.value,
+          type: "set",
+          inclusive: true,
+          exact: false,
+          message: def.minSize.message
+        });
+        status.dirty();
+      }
+    }
+    if (def.maxSize !== null) {
+      if (ctx.data.size > def.maxSize.value) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.too_big,
+          maximum: def.maxSize.value,
+          type: "set",
+          inclusive: true,
+          exact: false,
+          message: def.maxSize.message
+        });
+        status.dirty();
+      }
+    }
+    const valueType = this._def.valueType;
+    function finalizeSet(elements2) {
+      const parsedSet = /* @__PURE__ */ new Set();
+      for (const element of elements2) {
+        if (element.status === "aborted")
+          return INVALID;
+        if (element.status === "dirty")
+          status.dirty();
+        parsedSet.add(element.value);
+      }
+      return { status: status.value, value: parsedSet };
+    }
+    const elements = [...ctx.data.values()].map((item, i) => valueType._parse(new ParseInputLazyPath(ctx, item, ctx.path, i)));
+    if (ctx.common.async) {
+      return Promise.all(elements).then((elements2) => finalizeSet(elements2));
+    } else {
+      return finalizeSet(elements);
+    }
+  }
+  min(minSize, message) {
+    return new _ZodSet({
+      ...this._def,
+      minSize: { value: minSize, message: errorUtil.toString(message) }
+    });
+  }
+  max(maxSize, message) {
+    return new _ZodSet({
+      ...this._def,
+      maxSize: { value: maxSize, message: errorUtil.toString(message) }
+    });
+  }
+  size(size, message) {
+    return this.min(size, message).max(size, message);
+  }
+  nonempty(message) {
+    return this.min(1, message);
+  }
+};
+ZodSet.create = (valueType, params) => {
+  return new ZodSet({
+    valueType,
+    minSize: null,
+    maxSize: null,
+    typeName: ZodFirstPartyTypeKind.ZodSet,
+    ...processCreateParams(params)
+  });
+};
+var ZodFunction = class _ZodFunction extends ZodType2 {
+  constructor() {
+    super(...arguments);
+    this.validate = this.implement;
+  }
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.function) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.function,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    function makeArgsIssue(args, error2) {
+      return makeIssue({
+        data: args,
+        path: ctx.path,
+        errorMaps: [ctx.common.contextualErrorMap, ctx.schemaErrorMap, getErrorMap(), en_default2].filter((x) => !!x),
+        issueData: {
+          code: ZodIssueCode.invalid_arguments,
+          argumentsError: error2
+        }
+      });
+    }
+    function makeReturnsIssue(returns, error2) {
+      return makeIssue({
+        data: returns,
+        path: ctx.path,
+        errorMaps: [ctx.common.contextualErrorMap, ctx.schemaErrorMap, getErrorMap(), en_default2].filter((x) => !!x),
+        issueData: {
+          code: ZodIssueCode.invalid_return_type,
+          returnTypeError: error2
+        }
+      });
+    }
+    const params = { errorMap: ctx.common.contextualErrorMap };
+    const fn = ctx.data;
+    if (this._def.returns instanceof ZodPromise) {
+      const me = this;
+      return OK(async function(...args) {
+        const error2 = new ZodError2([]);
+        const parsedArgs = await me._def.args.parseAsync(args, params).catch((e) => {
+          error2.addIssue(makeArgsIssue(args, e));
+          throw error2;
+        });
+        const result = await Reflect.apply(fn, this, parsedArgs);
+        const parsedReturns = await me._def.returns._def.type.parseAsync(result, params).catch((e) => {
+          error2.addIssue(makeReturnsIssue(result, e));
+          throw error2;
+        });
+        return parsedReturns;
+      });
+    } else {
+      const me = this;
+      return OK(function(...args) {
+        const parsedArgs = me._def.args.safeParse(args, params);
+        if (!parsedArgs.success) {
+          throw new ZodError2([makeArgsIssue(args, parsedArgs.error)]);
+        }
+        const result = Reflect.apply(fn, this, parsedArgs.data);
+        const parsedReturns = me._def.returns.safeParse(result, params);
+        if (!parsedReturns.success) {
+          throw new ZodError2([makeReturnsIssue(result, parsedReturns.error)]);
+        }
+        return parsedReturns.data;
+      });
+    }
+  }
+  parameters() {
+    return this._def.args;
+  }
+  returnType() {
+    return this._def.returns;
+  }
+  args(...items) {
+    return new _ZodFunction({
+      ...this._def,
+      args: ZodTuple.create(items).rest(ZodUnknown2.create())
+    });
+  }
+  returns(returnType) {
+    return new _ZodFunction({
+      ...this._def,
+      returns: returnType
+    });
+  }
+  implement(func) {
+    const validatedFunc = this.parse(func);
+    return validatedFunc;
+  }
+  strictImplement(func) {
+    const validatedFunc = this.parse(func);
+    return validatedFunc;
+  }
+  static create(args, returns, params) {
+    return new _ZodFunction({
+      args: args ? args : ZodTuple.create([]).rest(ZodUnknown2.create()),
+      returns: returns || ZodUnknown2.create(),
+      typeName: ZodFirstPartyTypeKind.ZodFunction,
+      ...processCreateParams(params)
+    });
+  }
+};
+var ZodLazy = class extends ZodType2 {
+  get schema() {
+    return this._def.getter();
+  }
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    const lazySchema = this._def.getter();
+    return lazySchema._parse({ data: ctx.data, path: ctx.path, parent: ctx });
+  }
+};
+ZodLazy.create = (getter, params) => {
+  return new ZodLazy({
+    getter,
+    typeName: ZodFirstPartyTypeKind.ZodLazy,
+    ...processCreateParams(params)
+  });
+};
+var ZodLiteral2 = class extends ZodType2 {
+  _parse(input) {
+    if (input.data !== this._def.value) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        received: ctx.data,
+        code: ZodIssueCode.invalid_literal,
+        expected: this._def.value
+      });
+      return INVALID;
+    }
+    return { status: "valid", value: input.data };
+  }
+  get value() {
+    return this._def.value;
+  }
+};
+ZodLiteral2.create = (value, params) => {
+  return new ZodLiteral2({
+    value,
+    typeName: ZodFirstPartyTypeKind.ZodLiteral,
+    ...processCreateParams(params)
+  });
+};
+function createZodEnum(values2, params) {
+  return new ZodEnum2({
+    values: values2,
+    typeName: ZodFirstPartyTypeKind.ZodEnum,
+    ...processCreateParams(params)
+  });
+}
+var ZodEnum2 = class _ZodEnum extends ZodType2 {
+  _parse(input) {
+    if (typeof input.data !== "string") {
+      const ctx = this._getOrReturnCtx(input);
+      const expectedValues = this._def.values;
+      addIssueToContext(ctx, {
+        expected: util.joinValues(expectedValues),
+        received: ctx.parsedType,
+        code: ZodIssueCode.invalid_type
+      });
+      return INVALID;
+    }
+    if (!this._cache) {
+      this._cache = new Set(this._def.values);
+    }
+    if (!this._cache.has(input.data)) {
+      const ctx = this._getOrReturnCtx(input);
+      const expectedValues = this._def.values;
+      addIssueToContext(ctx, {
+        received: ctx.data,
+        code: ZodIssueCode.invalid_enum_value,
+        options: expectedValues
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+  get options() {
+    return this._def.values;
+  }
+  get enum() {
+    const enumValues = {};
+    for (const val of this._def.values) {
+      enumValues[val] = val;
+    }
+    return enumValues;
+  }
+  get Values() {
+    const enumValues = {};
+    for (const val of this._def.values) {
+      enumValues[val] = val;
+    }
+    return enumValues;
+  }
+  get Enum() {
+    const enumValues = {};
+    for (const val of this._def.values) {
+      enumValues[val] = val;
+    }
+    return enumValues;
+  }
+  extract(values2, newDef = this._def) {
+    return _ZodEnum.create(values2, {
+      ...this._def,
+      ...newDef
+    });
+  }
+  exclude(values2, newDef = this._def) {
+    return _ZodEnum.create(this.options.filter((opt) => !values2.includes(opt)), {
+      ...this._def,
+      ...newDef
+    });
+  }
+};
+ZodEnum2.create = createZodEnum;
+var ZodNativeEnum = class extends ZodType2 {
+  _parse(input) {
+    const nativeEnumValues = util.getValidEnumValues(this._def.values);
+    const ctx = this._getOrReturnCtx(input);
+    if (ctx.parsedType !== ZodParsedType.string && ctx.parsedType !== ZodParsedType.number) {
+      const expectedValues = util.objectValues(nativeEnumValues);
+      addIssueToContext(ctx, {
+        expected: util.joinValues(expectedValues),
+        received: ctx.parsedType,
+        code: ZodIssueCode.invalid_type
+      });
+      return INVALID;
+    }
+    if (!this._cache) {
+      this._cache = new Set(util.getValidEnumValues(this._def.values));
+    }
+    if (!this._cache.has(input.data)) {
+      const expectedValues = util.objectValues(nativeEnumValues);
+      addIssueToContext(ctx, {
+        received: ctx.data,
+        code: ZodIssueCode.invalid_enum_value,
+        options: expectedValues
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+  get enum() {
+    return this._def.values;
+  }
+};
+ZodNativeEnum.create = (values2, params) => {
+  return new ZodNativeEnum({
+    values: values2,
+    typeName: ZodFirstPartyTypeKind.ZodNativeEnum,
+    ...processCreateParams(params)
+  });
+};
+var ZodPromise = class extends ZodType2 {
+  unwrap() {
+    return this._def.type;
+  }
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.promise && ctx.common.async === false) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.promise,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const promisified = ctx.parsedType === ZodParsedType.promise ? ctx.data : Promise.resolve(ctx.data);
+    return OK(promisified.then((data) => {
+      return this._def.type.parseAsync(data, {
+        path: ctx.path,
+        errorMap: ctx.common.contextualErrorMap
+      });
+    }));
+  }
+};
+ZodPromise.create = (schema, params) => {
+  return new ZodPromise({
+    type: schema,
+    typeName: ZodFirstPartyTypeKind.ZodPromise,
+    ...processCreateParams(params)
+  });
+};
+var ZodEffects = class extends ZodType2 {
+  innerType() {
+    return this._def.schema;
+  }
+  sourceType() {
+    return this._def.schema._def.typeName === ZodFirstPartyTypeKind.ZodEffects ? this._def.schema.sourceType() : this._def.schema;
+  }
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    const effect = this._def.effect || null;
+    const checkCtx = {
+      addIssue: (arg) => {
+        addIssueToContext(ctx, arg);
+        if (arg.fatal) {
+          status.abort();
+        } else {
+          status.dirty();
+        }
+      },
+      get path() {
+        return ctx.path;
+      }
+    };
+    checkCtx.addIssue = checkCtx.addIssue.bind(checkCtx);
+    if (effect.type === "preprocess") {
+      const processed = effect.transform(ctx.data, checkCtx);
+      if (ctx.common.async) {
+        return Promise.resolve(processed).then(async (processed2) => {
+          if (status.value === "aborted")
+            return INVALID;
+          const result = await this._def.schema._parseAsync({
+            data: processed2,
+            path: ctx.path,
+            parent: ctx
+          });
+          if (result.status === "aborted")
+            return INVALID;
+          if (result.status === "dirty")
+            return DIRTY(result.value);
+          if (status.value === "dirty")
+            return DIRTY(result.value);
+          return result;
+        });
+      } else {
+        if (status.value === "aborted")
+          return INVALID;
+        const result = this._def.schema._parseSync({
+          data: processed,
+          path: ctx.path,
+          parent: ctx
+        });
+        if (result.status === "aborted")
+          return INVALID;
+        if (result.status === "dirty")
+          return DIRTY(result.value);
+        if (status.value === "dirty")
+          return DIRTY(result.value);
+        return result;
+      }
+    }
+    if (effect.type === "refinement") {
+      const executeRefinement = (acc) => {
+        const result = effect.refinement(acc, checkCtx);
+        if (ctx.common.async) {
+          return Promise.resolve(result);
+        }
+        if (result instanceof Promise) {
+          throw new Error("Async refinement encountered during synchronous parse operation. Use .parseAsync instead.");
+        }
+        return acc;
+      };
+      if (ctx.common.async === false) {
+        const inner = this._def.schema._parseSync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        });
+        if (inner.status === "aborted")
+          return INVALID;
+        if (inner.status === "dirty")
+          status.dirty();
+        executeRefinement(inner.value);
+        return { status: status.value, value: inner.value };
+      } else {
+        return this._def.schema._parseAsync({ data: ctx.data, path: ctx.path, parent: ctx }).then((inner) => {
+          if (inner.status === "aborted")
+            return INVALID;
+          if (inner.status === "dirty")
+            status.dirty();
+          return executeRefinement(inner.value).then(() => {
+            return { status: status.value, value: inner.value };
+          });
+        });
+      }
+    }
+    if (effect.type === "transform") {
+      if (ctx.common.async === false) {
+        const base = this._def.schema._parseSync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        });
+        if (!isValid(base))
+          return INVALID;
+        const result = effect.transform(base.value, checkCtx);
+        if (result instanceof Promise) {
+          throw new Error(`Asynchronous transform encountered during synchronous parse operation. Use .parseAsync instead.`);
+        }
+        return { status: status.value, value: result };
+      } else {
+        return this._def.schema._parseAsync({ data: ctx.data, path: ctx.path, parent: ctx }).then((base) => {
+          if (!isValid(base))
+            return INVALID;
+          return Promise.resolve(effect.transform(base.value, checkCtx)).then((result) => ({
+            status: status.value,
+            value: result
+          }));
+        });
+      }
+    }
+    util.assertNever(effect);
+  }
+};
+ZodEffects.create = (schema, effect, params) => {
+  return new ZodEffects({
+    schema,
+    typeName: ZodFirstPartyTypeKind.ZodEffects,
+    effect,
+    ...processCreateParams(params)
+  });
+};
+ZodEffects.createWithPreprocess = (preprocess2, schema, params) => {
+  return new ZodEffects({
+    schema,
+    effect: { type: "preprocess", transform: preprocess2 },
+    typeName: ZodFirstPartyTypeKind.ZodEffects,
+    ...processCreateParams(params)
+  });
+};
+var ZodOptional2 = class extends ZodType2 {
+  _parse(input) {
+    const parsedType2 = this._getType(input);
+    if (parsedType2 === ZodParsedType.undefined) {
+      return OK(void 0);
+    }
+    return this._def.innerType._parse(input);
+  }
+  unwrap() {
+    return this._def.innerType;
+  }
+};
+ZodOptional2.create = (type, params) => {
+  return new ZodOptional2({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodOptional,
+    ...processCreateParams(params)
+  });
+};
+var ZodNullable2 = class extends ZodType2 {
+  _parse(input) {
+    const parsedType2 = this._getType(input);
+    if (parsedType2 === ZodParsedType.null) {
+      return OK(null);
+    }
+    return this._def.innerType._parse(input);
+  }
+  unwrap() {
+    return this._def.innerType;
+  }
+};
+ZodNullable2.create = (type, params) => {
+  return new ZodNullable2({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodNullable,
+    ...processCreateParams(params)
+  });
+};
+var ZodDefault2 = class extends ZodType2 {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    let data = ctx.data;
+    if (ctx.parsedType === ZodParsedType.undefined) {
+      data = this._def.defaultValue();
+    }
+    return this._def.innerType._parse({
+      data,
+      path: ctx.path,
+      parent: ctx
+    });
+  }
+  removeDefault() {
+    return this._def.innerType;
+  }
+};
+ZodDefault2.create = (type, params) => {
+  return new ZodDefault2({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodDefault,
+    defaultValue: typeof params.default === "function" ? params.default : () => params.default,
+    ...processCreateParams(params)
+  });
+};
+var ZodCatch2 = class extends ZodType2 {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    const newCtx = {
+      ...ctx,
+      common: {
+        ...ctx.common,
+        issues: []
+      }
+    };
+    const result = this._def.innerType._parse({
+      data: newCtx.data,
+      path: newCtx.path,
+      parent: {
+        ...newCtx
+      }
+    });
+    if (isAsync(result)) {
+      return result.then((result2) => {
+        return {
+          status: "valid",
+          value: result2.status === "valid" ? result2.value : this._def.catchValue({
+            get error() {
+              return new ZodError2(newCtx.common.issues);
+            },
+            input: newCtx.data
+          })
+        };
+      });
+    } else {
+      return {
+        status: "valid",
+        value: result.status === "valid" ? result.value : this._def.catchValue({
+          get error() {
+            return new ZodError2(newCtx.common.issues);
+          },
+          input: newCtx.data
+        })
+      };
+    }
+  }
+  removeCatch() {
+    return this._def.innerType;
+  }
+};
+ZodCatch2.create = (type, params) => {
+  return new ZodCatch2({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodCatch,
+    catchValue: typeof params.catch === "function" ? params.catch : () => params.catch,
+    ...processCreateParams(params)
+  });
+};
+var ZodNaN = class extends ZodType2 {
+  _parse(input) {
+    const parsedType2 = this._getType(input);
+    if (parsedType2 !== ZodParsedType.nan) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.nan,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return { status: "valid", value: input.data };
+  }
+};
+ZodNaN.create = (params) => {
+  return new ZodNaN({
+    typeName: ZodFirstPartyTypeKind.ZodNaN,
+    ...processCreateParams(params)
+  });
+};
+var BRAND = /* @__PURE__ */ Symbol("zod_brand");
+var ZodBranded = class extends ZodType2 {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    const data = ctx.data;
+    return this._def.type._parse({
+      data,
+      path: ctx.path,
+      parent: ctx
+    });
+  }
+  unwrap() {
+    return this._def.type;
+  }
+};
+var ZodPipeline = class _ZodPipeline extends ZodType2 {
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.common.async) {
+      const handleAsync = async () => {
+        const inResult = await this._def.in._parseAsync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        });
+        if (inResult.status === "aborted")
+          return INVALID;
+        if (inResult.status === "dirty") {
+          status.dirty();
+          return DIRTY(inResult.value);
+        } else {
+          return this._def.out._parseAsync({
+            data: inResult.value,
+            path: ctx.path,
+            parent: ctx
+          });
+        }
+      };
+      return handleAsync();
+    } else {
+      const inResult = this._def.in._parseSync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      });
+      if (inResult.status === "aborted")
+        return INVALID;
+      if (inResult.status === "dirty") {
+        status.dirty();
+        return {
+          status: "dirty",
+          value: inResult.value
+        };
+      } else {
+        return this._def.out._parseSync({
+          data: inResult.value,
+          path: ctx.path,
+          parent: ctx
+        });
+      }
+    }
+  }
+  static create(a, b) {
+    return new _ZodPipeline({
+      in: a,
+      out: b,
+      typeName: ZodFirstPartyTypeKind.ZodPipeline
+    });
+  }
+};
+var ZodReadonly2 = class extends ZodType2 {
+  _parse(input) {
+    const result = this._def.innerType._parse(input);
+    const freeze = (data) => {
+      if (isValid(data)) {
+        data.value = Object.freeze(data.value);
+      }
+      return data;
+    };
+    return isAsync(result) ? result.then((data) => freeze(data)) : freeze(result);
+  }
+  unwrap() {
+    return this._def.innerType;
+  }
+};
+ZodReadonly2.create = (type, params) => {
+  return new ZodReadonly2({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodReadonly,
+    ...processCreateParams(params)
+  });
+};
+function cleanParams(params, data) {
+  const p = typeof params === "function" ? params(data) : typeof params === "string" ? { message: params } : params;
+  const p2 = typeof p === "string" ? { message: p } : p;
+  return p2;
+}
+function custom(check2, _params = {}, fatal) {
+  if (check2)
+    return ZodAny.create().superRefine((data, ctx) => {
+      const r = check2(data);
+      if (r instanceof Promise) {
+        return r.then((r2) => {
+          if (!r2) {
+            const params = cleanParams(_params, data);
+            const _fatal = params.fatal ?? fatal ?? true;
+            ctx.addIssue({ code: "custom", ...params, fatal: _fatal });
+          }
+        });
+      }
+      if (!r) {
+        const params = cleanParams(_params, data);
+        const _fatal = params.fatal ?? fatal ?? true;
+        ctx.addIssue({ code: "custom", ...params, fatal: _fatal });
+      }
+      return;
+    });
+  return ZodAny.create();
+}
+var late = {
+  object: ZodObject2.lazycreate
+};
+var ZodFirstPartyTypeKind;
+(function(ZodFirstPartyTypeKind2) {
+  ZodFirstPartyTypeKind2["ZodString"] = "ZodString";
+  ZodFirstPartyTypeKind2["ZodNumber"] = "ZodNumber";
+  ZodFirstPartyTypeKind2["ZodNaN"] = "ZodNaN";
+  ZodFirstPartyTypeKind2["ZodBigInt"] = "ZodBigInt";
+  ZodFirstPartyTypeKind2["ZodBoolean"] = "ZodBoolean";
+  ZodFirstPartyTypeKind2["ZodDate"] = "ZodDate";
+  ZodFirstPartyTypeKind2["ZodSymbol"] = "ZodSymbol";
+  ZodFirstPartyTypeKind2["ZodUndefined"] = "ZodUndefined";
+  ZodFirstPartyTypeKind2["ZodNull"] = "ZodNull";
+  ZodFirstPartyTypeKind2["ZodAny"] = "ZodAny";
+  ZodFirstPartyTypeKind2["ZodUnknown"] = "ZodUnknown";
+  ZodFirstPartyTypeKind2["ZodNever"] = "ZodNever";
+  ZodFirstPartyTypeKind2["ZodVoid"] = "ZodVoid";
+  ZodFirstPartyTypeKind2["ZodArray"] = "ZodArray";
+  ZodFirstPartyTypeKind2["ZodObject"] = "ZodObject";
+  ZodFirstPartyTypeKind2["ZodUnion"] = "ZodUnion";
+  ZodFirstPartyTypeKind2["ZodDiscriminatedUnion"] = "ZodDiscriminatedUnion";
+  ZodFirstPartyTypeKind2["ZodIntersection"] = "ZodIntersection";
+  ZodFirstPartyTypeKind2["ZodTuple"] = "ZodTuple";
+  ZodFirstPartyTypeKind2["ZodRecord"] = "ZodRecord";
+  ZodFirstPartyTypeKind2["ZodMap"] = "ZodMap";
+  ZodFirstPartyTypeKind2["ZodSet"] = "ZodSet";
+  ZodFirstPartyTypeKind2["ZodFunction"] = "ZodFunction";
+  ZodFirstPartyTypeKind2["ZodLazy"] = "ZodLazy";
+  ZodFirstPartyTypeKind2["ZodLiteral"] = "ZodLiteral";
+  ZodFirstPartyTypeKind2["ZodEnum"] = "ZodEnum";
+  ZodFirstPartyTypeKind2["ZodEffects"] = "ZodEffects";
+  ZodFirstPartyTypeKind2["ZodNativeEnum"] = "ZodNativeEnum";
+  ZodFirstPartyTypeKind2["ZodOptional"] = "ZodOptional";
+  ZodFirstPartyTypeKind2["ZodNullable"] = "ZodNullable";
+  ZodFirstPartyTypeKind2["ZodDefault"] = "ZodDefault";
+  ZodFirstPartyTypeKind2["ZodCatch"] = "ZodCatch";
+  ZodFirstPartyTypeKind2["ZodPromise"] = "ZodPromise";
+  ZodFirstPartyTypeKind2["ZodBranded"] = "ZodBranded";
+  ZodFirstPartyTypeKind2["ZodPipeline"] = "ZodPipeline";
+  ZodFirstPartyTypeKind2["ZodReadonly"] = "ZodReadonly";
+})(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
+var instanceOfType = (cls, params = {
+  message: `Input not instance of ${cls.name}`
+}) => custom((data) => data instanceof cls, params);
+var stringType = ZodString2.create;
+var numberType = ZodNumber2.create;
+var nanType = ZodNaN.create;
+var bigIntType = ZodBigInt.create;
+var booleanType = ZodBoolean2.create;
+var dateType = ZodDate.create;
+var symbolType = ZodSymbol.create;
+var undefinedType = ZodUndefined.create;
+var nullType = ZodNull2.create;
+var anyType = ZodAny.create;
+var unknownType = ZodUnknown2.create;
+var neverType = ZodNever2.create;
+var voidType = ZodVoid.create;
+var arrayType = ZodArray2.create;
+var objectType = ZodObject2.create;
+var strictObjectType = ZodObject2.strictCreate;
+var unionType = ZodUnion2.create;
+var discriminatedUnionType = ZodDiscriminatedUnion.create;
+var intersectionType = ZodIntersection2.create;
+var tupleType = ZodTuple.create;
+var recordType = ZodRecord2.create;
+var mapType = ZodMap.create;
+var setType = ZodSet.create;
+var functionType = ZodFunction.create;
+var lazyType = ZodLazy.create;
+var literalType = ZodLiteral2.create;
+var enumType = ZodEnum2.create;
+var nativeEnumType = ZodNativeEnum.create;
+var promiseType = ZodPromise.create;
+var effectsType = ZodEffects.create;
+var optionalType = ZodOptional2.create;
+var nullableType = ZodNullable2.create;
+var preprocessType = ZodEffects.createWithPreprocess;
+var pipelineType = ZodPipeline.create;
+var ostring = () => stringType().optional();
+var onumber = () => numberType().optional();
+var oboolean = () => booleanType().optional();
+var coerce = {
+  string: ((arg) => ZodString2.create({ ...arg, coerce: true })),
+  number: ((arg) => ZodNumber2.create({ ...arg, coerce: true })),
+  boolean: ((arg) => ZodBoolean2.create({
+    ...arg,
+    coerce: true
+  })),
+  bigint: ((arg) => ZodBigInt.create({ ...arg, coerce: true })),
+  date: ((arg) => ZodDate.create({ ...arg, coerce: true }))
+};
+var NEVER2 = INVALID;
+
+// src/runner/selection.ts
+init_types();
+var digest = (value) => createHash3("sha256").update(JSON.stringify(value)).digest("hex");
+var hash = external_exports.string().regex(/^[a-f0-9]{64}$/);
+var selectionSchema = external_exports.object({
+  version: external_exports.literal(1),
+  previous: hash,
+  revision: hash.optional()
+}).strict();
+function merge2(values2) {
+  const settings = {};
+  for (const key of ["model", "effort"]) {
+    const bound = new Set(values2.map((s) => s[key]).filter(Boolean));
+    if (bound.size > 1) throw new Error("Cannot verify conflicting model or effort history.");
+    settings[key] = bound.values().next().value;
+  }
+  return settings;
+}
+function snapshot(r) {
+  return [
+    r.runId,
+    r.provider,
+    r.conversationId,
+    r.cwd,
+    r.spaceId,
+    r.taskId,
+    r.agentSessionId,
+    r.requestedModel,
+    r.requestedEffort,
+    r.initialSettings?.model,
+    r.initialSettings?.effort,
+    r.model,
+    r.effort,
+    r.sandbox,
+    r.mode,
+    r.status
+  ];
+}
+function invalid() {
+  throw new Error("Cannot verify the model switch history. Review the original conversation.");
+}
+function selectionHistory(provider, turns) {
+  const legacy = turns.filter((r) => !r.selection);
+  const settings = (model, effort) => normalizeModelSelection(provider, model, effort);
+  const verified = merge2(legacy.flatMap((r) => [
+    settings(r.initialSettings?.model, r.initialSettings?.effort),
+    settings(r.model, r.effort)
+  ]));
+  let pin = merge2([verified, ...legacy.map((r) => settings(r.requestedModel, r.requestedEffort))]);
+  let confirmed2 = verified.model ? { model: verified.model, effort: verified.effort } : void 0;
+  let applying;
+  let uncertain = false;
+  let consumedRevision;
+  let epoch = digest([provider, verified.model, verified.effort]);
+  let last = turns[0];
+  let head = digest(legacy.map((r) => digest(snapshot(r))).sort());
+  const successors = /* @__PURE__ */ new Map();
+  const consumed = /* @__PURE__ */ new Set();
+  for (const r of turns) {
+    if (!r.selection) continue;
+    if (!legacy.length || successors.has(r.selection.previous)) invalid();
+    successors.set(r.selection.previous, r);
+  }
+  while (successors.size) {
+    const r = successors.get(head);
+    if (!r || !r.requestedModel || !r.initialSettings || !confirmed2 || successors.size > 1 && r.status === "running") invalid();
+    successors.delete(head);
+    const revision = r.selection.revision;
+    if (revision) {
+      if (consumed.has(revision)) invalid();
+      consumed.add(revision);
+      consumedRevision = revision;
+      epoch = digest([epoch, revision, r.runId]);
+    } else if (!consumedRevision || uncertain || pin.model !== r.requestedModel || pin.effort !== r.requestedEffort) {
+      invalid();
+    }
+    const initial = r.initialSettings;
+    if (initial.model) {
+      if (initial.model !== r.requestedModel || r.requestedEffort && initial.effort !== r.requestedEffort || r.model && (r.model !== initial.model || r.effort !== initial.effort)) invalid();
+      confirmed2 = { model: initial.model, effort: initial.effort };
+      pin = confirmed2;
+    } else if (initial.effort || r.model) invalid();
+    if (!r.model && (r.effort || r.status === "success")) invalid();
+    uncertain = r.status !== "running" && !r.model;
+    if (revision && r.status === "running" && !initial.model) {
+      applying = { model: r.requestedModel, effort: r.requestedEffort };
+    }
+    head = digest([head, revision, snapshot(r)]);
+    last = r;
+  }
+  return { pin, head, last, consumed, confirmed: confirmed2, applying, uncertain, epoch, consumedRevision };
+}
+
+// src/runner/run-store.ts
 function assertRunId(runId) {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(runId)) throw new Error("Invalid run ID.");
 }
@@ -10920,16 +15245,29 @@ function isLive(pid) {
     return error2.code !== "ESRCH";
   }
 }
-function parseRecord(raw) {
+function parseRecord(raw, target) {
   const record2 = JSON.parse(raw);
   if (typeof record2?.startedAt !== "string" || typeof record2.provider !== "string") {
     throw new Error("Invalid local turn record.");
+  }
+  if (target && ("conversationId" in target ? record2.conversationId !== target.conversationId || record2.provider.toLowerCase() !== target.provider.toLowerCase() : record2.spaceId !== target.workstreamSpaceId || record2.taskId !== target.workstreamTaskId || record2.agentSessionId !== target.agentSessionId)) return null;
+  if (record2.selection !== void 0 && !selectionSchema.safeParse(record2.selection).success) {
+    throw new Error("Invalid local selection record.");
+  }
+  if (record2.model !== void 0 && !isSafeModelId(record2.model) || record2.effort !== void 0 && !isSafeEffort(record2.effort) || record2.initialSettings !== void 0 && (!record2.initialSettings || typeof record2.initialSettings !== "object" || Array.isArray(record2.initialSettings)) || record2.initialSettings?.model !== void 0 && !isSafeModelId(record2.initialSettings.model) || record2.initialSettings?.effort !== void 0 && !isSafeEffort(record2.initialSettings.effort) || record2.requestedModel !== void 0 && !isSafeModelId(record2.requestedModel) || record2.requestedEffort !== void 0 && !isSafeEffort(record2.requestedEffort)) {
+    throw new Error("Invalid local model or effort.");
+  }
+  if (!record2.initialSettings && record2.model && !record2.requestedModel && !record2.requestedEffort && !record2.effort) {
+    record2.requestedModel = record2.model;
+    delete record2.model;
   }
   if (record2.protocol === "acp" && record2.status === "running" && !isLive(record2.ownerPid)) {
     return {
       ...record2,
       status: "error",
       changesVerified: false,
+      model: void 0,
+      effort: void 0,
       error: "Worker interrupted. Review the workspace before resuming the original conversation."
     };
   }
@@ -10990,9 +15328,9 @@ var RunStore = class {
     }
   }
   async listRuns(limit = 20) {
-    return this.readRecords(limit, false);
+    return this.readRecords(limit);
   }
-  async readRecords(limit, requireComplete) {
+  async readRecords(limit, target) {
     let entries;
     try {
       entries = await readdir(this.runsDir);
@@ -11007,18 +15345,20 @@ var RunStore = class {
       if (!file.endsWith(".json")) continue;
       try {
         const raw = await readFile2(join7(this.runsDir, file), "utf8");
-        records.push(parseRecord(raw));
+        const record2 = parseRecord(raw, target);
+        if (record2) records.push(record2);
       } catch {
-        if (requireComplete) throw new Error("Incomplete local turn history. Cannot verify continuation restrictions.");
+        if (target) throw new Error("Incomplete local turn history. Cannot verify continuation restrictions.");
       }
     }
     records.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
     return limit > 0 ? records.slice(0, limit) : records;
   }
   async resolveConversation(target) {
-    const turns = (await this.readRecords(0, true)).filter(
-      (r) => r.conversationId === target.conversationId && r.provider.toLowerCase() === target.provider.toLowerCase()
-    );
+    return (await this.resolveTurn(target)).previous;
+  }
+  async resolveTurn(target, ownerLookup = false) {
+    const turns = await this.readRecords(0, target);
     if (!target.conversationId.trim() || !turns.length) {
       throw new Error("No local conversation for this provider. Check the conversation or start a new one.");
     }
@@ -11030,16 +15370,29 @@ var RunStore = class {
     if (acp.some((r) => r.cwd !== cwd)) {
       throw new Error("This conversation belongs to a different workspace. Use its original workspace.");
     }
-    const previous = { ...acp[0] };
+    const provider = target.provider.toLowerCase();
+    const { last, pin, head, consumed, ...state } = selectionHistory(provider, acp);
+    const previous = { ...last };
+    if ((ownerLookup || last.selection) && acp.length !== turns.length) {
+      throw new Error("Cannot verify a mixed legacy and ACP conversation.");
+    }
     for (const key of ["spaceId", "taskId", "agentSessionId"]) {
       const bound = new Set(acp.map((r) => r[key]).filter(Boolean));
-      if (bound.size > 1 || target[key] !== void 0 && bound.size && !bound.has(target[key])) {
+      if (bound.size > 1 || target[key] !== void 0 && bound.size && !bound.has(target[key]) || (ownerLookup || last.selection) && acp.some((r) => !r[key])) {
         throw new Error("This conversation belongs to another Workstream, task or agent. Use its original link.");
       }
       previous[key] = bound.values().next().value;
     }
-    if (acp.some((r) => r.status === "running")) {
+    const active = acp.filter((r) => r.status === "running");
+    if (active.length && (!ownerLookup || active.length > 1)) {
       throw new Error("A turn is already running for this conversation. Wait for it or stop it first.");
+    }
+    const requested = normalizeModelSelection(provider, target.model, target.effort);
+    for (const key of ["model", "effort"]) {
+      if (requested[key] !== void 0 && pin[key] !== requested[key]) {
+        throw new Error("Cannot change the model or effort for this conversation. Start a new conversation explicitly.");
+      }
+      previous[key === "model" ? "requestedModel" : "requestedEffort"] = pin[key];
     }
     if (previous.provider === "antigravity") {
       const required2 = acp.some((r) => r.sandbox === true);
@@ -11051,10 +15404,58 @@ var RunStore = class {
       }
       previous.sandbox = required2 || target.sandbox === true;
     }
-    return previous;
+    const thread = {
+      provider,
+      cwd,
+      conversationId: target.conversationId,
+      busy: !!active.length,
+      ...state
+    };
+    return { previous, thread, head, consumed };
+  }
+  async withSwitchTarget(scope, fn, expectedHead) {
+    const { workstreamSpaceId: spaceId, workstreamTaskId: taskId, agentSessionId } = scope;
+    if (!spaceId || !taskId || !agentSessionId || !scope.orchestratorSessionId || scope.orchestratorSessionId === agentSessionId) throw new Error("Missing or invalid linked wrapper.");
+    return this.withSelectionLock({ spaceId, taskId, agentSessionId }, async () => {
+      const linked = await this.readRecords(0, scope);
+      const first = linked[0];
+      if (!first?.conversationId || linked.some((r) => r.protocol !== "acp" || r.provider !== first.provider || r.conversationId !== first.conversationId || r.cwd !== first.cwd)) {
+        throw new Error("Cannot identify one linked ACP conversation for this wrapper and task.");
+      }
+      const { thread, head } = await this.resolveTurn({
+        provider: first.provider,
+        cwd: first.cwd,
+        conversationId: first.conversationId,
+        spaceId,
+        taskId,
+        agentSessionId
+      }, true);
+      if (expectedHead !== void 0 && head !== expectedHead) throw new Error("The linked history changed.");
+      if (!thread.confirmed) throw new Error("The linked conversation has no verified model yet.");
+      return await fn(thread);
+    });
+  }
+  async withSelectionLock({ spaceId, taskId, agentSessionId }, fn) {
+    if (!spaceId || !taskId || !agentSessionId) return fn();
+    const release = await this.claim(
+      ["selection", spaceId, taskId, agentSessionId],
+      "The linked selection is being updated. Check it again.",
+      Date.now() + 5e3
+    );
+    try {
+      return await fn();
+    } finally {
+      await release();
+    }
   }
   async claimConversation(provider, conversationId) {
-    const key = createHash3("sha256").update(JSON.stringify([provider, conversationId])).digest("hex");
+    return this.claim(
+      [provider, conversationId],
+      "A turn is already running for this conversation. Wait for it or stop it first."
+    );
+  }
+  async claim(identity, conflict, deadline = 0) {
+    const key = createHash4("sha256").update(JSON.stringify(identity)).digest("hex");
     const dir = join7(this.baseDir, "turns", key);
     await mkdir(dir, { recursive: true, mode: 448 });
     const ticket = `${process.pid}-${randomUUID2()}`;
@@ -11064,7 +15465,10 @@ var RunStore = class {
     try {
       const peers = await readdir(dir);
       if (peers.some((name) => name !== ticket && isLive(Number(name.split("-")[0])))) {
-        throw new Error("A turn is already running for this conversation. Wait for it or stop it first.");
+        if (Date.now() >= deadline) throw new Error(conflict);
+        await release();
+        await delay(15 + Math.random() * 25);
+        return this.claim(identity, conflict, deadline);
       }
       return release;
     } catch (error2) {
@@ -11095,14 +15499,132 @@ var RunStore = class {
 };
 
 // src/runner/execute.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
-import { realpath as realpath2 } from "node:fs/promises";
+import { randomUUID as randomUUID4 } from "node:crypto";
+import { realpath as realpath3 } from "node:fs/promises";
 import { delimiter as delimiter6 } from "node:path";
+init_types();
+
+// src/routing/switch-store.ts
+import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
+import { join as join9 } from "node:path";
+init_types();
+
+// src/routing/schema.ts
+init_types();
+var providerId = external_exports.enum(["antigravity", "grok", "codex"]);
+var effortId = external_exports.string().refine(isSafeEffort, "Unsupported effort.");
+var modelId = external_exports.string().refine(isSafeModelId, "Invalid model ID.");
+var bindingId = external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
+var routeSchema = external_exports.object({
+  provider: providerId,
+  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Codex]"]),
+  model: modelId.optional(),
+  effort: effortId.optional()
+}).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model), "Inconsistent route.");
+var handoffSchema = external_exports.object({
+  orchestratorSessionId: bindingId,
+  routeId: external_exports.string().uuid()
+}).strict();
+var routeRequest = external_exports.object({
+  action: external_exports.enum(["set", "show", "clear", "resolve"]),
+  workstreamSpaceId: bindingId,
+  orchestratorSessionId: bindingId,
+  workstreamTaskId: bindingId.optional().describe("Resolve only: issue a single-use handoff for this existing task."),
+  provider: providerId.optional(),
+  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional().describe('Exact advertised model or unambiguous shorthand, e.g. "neon high". Required for set.'),
+  effort: effortId.optional()
+}).strict();
+var RouteError = class extends Error {
+};
+
+// src/routing/store.ts
+import { lstat, mkdir as mkdir2, readFile as readFile3, readdir as readdir2, realpath as realpath2, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import { isAbsolute as isAbsolute7, join as join8, resolve as resolve6 } from "node:path";
+var snapshot2 = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
+var selection = snapshot2.refine((value) => !!value.route.model, "A standing preference requires a model.");
+var assignment = snapshot2.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
+var approvalMode = external_exports.enum(["orchestrator", "human"]);
+var policy = external_exports.object({ mode: approvalMode, revision: external_exports.string().uuid() }).strict();
+var storageError = () => new RouteError("Cannot verify private route storage. Do not delegate.");
+function missing(error2) {
+  return error2?.code === "ENOENT";
+}
+async function privateDirectory(root, segments, create = false) {
+  if (!isAbsolute7(root) || root === "/" || resolve6(root) !== root || /[\x00-\x1f$]/.test(root)) throw storageError();
+  let path = resolve6(root);
+  if (create) await mkdir2(path, { recursive: true, mode: 448 });
+  try {
+    if (await realpath2(path) !== path) throw storageError();
+    for (const segment of ["", ...segments]) {
+      path = join8(path, segment);
+      if (create && segment) await mkdir2(path, { recursive: true, mode: 448 });
+      const stat = await lstat(path);
+      if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & (segment ? 63 : 18)) {
+        throw storageError();
+      }
+    }
+    return path;
+  } catch (error2) {
+    if (!create && missing(error2)) return;
+    throw storageError();
+  }
+}
+async function load(path, schema) {
+  try {
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 63 || stat.size > 2048) throw storageError();
+    return schema.parse(JSON.parse(await readFile3(path, "utf8")));
+  } catch (error2) {
+    if (missing(error2)) return null;
+    throw storageError();
+  }
+}
+
+// src/routing/switch-store.ts
+var choice = external_exports.object({
+  model: external_exports.string().refine(isSafeModelId),
+  effort: external_exports.string().refine(isSafeEffort).optional()
+}).strict();
+var metadata = external_exports.object({
+  binding: external_exports.string().regex(/^[a-f0-9]{64}$/),
+  generation: external_exports.string().uuid(),
+  recovery: external_exports.boolean(),
+  pending: choice.nullable()
+}).strict();
+var digest2 = (...parts) => createHash5("sha256").update(JSON.stringify(parts)).digest("hex");
+var threadKey = (target) => digest2(target.provider, target.conversationId, target.cwd);
+var bindingKey = (target, scope) => digest2(
+  threadKey(target),
+  scope.workstreamSpaceId,
+  scope.orchestratorSessionId,
+  scope.workstreamTaskId,
+  scope.agentSessionId
+);
+async function switchSnapshot(baseDir, target, scope) {
+  const dir = await privateDirectory(baseDir, ["switches"]);
+  const saved = dir ? await load(join9(dir, `${threadKey(target)}.json`), metadata) : null;
+  if (saved && scope && saved.binding !== bindingKey(target, scope)) {
+    throw new RouteError("The pending selection belongs to a different Workstream binding.");
+  }
+  const id = digest2(threadKey(target), saved);
+  return { id, saved };
+}
+async function readSwitchPending(baseDir, target, scope, ingress) {
+  const { id, saved } = await switchSnapshot(baseDir, target, scope);
+  if (ingress !== void 0 && id !== ingress) {
+    throw new RouteError("The queued selection changed during this follow-up. Check the thread before continuing.");
+  }
+  if (!saved?.pending || target.consumedRevision === id) return;
+  if (target.uncertain && !saved.recovery) {
+    throw new RouteError("The previous configuration is uncertain. The orchestrator must explicitly set or clear the switch.");
+  }
+  return { ...saved.pending, revision: id };
+}
 
 // src/runner/changes.ts
 import { execFile as execFile6 } from "node:child_process";
-import { lstat } from "node:fs/promises";
-import { join as join8 } from "node:path";
+import { lstat as lstat2 } from "node:fs/promises";
+import { join as join10 } from "node:path";
 import { promisify as promisify5 } from "node:util";
 var git = promisify5(execFile6);
 async function snapshotChanges(root) {
@@ -11121,7 +15643,7 @@ async function snapshotChanges(root) {
       const path = /^(?:1 (?:\S+ ){7}|u (?:\S+ ){9}|\? )(.+)$/s.exec(entry)?.[1];
       if (!path || path.includes("\uFFFD")) return;
       try {
-        const stat = await lstat(join8(root, path), { bigint: true });
+        const stat = await lstat2(join10(root, path), { bigint: true });
         state.set(path, `${entry}:${stat.ino}:${stat.mtimeNs}:${stat.size}:${stat.mode}`);
       } catch (error2) {
         if (error2.code !== "ENOENT") throw error2;
@@ -11250,11 +15772,51 @@ function buildGuardedExtraEnv(guardBinDir, baseGuardedEnv, callerExtraEnv) {
   result.PATH = [guardBinDir, ...pathParts].join(delimiter6);
   return result;
 }
+async function prepareContinuation(store, request, hooks) {
+  const { previous, thread, head, consumed } = await store.resolveTurn(request);
+  const inherited = { model: previous.requestedModel, effort: previous.requestedEffort };
+  const linked = previous.spaceId && previous.taskId && previous.agentSessionId;
+  const scope = hooks?.scope;
+  if (scope && (!linked || scope.workstreamSpaceId !== previous.spaceId || scope.workstreamTaskId !== previous.taskId || scope.agentSessionId !== previous.agentSessionId)) {
+    throw new Error("Cannot change the linked wrapper or task for a follow-up.");
+  }
+  const pending = linked && await store.withSelectionLock(previous, () => hooks ? hooks.read(thread) : readSwitchPending(store.baseDir, thread));
+  if (!pending) {
+    if (thread.uncertain) throw new Error("Uncertain configuration. Ask the orchestrator to set or clear the switch.");
+    return {
+      previous,
+      settings: inherited,
+      selection: previous.selection && selectionSchema.parse({ version: 1, previous: head })
+    };
+  }
+  if (!hooks || !thread.confirmed || consumed.has(pending.revision) || request.model !== void 0 || request.effort !== void 0 || !request.prompt.trim()) {
+    throw new Error("A pending switch requires new work from the verified wrapper without a settings override.");
+  }
+  const settings = normalizeModelSelection(thread.provider, pending.model, pending.effort);
+  if (!settings.model || settings.model !== pending.model || settings.effort !== pending.effort) {
+    throw new Error("Cannot verify the queued model or effort.");
+  }
+  const selection2 = selectionSchema.parse({ version: 1, previous: head, revision: pending.revision });
+  await hooks.validate(thread, pending);
+  return {
+    previous,
+    settings,
+    selection: selection2,
+    claimSwitch: (record2) => store.withSwitchTarget(hooks.scope, async (current2) => {
+      const latest = await hooks.read(current2);
+      if (current2.busy || current2.provider !== thread.provider || current2.cwd !== thread.cwd || current2.conversationId !== thread.conversationId || current2.epoch !== thread.epoch || record2.agentSessionId !== previous.agentSessionId || record2.taskId !== previous.taskId || record2.spaceId !== previous.spaceId || latest?.revision !== selection2.revision || latest?.model !== settings.model || latest?.effort !== settings.effort) {
+        throw new Error("The linked conversation or queued selection changed. Check the switch again.");
+      }
+      request.signal?.throwIfAborted();
+      await store.saveRun(record2);
+    }, head)
+  };
+}
 async function executeHarnessRun(request, deps = {}) {
   const registry2 = deps.registry ?? createDefaultRegistry();
   const adapter = registry2.get(request.provider);
   const runStore = deps.runStore ?? new RunStore();
-  const cwd = await realpath2(request.cwd);
+  const cwd = await realpath3(request.cwd);
   const provider = adapter.id;
   if (request.skipEditOnlyInstruction || request.dangerouslySkipPermissions) {
     throw new Error("The edit-only boundary and permission checks cannot be disabled.");
@@ -11262,25 +15824,28 @@ async function executeHarnessRun(request, deps = {}) {
   const { conversationId } = request;
   const release = conversationId ? await runStore.claimConversation(provider, conversationId) : void 0;
   try {
-    const prior = conversationId !== void 0 ? await runStore.resolveConversation({ ...request, provider, cwd, conversationId }) : void 0;
+    const continuation = conversationId !== void 0 ? await prepareContinuation(runStore, { ...request, provider, cwd, conversationId }, deps.switches) : void 0;
+    const prior = continuation?.previous;
+    const selection2 = continuation?.settings ?? normalizeModelSelection(provider, request.model, request.effort);
     return await runTurn({
       ...request,
       provider,
       cwd,
+      ...selection2,
       sandbox: request.sandbox ?? prior?.sandbox,
       mode: request.mode ?? (prior?.mode === "plan" ? "plan" : void 0),
       taskId: request.taskId ?? prior?.taskId,
       spaceId: request.spaceId ?? prior?.spaceId,
       agentSessionId: request.agentSessionId ?? prior?.agentSessionId
-    }, { ...deps, registry: registry2, runStore }, adapter.agentLabel);
+    }, { ...deps, registry: registry2, runStore }, adapter.agentLabel, continuation);
   } finally {
     await release?.();
   }
 }
-async function runTurn(request, deps, agentLabel) {
+async function runTurn(request, deps, agentLabel, continuation) {
   const { registry: registry2, runStore, taskSync } = deps;
-  const { cwd, provider, model, mode, signal } = request;
-  const runId = deps.runIdGenerator?.() ?? randomUUID3();
+  const { cwd, provider, model, effort, mode, signal } = request;
+  const runId = deps.runIdGenerator?.() ?? randomUUID4();
   const logPath = runStore.getLogPath(runId);
   const startedMs = Date.now();
   const ctx = {
@@ -11288,9 +15853,11 @@ async function runTurn(request, deps, agentLabel) {
     provider,
     cwd,
     agentLabel,
-    model,
     mode,
     logPath,
+    requireExistingLink: !!continuation?.selection,
+    requestedModel: model,
+    requestedEffort: effort,
     prompt: request.prompt,
     taskId: request.taskId,
     spaceId: request.spaceId,
@@ -11300,9 +15867,12 @@ async function runTurn(request, deps, agentLabel) {
     runId,
     provider,
     cwd,
-    model,
     mode,
     logPath,
+    initialSettings: {},
+    requestedModel: model,
+    requestedEffort: effort,
+    selection: continuation?.selection,
     sandbox: provider === "antigravity" ? request.sandbox ?? false : void 0,
     protocol: "acp",
     ownerPid: process.pid,
@@ -11315,7 +15885,6 @@ async function runTurn(request, deps, agentLabel) {
     agentSessionId: ctx.agentSessionId
   };
   if (await runStore.getRun(runId)) throw new Error("Run ID already exists. Original logs were preserved.");
-  await taskSync?.onStart?.(ctx);
   let writes = Promise.resolve();
   const pending = /* @__PURE__ */ new Set();
   const warnings = /* @__PURE__ */ new Set();
@@ -11326,25 +15895,50 @@ async function runTurn(request, deps, agentLabel) {
       warnings.add("A progress update could not be delivered.");
     }
   };
-  Object.assign(running, {
-    taskId: ctx.taskId,
-    spaceId: ctx.spaceId,
-    agentSessionId: ctx.agentSessionId
-  });
   let mismatchedSession = false;
-  const associate = (id) => {
+  let ready = false;
+  const confirmation = (settings) => {
+    const confirmedModel = isSafeModelId(settings.model) ? settings.model : void 0;
+    const confirmedEffort = isSafeEffort(settings.effort) ? settings.effort : void 0;
+    const expectedModel = running.model ?? model;
+    const expectedEffort = running.effort ?? effort;
+    if (expectedModel !== void 0 && confirmedModel !== expectedModel || expectedEffort !== void 0 && confirmedEffort !== expectedEffort) return;
+    return { model: confirmedModel, effort: confirmedEffort };
+  };
+  const beforePrompt = async (settings) => {
+    const initialSettings = confirmation(settings);
+    if (ready || mismatchedSession || settings.provider !== provider || !settings.conversationId.trim() || running.conversationId && settings.conversationId !== running.conversationId || !initialSettings) {
+      throw new Error("Could not verify the ACP session and settings.");
+    }
+    signal?.throwIfAborted();
+    const verified = { ...running, conversationId: settings.conversationId, initialSettings, ...initialSettings };
+    await writes;
+    await runStore.withSelectionLock(verified, () => runStore.saveRun(verified));
+    Object.assign(running, verified);
+    ready = true;
+  };
+  const associate = (id, initialSettings) => {
     if (!id) return;
     if (running.conversationId && running.conversationId !== id) {
       mismatchedSession = true;
-    } else if (!running.conversationId) {
+    } else if (!ready && !running.selection && (!running.conversationId || initialSettings)) {
       running.conversationId = id;
+      if (initialSettings) {
+        running.initialSettings = initialSettings;
+        running.model = initialSettings.model;
+        running.effort = initialSettings.effort;
+      }
       writes = writes.then(() => runStore.saveRun(running)).catch(() => {
         warnings.add("The live conversation link could not be saved.");
       });
     }
   };
   const onEvent = (event) => {
-    if (event.type === "init" || event.type === "result") associate(event.conversationId);
+    if (event.type === "init" || event.type === "result") {
+      const confirmed3 = event.provider === provider && (!running.selection || ready) ? confirmation(event) : void 0;
+      event = { ...event, model: confirmed3?.model, effort: confirmed3?.effort };
+      associate(event.conversationId, event.type === "init" ? confirmed3 : void 0);
+    }
     const safe = summarizeEvent(event);
     if (safe) {
       writes = writes.then(() => runStore.appendEventLog(runId, safe)).catch(() => {
@@ -11367,7 +15961,7 @@ async function runTurn(request, deps, agentLabel) {
     state
   });
   const onPermission = request.onPermission ? async (action, actionSignal) => {
-    if (mismatchedSession || running.conversationId !== action.conversationId || action.cwd !== cwd || signal?.aborted || actionSignal.aborted) return "deny";
+    if (running.selection && !ready || mismatchedSession || running.conversationId !== action.conversationId || action.cwd !== cwd || signal?.aborted || actionSignal.aborted) return "deny";
     permissionEvent("waiting");
     let allowed = false;
     try {
@@ -11383,8 +15977,21 @@ async function runTurn(request, deps, agentLabel) {
   let blocked = [];
   let failure;
   let adapterResult;
+  const claimSwitch = continuation?.claimSwitch;
+  if (claimSwitch) await claimSwitch(running);
+  let started = false;
   try {
-    await runStore.saveRun(running);
+    if (claimSwitch) signal?.throwIfAborted();
+    await taskSync?.onStart?.(ctx);
+    started = true;
+    if (claimSwitch) {
+      if (running.taskId !== ctx.taskId || running.spaceId !== ctx.spaceId || running.agentSessionId !== ctx.agentSessionId) {
+        throw new Error("The linked task changed after the switch claim.");
+      }
+    } else {
+      Object.assign(running, { taskId: ctx.taskId, spaceId: ctx.spaceId, agentSessionId: ctx.agentSessionId });
+      await runStore.withSelectionLock(running, () => runStore.saveRun(running));
+    }
     signal?.throwIfAborted();
     adapterResult = await withGitGuard(async (guard) => {
       const extraEnv = buildGuardedExtraEnv(guard.binDir, guard.buildEnv(process.env), request.extraEnv);
@@ -11394,11 +16001,12 @@ async function runTurn(request, deps, agentLabel) {
           prompt: wrapEditOnlyPrompt(request.prompt),
           cwd,
           model,
+          effort,
           mode,
           signal,
           onPermission,
+          beforePrompt,
           extraEnv,
-          effort: request.effort,
           allowShell: request.allowShell,
           conversationId: request.conversationId,
           addDirs: request.addDirs,
@@ -11415,6 +16023,7 @@ async function runTurn(request, deps, agentLabel) {
       throw new Error("The provider returned a different conversation. The original link was preserved.");
     }
   } catch (error3) {
+    if (!claimSwitch && !started) throw error3;
     failure = error3 instanceof Error ? error3 : new Error("The external turn failed.");
     adapterResult = {
       provider,
@@ -11434,8 +16043,15 @@ async function runTurn(request, deps, agentLabel) {
   const changesVerified = await summarizeChanges(gitAudit, changes);
   await Promise.all([writes, ...pending]);
   if (!changesVerified) warnings.add("File changes could not be verified. Review the workspace manually.");
+  const confirmed2 = running.selection && !ready ? void 0 : confirmation(adapterResult);
   adapterResult = {
     ...adapterResult,
+    model: confirmed2?.model,
+    effort: confirmed2?.effort,
+    ...!confirmed2 && adapterResult.status === "success" ? {
+      status: "error",
+      error: "ACP did not confirm the requested model or effort. Review any partial work."
+    } : {},
     conversationId: running.conversationId,
     warnings: [...adapterResult.warnings, ...warnings],
     ...signal?.aborted ? {
@@ -11448,7 +16064,8 @@ async function runTurn(request, deps, agentLabel) {
   const record2 = {
     ...running,
     ownerPid: void 0,
-    model: adapterResult.model ?? model,
+    model: adapterResult.model,
+    effort: adapterResult.effort,
     status,
     gitAudit,
     changesVerified,
@@ -11471,7 +16088,7 @@ async function runTurn(request, deps, agentLabel) {
     record: { ...record2, error: error2 }
   };
   try {
-    await runStore.saveRun(record2);
+    await runStore.withSelectionLock(record2, () => runStore.saveRun(record2));
   } finally {
     if (failure && status === "error") {
       await observe(() => taskSync?.onError?.(ctx, failure, result));
@@ -11485,13 +16102,13 @@ async function runTurn(request, deps, agentLabel) {
 
 // src/mcp/delegation.ts
 init_settings();
-import { realpath as realpath3 } from "node:fs/promises";
+import { realpath as realpath4 } from "node:fs/promises";
 
 // src/workstream/space.ts
 import { execFile as execFile7 } from "node:child_process";
-import { mkdtemp as mkdtemp2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdtemp as mkdtemp2, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join9 } from "node:path";
+import { join as join11 } from "node:path";
 var RevisionConflictError = class extends Error {
   spaceId;
   path;
@@ -11515,7 +16132,7 @@ var RevisionConflictError = class extends Error {
   }
 };
 function defaultExecCommand(command, args, options = {}) {
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     execFile7(
       command,
       [...args],
@@ -11527,7 +16144,7 @@ function defaultExecCommand(command, args, options = {}) {
       },
       (err, stdout, stderr) => {
         if (!err) {
-          resolve7({
+          resolve8({
             exitCode: 0,
             stdout: stdout ?? "",
             stderr: stderr ?? ""
@@ -11536,7 +16153,7 @@ function defaultExecCommand(command, args, options = {}) {
         }
         const execErr = err;
         const numericExit = typeof execErr.code === "number" ? execErr.code : null;
-        resolve7({
+        resolve8({
           exitCode: numericExit,
           stdout: stdout ?? "",
           stderr: stderr ?? "",
@@ -11697,10 +16314,10 @@ async function getSpaceDoc(spaceId, path, options = {}) {
   };
 }
 async function writeSpaceDoc(spaceId, path, content, optimistic, options = {}) {
-  const tempDir = await mkdtemp2(join9(tmpdir2(), "fbe-space-doc-"));
-  const tempFile = join9(tempDir, "payload.txt");
+  const tempDir = await mkdtemp2(join11(tmpdir2(), "fbe-space-doc-"));
+  const tempFile = join11(tempDir, "payload.txt");
   try {
-    await writeFile3(tempFile, content, "utf8");
+    await writeFile4(tempFile, content, "utf8");
     const args = ["doc", "write", spaceId, path, "--file", tempFile];
     if (content.length === 0) {
       args.push("--allow-empty");
@@ -11755,7 +16372,7 @@ async function writeSpaceDoc(spaceId, path, content, optimistic, options = {}) {
       raw: parsed ?? void 0
     };
   } finally {
-    await rm2(tempDir, { recursive: true, force: true });
+    await rm3(tempDir, { recursive: true, force: true });
   }
 }
 async function updateJsonSpaceDoc(spaceId, path, mutator, maxRetries = 3, options = {}) {
@@ -11763,17 +16380,17 @@ async function updateJsonSpaceDoc(spaceId, path, mutator, maxRetries = 3, option
   let lastError;
   for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
     const existing = await getSpaceDoc(spaceId, path, options);
-    let current = null;
+    let current2 = null;
     if (existing !== null) {
       try {
-        current = JSON.parse(existing.body);
+        current2 = JSON.parse(existing.body);
       } catch (err) {
         throw new Error(
           `Existing space document '${path}' in space '${spaceId}' is not valid JSON: ${err instanceof Error ? err.message : String(err)}`
         );
       }
     }
-    const nextValue = await mutator(current);
+    const nextValue = await mutator(current2);
     const serialized = `${JSON.stringify(nextValue, null, 2)}
 `;
     try {
@@ -11800,6 +16417,7 @@ async function updateJsonSpaceDoc(spaceId, path, mutator, maxRetries = 3, option
 }
 
 // src/workstream/task-sync.ts
+init_types();
 var PROVIDER_DISPLAY_NAMES = {
   antigravity: "Antigravity",
   grok: "Grok"
@@ -11900,10 +16518,21 @@ function outcome(result) {
       return { stage: "error", text: "Turn failed. Review the agent for the next step and check for partial edits." };
   }
 }
+function confirmedSettings(result) {
+  const { model, effort } = result?.record ?? {};
+  return {
+    model: isSafeModelId(model) ? model : null,
+    effort: isSafeEffort(effort) ? effort : null
+  };
+}
 function renderUpdate(title, startedAt, message, actions, result) {
   const lines = [`## ${title} \xB7 ${startedAt}`, "", message, ""];
   if (result) {
     const { gitAudit, record: record2, adapterResult } = result;
+    const { model, effort } = confirmedSettings(result);
+    const settings = [model && `model \`${model}\``, effort && `effort \`${effort}\``].filter(Boolean);
+    if (settings.length) lines.push(`ACP confirmed ${settings.join(" and ")}.`, "");
+    else if (record2.requestedModel || record2.requestedEffort) lines.push("Requested settings were not confirmed by ACP.", "");
     if (record2.changesVerified) {
       const count = gitAudit.changedFiles.length;
       lines.push(`**${count} ${count === 1 ? "file" : "files"} changed during the turn**`);
@@ -11961,16 +16590,19 @@ function createWorkstreamTaskSync(options = {}) {
     const saved = await updateJsonSpaceDoc(
       spaceId,
       taskPath,
-      (current) => {
+      (current2) => {
         const timestamp = now().toISOString();
-        if (!current && !generated || current && current.id !== taskId) {
+        if (!current2 && !generated || current2 && current2.id !== taskId) {
           throw new Error("The requested task does not exist in this space.");
         }
-        if (initial && generated && current || !initial && current?.fields?.harness_turn_started_at !== startedAt) {
+        if (ctx.requireExistingLink && (!current2 || !["todo", "in_progress", "in_review"].includes(current2.status) || !ctx.agentSessionId || !current2.links?.some((link) => link.session_id === ctx.agentSessionId))) {
+          throw new Error("The original wrapper is no longer linked to an active task.");
+        }
+        if (initial && generated && current2 || !initial && current2?.fields?.harness_turn_started_at !== startedAt) {
           throw new Error("Another turn now owns this task.");
         }
-        created = !current;
-        const base = current ?? {
+        created = !current2;
+        const base = current2 ?? {
           id: taskId,
           title,
           created_at: timestamp,
@@ -11983,10 +16615,11 @@ function createWorkstreamTaskSync(options = {}) {
           status,
           updated_at: timestamp,
           stage: nextStage,
-          links: ensureDocumentLink(current?.links, runLogPath, `${displayName} activity`, ctx.agentSessionId),
+          links: ensureDocumentLink(current2?.links, runLogPath, `${displayName} activity`, ctx.agentSessionId),
           fields: {
-            ...current?.fields,
+            ...current2?.fields,
             harness: ctx.provider,
+            ...confirmedSettings(result),
             harness_turn_started_at: startedAt,
             last_run_status: result?.status ?? (stage === "error" ? "error" : "running"),
             changed_files_count: result?.record.changesVerified ? result.gitAudit.changedFiles.length : null,
@@ -11994,9 +16627,9 @@ function createWorkstreamTaskSync(options = {}) {
             denied_actions_count: result?.adapterResult.deniedActions.length ?? null
           },
           status_history: appendStatusHistory(
-            current?.status_history,
-            current?.status,
-            current?.stage,
+            current2?.status_history,
+            current2?.status,
+            current2?.stage,
             status,
             nextStage,
             timestamp
@@ -12032,6 +16665,7 @@ ${previous}` : body;
           await updateTask(ctx, stage, status, result);
         } catch {
           recordError("Could not update the linked task. Check for newer activity.");
+          if (ctx.requireExistingLink) return;
         }
       }
       try {
@@ -12090,6 +16724,7 @@ ${previous}` : body;
         summary.enabled = true;
         await enqueue(ctx, "Working under the edit-only Git guard. Vendor rules may allow or deny actions without a prompt.");
       } catch {
+        summary.enabled = false;
         const message = "Could not verify the linked task. Check its ID, space and agent before retrying.";
         recordError(message);
         throw new Error(message);
@@ -12141,7 +16776,7 @@ ${previous}` : body;
 
 // src/mcp/delegation.ts
 async function prepareDelegation(args, registry2, runStore, spaceOptions, probe) {
-  const cwd = await realpath3(args.cwd ?? process.cwd());
+  const cwd = await realpath4(args.cwd ?? process.cwd());
   const adapter = await selectProvider(registry2, args.provider, probe, cwd);
   launchArgs(adapter, { ...args, cwd });
   const conversationId = args.conversationId;
@@ -12152,11 +16787,19 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe)
     taskId: args.workstreamTaskId,
     agentSessionId: args.agentSessionId
   };
+  let previousBinding;
   if (conversationId !== void 0) {
-    const previous = await runStore.resolveConversation({ ...target, conversationId, sandbox: args.sandbox });
+    const previous = await runStore.resolveConversation({
+      ...target,
+      conversationId,
+      sandbox: args.sandbox,
+      model: args.model,
+      effort: args.effort
+    });
     target.spaceId ??= previous.spaceId;
     target.taskId ??= previous.taskId;
     target.agentSessionId ??= previous.agentSessionId;
+    previousBinding = { spaceId: previous.spaceId, taskId: previous.taskId, agentSessionId: previous.agentSessionId };
   }
   if ((target.taskId || args.createWorkstreamTask) && !target.spaceId) {
     const spaceId2 = await discoverActiveSpaceId(target.spaceId, {
@@ -12179,7 +16822,7 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe)
     agentLabel: adapter.agentLabel,
     spaceOptions
   }) : void 0;
-  return { target, sync, agentLabel: adapter.agentLabel };
+  return { target, sync, agentLabel: adapter.agentLabel, previousBinding };
 }
 var CODEX_LOG_WARNING = "The Codex sandbox can prevent the Git guard from writing its temporary log. An empty log is inconclusive about attempted or blocked Git commands.";
 function runWarnings(provider, warnings = []) {
@@ -12204,7 +16847,7 @@ function publicRecord(record2) {
       nextStep: "Legacy logs preserved. Start a new ACP conversation explicitly."
     };
   }
-  const { ownerPid, prompt, response, ...summary } = record2;
+  const { ownerPid, prompt, response, initialSettings, selection: selection2, ...summary } = record2;
   return {
     ...summary,
     warnings: runWarnings(record2.provider, record2.warnings),
@@ -12213,7 +16856,7 @@ function publicRecord(record2) {
 }
 
 // src/cli/main.ts
-var CLI_VERSION = "0.2.0";
+var CLI_VERSION = "0.5.0";
 var DEFAULT_IO = {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text)
@@ -12222,7 +16865,7 @@ function findBinaryOnPath(name) {
   const pathVal = process.env.PATH ?? "";
   for (const dir of pathVal.split(delimiter7)) {
     if (!dir) continue;
-    const candidate = join10(dir, name);
+    const candidate = join12(dir, name);
     try {
       accessSync5(candidate, constants5.X_OK);
       return candidate;
@@ -12473,7 +17116,7 @@ async function runCli(argv, io = DEFAULT_IO, deps = {}) {
     }
     if (command === "run" || command === "continue") {
       const provider = getLastFlag(parsed, "--provider");
-      const cwd = resolve6(getLastFlag(parsed, "--cwd") ?? process.cwd());
+      const cwd = resolve7(getLastFlag(parsed, "--cwd") ?? process.cwd());
       const model = getLastFlag(parsed, "--model");
       const effort = getLastFlag(parsed, "--effort");
       const mode = getLastFlag(parsed, "--mode");
@@ -12665,7 +17308,7 @@ ${result.adapterResult.response}
       return 0;
     }
     if (command === "audit") {
-      const cwd = resolve6(getLastFlag(parsed, "--cwd") ?? process.cwd());
+      const cwd = resolve7(getLastFlag(parsed, "--cwd") ?? process.cwd());
       const recentRaw = getLastFlag(parsed, "--recent");
       const recent = recentRaw !== void 0 ? Number(recentRaw) : 5;
       const commitMessage = getLastFlag(parsed, "--message");
@@ -12744,7 +17387,7 @@ function isDirectEntry(metaUrl) {
   try {
     return realpathSync3(fileURLToPath(metaUrl)) === realpathSync3(argv1);
   } catch {
-    return resolve6(fileURLToPath(metaUrl)) === resolve6(argv1);
+    return resolve7(fileURLToPath(metaUrl)) === resolve7(argv1);
   }
 }
 if (isDirectEntry(import.meta.url)) {

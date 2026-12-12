@@ -30,6 +30,12 @@ const bundles = [
     executable: true,
     banner: '#!/usr/bin/env node',
   },
+  {
+    entryPoint: resolve(rootDir, 'src/hooks/route-context.ts'),
+    outfile: resolve(rootDir, 'plugin/hooks/route-context.mjs'),
+    executable: true,
+    banner: '#!/usr/bin/env node',
+  },
 ];
 
 for (const item of bundles) {

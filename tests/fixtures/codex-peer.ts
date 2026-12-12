@@ -29,6 +29,11 @@ const granular = {
 };
 const equal = require('node:util').isDeepStrictEqual;
 const check = p => p.cwd === cwd && equal(p.approvalPolicy, { granular }) && p.approvalsReviewer === 'user';
+const providerOnly = scenario.startsWith('default-');
+const model = scenario.startsWith('select') || providerOnly ? 'vendor-b' : undefined;
+let unpinned = false;
+const effort = model && scenario !== 'select-only' ? 'low' : undefined;
+const advertised = ['low', 'medium', 'ultra'].map(reasoningEffort => ({ reasoningEffort, description: 'PRIVATE' }));
 const approval = {
   id: 'approval', method: 'item/commandExecution/requestApproval',
   params: { threadId, turnId, itemId, cwd, command, environmentId: 'local', kind: 'command',
@@ -57,6 +62,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method) log(method);
   switch (method) {
     case 'initialize': {
+      if (params.clientInfo.version !== '0.5.0') process.exit(17);
       const capabilities = cwd === '/' ? undefined : { experimentalApi: true, requestAttestation: false };
       if (!equal(params.capabilities, capabilities)) process.exit(13);
       return send({ id, result: { userAgent: 'factory_external_acp/' + version } });
@@ -66,10 +72,19 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (params.includeHidden !== false) process.exit(3);
       if (scenario === 'models' && (cwd !== '/' || process.env.PATH !== __dirname + ':/usr/bin')) process.exit(11);
       return send({ id, result: params.cursor === 'next'
-        ? { data: [{ id: 'hidden', hidden: true }, { id: 'b', displayName: 'B' }] }
-        : { data: [{ id: 'a', displayName: 'A' }], nextCursor: 'next' } });
+        ? { data: [{ id: 'hidden', hidden: true, model: 'vendor-b' }, {
+          id: 'b', displayName: 'B', model: 'vendor-b', isDefault: false, hidden: scenario === 'default-hidden',
+          supportedReasoningEfforts: advertised, defaultReasoningEffort: 'medium',
+        }] }
+        : { data: [{ id: ['duplicate-model', 'default-duplicate-id'].includes(scenario) ? 'b' :
+          scenario === 'default-collision' ? 'vendor-b' : 'a', displayName: 'A',
+          model: scenario === 'default-duplicate-slug' ? 'vendor-b' : 'vendor-a',
+          isDefault: true, hidden: false }], nextCursor: 'next' } });
     case 'thread/start':
     case 'thread/resume': {
+      unpinned = providerOnly && method === 'thread/start';
+      if (params.model !== (unpinned ? undefined : model) ||
+          params.config.model_reasoning_effort !== (unpinned ? undefined : effort)) process.exit(15);
       if (params.config.allow_login_shell !== false ||
           !equal(params.config.shell_environment_policy, { set: { PATH: process.env.PATH } })) process.exit(14);
       if (!check(params) || params.sandbox !== 'workspace-write' || !equal(params.config.sandbox_workspace_write, {
@@ -88,25 +103,46 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (scenario === 'extra') granular.unknown = true;
       if (Object.hasOwn(granular, scenario)) granular[scenario] = true;
       return send(text('OLD'), { id, result: {
+        model: scenario === 'select-ignore-model' ? 'vendor-a' : model,
+        reasoningEffort: scenario === 'ultra-default' ? 'ultra' : scenario === 'select-ignore-effort' ? 'medium'
+          : scenario === 'select-missing-effort' ? null : effort,
         thread: { id: scenario === 'wrong' ? 'other' : threadId, cwd: scenario === 'cwd' ? '/' : cwd },
         cwd, sandbox, approvalPolicy: scenario === 'downgrade' ? 'untrusted' : { granular },
         approvalsReviewer: scenario === 'auto' ? 'auto_review' : 'user',
       } });
     }
     case 'turn/start': {
+      if (params.model !== (unpinned ? undefined : model) || params.effort !== (unpinned ? undefined : effort)) process.exit(16);
       if (params.threadId !== threadId || !check(params) || !params.input[0].text?.trim() ||
           !equal(params.sandboxPolicy, { type: 'workspaceWrite', networkAccess: false, writableRoots: [cwd],
             excludeSlashTmp: true, excludeTmpdirEnvVar: true })) process.exit(5);
       const start = { id, result: { turn: { id: turnId, status: 'inProgress' } } };
       if (scenario === 'stall') return send(start);
       const settings = notification('thread/settings/updated', { threadSettings: {
+        model: scenario === 'select-drift-model' ? 'vendor-a' : model,
+        effort: scenario === 'select-drift-effort' ? 'medium' : effort,
         cwd, sandboxPolicy: params.sandboxPolicy, approvalsReviewer: 'user', approvalPolicy: { granular },
       } });
       if (scenario === 'drift') {
         granular.request_permissions = true;
         return send(start, settings, text('PRIVATE'));
       }
+      if (scenario === 'unsafe-effort') {
+        settings.params.threadSettings.effort = 'ultra';
+        return send(start, settings, text('PRIVATE'), complete('completed'));
+      }
       if (scenario === 'cancel') return send(start, text('Ready '));
+      if (scenario === 'select-rerouted') return send(start, notification('model/rerouted', {
+        fromModel: model, toModel: 'PRIVATE',
+      }), text('PRIVATE'), complete('completed'));
+      if (scenario.startsWith('select-drift')) return send(start, settings, text('PRIVATE'), complete('completed'));
+      if (scenario === 'select-before-id') {
+        settings.params.threadSettings.effort = 'medium';
+        return send(settings, start, text('PRIVATE'));
+      }
+      if (scenario === 'select' || scenario === 'select-only' || providerOnly) return send(start, settings,
+        notification('model/rerouted', { turnId: 'other' }),
+        notification('thread/settings/updated', { threadId: 'other' }), text('Ready now'), complete('completed'));
       const opening = [start, notification('item/agentMessage/delta', { turnId: 'other', delta: 'PRIVATE' }),
         notification('item/reasoning/textDelta', { delta: 'PRIVATE' }), settings, text('Ready ')];
       if (scenario.startsWith('nonShell:')) {

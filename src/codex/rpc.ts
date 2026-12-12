@@ -93,7 +93,7 @@ export class AppServer {
 
   async initialize(capabilities?: { experimentalApi: true; requestAttestation: false }) {
     const result = await this.request('initialize', {
-      clientInfo: { name: 'factory_external_acp', title: 'Factory External ACP', version: '0.2.0' },
+      clientInfo: { name: 'factory_external_acp', title: 'Factory External ACP', version: '0.5.0' },
       capabilities,
     });
     identifier(result.userAgent);

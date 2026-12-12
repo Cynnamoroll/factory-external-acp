@@ -93,6 +93,7 @@ export class TurnEvents {
     r.durationSeconds = (Date.now() - start) / 1000;
     this.emit({
       type: 'result', status: r.status, conversationId: r.conversationId, response: r.response,
+      ...(r.model && { model: r.model }), ...(r.effort && { effort: r.effort }),
       error: r.error, durationSeconds: r.durationSeconds, numTurns: r.numTurns, usage: r.usage,
       deniedActions: r.deniedActions.map(({ action }) => ({ action })),
     });

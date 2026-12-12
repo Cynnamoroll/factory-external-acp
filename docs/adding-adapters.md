@@ -20,7 +20,9 @@ Use natural language or `/harness`, `/harness-models` and `/harness-stop` with o
 
 The `[Codex]` integration is for personal local use. It does not change Factory's native BYOK. Every turn, including a follow-up, goes over ACP to this project's local bridge. The bridge translates to the installed, unmodified `codex app-server --stdio` using [OpenAI's documented JSON-RPC protocol](https://developers.openai.com/codex/app-server/). Codex runs its own agent loop. The launch descriptor names the bridge's CLI target, **not a native ACP command**.
 
-Discovery requires exactly `codex-cli 0.177.3` from `codex --version` and an explicit `--stdio` flag in `codex app-server --help`. These checks do not start App Server. Only Codex reports `acpBridge: 'local-app-server'`. Call `model/list` only on an explicit model request. A catalog entry does not prove account access.
+Discovery requires exactly `codex-cli 0.177.3` from `codex --version` and an explicit `--stdio` flag in `codex app-server --help`. These checks do not start App Server. Only Codex reports `acpBridge: 'local-app-server'`. Use `model/list` on demand for model discovery and to validate a selected model on start and resume. Require one visible catalog ID and check any requested effort against that entry's `supportedEfforts`. A catalog entry does not prove account access.
+
+Pass the selection as initial ACP options. The bridge maps the ID to the App Server model and verifies `model` and any requested `reasoningEffort` in the `thread/start` or `thread/resume` response. Reapply the selection on every `turn/start`. That response does not independently confirm the settings. Stop on a reported mismatch or reroute.
 
 **No Codex escalation approvals.** On thread start, resume and every turn, require `workspace-write`, sandbox networking off and [granular approvals](https://developers.openai.com/codex/config-reference/) with all categories disabled. This includes sandbox escalation, permission grants and rule-based approval prompts. Verify effective settings; reject weaker or unverified controls. Never fall back to `untrusted`, bypass the sandbox or alter the user's settings. A single approval under the retired `untrusted` policy could also authorize a [retry outside the sandbox](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/orchestrator.rs#L400-L493).
 
@@ -58,17 +60,44 @@ readonly launch = { command: 'agy', args: ['acp'] } as const;
 - Call `executeHarnessRun()` for guarded delegation. The runner dispatches through `HarnessRegistry.run()`, which rechecks eligibility and calls the shared `runAcpTurn()` transport. There is no adapter-supplied `run()` path. Keep the Git guard active through child cleanup and audit every outcome.
 - Use the exact bracketed `agentLabel` from `harness_list` for every external agent, for example `[Antigravity] Fix the parser`. `formatHarnessAgentTitle()` adds it once. Label new tasks the same way; do not rename existing tasks. Keep these labels out of commits.
 
+## Model and effort selection
+
+Resolve new coding handoffs on demand with `harness_route`. Match an exact model or unambiguous shorthand against current catalogs from installed providers. Ask for clarification if more than one choice matches. A one-task override replaces the whole selection for that task only. It never changes an existing conversation.
+
+Only the verified Workstream orchestrator can queue a next-turn switch with `harness_switch`. Bind it to the same linked wrapper, task, provider, workspace and conversation. Check the current revision before replacing or clearing a pending choice. Never change a turn already underway, even during a permission wait. Do not accept a direct model override on `harness_continue`.
+
+On the next explicit follow-up, verify the wrapper, binding and advertised settings again. Apply the selection on the same session and record confirmation **before** sending the prompt. Reapply and verify it on later resumes as needed. A failed attempt is not confirmation. After partial configuration or drift, require explicit recovery and revalidation, never fallback or replay.
+
+For native ACP, inspect [session configuration options](https://agentclientprotocol.com/protocol/v1/session-config-options) on both `session/new` and resume:
+
+1. Find the unique `model` selector and exact advertised value. If a change is needed, send `session/set_config_option` with the selector's `id`. Use the returned `configOptions` in place of the old list.
+2. Check the requested effort against `thought_level` **after** selecting the model. A model-only request needs no effort control. Never drop a requested effort.
+3. Verify the final `currentValue` for every requested setting before `session/prompt`. Stop if a choice is missing, ambiguous, rejected or ignored, or if a live update reports a mismatch. Report `requestedModel` and `requestedEffort` separately from the confirmed `model` and `effort`.
+
+The Antigravity catalog's `gemini-4-neon-high` corresponds to `model=gemini-4-neon` and `thought_level=high`. `xhigh` is a different effort. Switching to `gemini-pro-orchestrator-neon` removed the effort selector in the 1.5.29 pilot. Unified Grok 2.0.15 confirmed switches between `grok-4.6` and `grok-4.7` without a `thought_level` selector. Reject effort requests for those sessions. Use the [bridge contract](#codex-only-bridge) for Codex.
+
 ## Sessions, capabilities and decisions
 
 - Expose the opaque ACP session ID as `conversationId`. Bind continuation to the same provider and workspace. Report unsupported or failed continuation, including incompatible legacy conversations, rather than silently starting a replacement session.
-- Apply model and effort choices only if advertised and verified in that session. Leave the Antigravity mode unset unless explicitly requested. Apply `default`, `plan` or `accept-edits` only if advertised and verified. Unified Grok 2.0.15 advertised modes, but their semantics have not been validated. Do not expose a Grok mode selector or apply Antigravity flags or defaults to Grok.
+- Leave the Antigravity mode unset unless explicitly requested. Apply `default`, `plan` or `accept-edits` only if advertised and verified. Unified Grok 2.0.15 advertised modes, but their semantics have not been validated. Do not expose a Grok mode selector or apply Antigravity flags or defaults to Grok.
 - Before delegating, explain that vendor rules can allow actions without prompting. Decline read-only, no-shell or always-ask requirements that cannot be enforced. Neither a requested mode nor an old CLI flag grants blanket permission.
 - Send `init` with the session ID when known. Normalize live updates as `HarnessEvent` values; keep replay, private data and raw protocol messages out of live progress. Distinguish partial work, denial, cancellation, timeout and errors from success. Close the child on every exit.
 - For an eligible Antigravity or Grok decision, call `onPermission(request, signal)`. The request identifies the conversation, tool call, workspace, title, kind, paths and optional command. Only `allow_once` can approve that specific action. Deny missing, cancelled, stale, unsafe, unknown or unanswered requests. Never ask the user to authorize a forbidden Git action. Codex never offers approvals. A provider may handle some actions internally without an ACP permission request.
 - **Grok approval is limited to a single verified foreground Bash command.** Require the requesting session to match the active ACP session exactly, the raw and canonical inputs to agree, the highlighted words to cover the entire command and both one-shot option IDs and kinds to match. Reject unknown modifiers, background execution, file reads, edits and all other permission kinds. Keep the opaque wire ID for replay checks and give the wrapper only a temporary random binding. A rejected action must not fall back to the generic approval flow.
 
+### Workstream review channel
+
+Keep provider eligibility in the shared ACP path. For a verified same-machine linked interactive wrapper, default to that Workstream's orchestrator for each eligible request, including resumed turns without model overrides. Do not delegate to another reviewer on failure. Use `AskUser` and `harness_decide` only for human review or standalone interactive chats. Non-interactive workers deny requests.
+
+1. The wrapper retains the live turn. In orchestrator mode `permission_required` carries top-level `approvalMode: "orchestrator"`, `reviewId` and `expiresAt` instead of `permission`. Send only the task and review references to the owner, then use bounded `harness_wait`. A reference cannot authorize a request.
+2. Only the verified orchestrator uses `harness_permissions`. Every operation requires `action`, `workstreamSpaceId`, `orchestratorSessionId` and fresh one-use proof from the installed hook for those exact inputs, including any additional fields. `show` takes no extra fields. `set` takes `mode` (`human` or `orchestrator`), independent of the model preference.
+3. Verify actual membership, ownership and task linkage. Both `inspect` and `decide` need `workstreamTaskId`, `agentSessionId` and `reviewId`. Inspect on the same MCP connection before allowing. Return only the bounded action and context, never a provider title, prompt or opaque vendor IDs. Submit `decision: "allow_once"` or `"deny"` once. Submission is not proof of execution.
+4. The original wrapper process must recheck the live request, conversation, workspace, provider, binding and eligibility before applying a decision. Reject expired (at most 120 seconds), repeated, changed, cancelled or disconnected requests. No replay. Verify installed cross-session behavior separately from scripted tests.
+
 ## Verification
 
 Run focused offline contract tests with `node --import tsx --test tests/provider-contract.test.ts`. Verify invalid labels, non-ACP protocols, unapproved launch arguments and provider changes fail before execution. Check the CLI's readiness with local fixtures. Verify that model discovery happens only on demand.
 
-For separately authorized live checks, use the project's `e2e` framework and disposable data. `pnpm test:e2e tests/grok-pilot.e2e.ts --no-cache` verifies the real Grok launch, a rejected command, a resumed session with one allowed edit, cancellation, cleanup and Git shim inheritance. A rejected Grok command can end the turn with `cancelled`; use the explicit decision to distinguish denial from a user stop. Distinguish pilot results from bundled plugin and Factory interactions.
+For separately authorized live checks, use the project's `e2e` framework and disposable data. `pnpm test:e2e --no-cache --retries 0 tests/routing-pilot.e2e.ts` checks native model switches, High availability and empty-session resume without sending prompts. Verify real turns and follow-ups separately through the bundled plugin.
+
+`pnpm test:e2e tests/grok-pilot.e2e.ts --no-cache` verifies the real Grok launch, a rejected command, a resumed session with one allowed edit, cancellation, cleanup and Git shim inheritance. A rejected Grok command can end the turn with `cancelled`; use the explicit decision to distinguish denial from a user stop. Distinguish pilot results from bundled plugin and Factory interactions.

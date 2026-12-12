@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { describe, expect, test } from 'e2e';
 import { SUPPORTED_VERSIONS } from '../src/adapters/versions.js';
 import {
-  type ApprovalInfo, audit, call, checkApprovalPolicy, exactAction, labels, launches, nativeProviders,
-  type Provider, providers, settle, type Turn, type Workspace, withServer, withWorkspace,
+  type ApprovalInfo, assertClosed, audit, call, checkApprovalPolicy, checkSettings, events, exactAction, labels, launches,
+  nativeProviders, neon, type Provider, providers, route, routingFixture, settle, type Turn, type Workspace, withServer, withWorkspace,
 } from './bundled-mcp.js';
 
 const provider = 'antigravity';
+const grok = { provider: 'grok', model: 'grok-4.7' } as const;
 const command = 'echo ONCE > result.txt';
 const prompt = 'PROMPT_CANARY';
 
@@ -25,25 +26,128 @@ async function start(client: Client, workspace: Workspace, scenario: string,
   return settle(client, turn, provider, scenario === 'timeout' || scenario === 'disconnect');
 }
 
-async function events({ root }: Workspace) {
-  return (await readFile(join(root, 'events'), 'utf8')).trim().split('\n');
-}
-
-async function assertClosed({ root }: Workspace) {
-  const pid = Number(await readFile(join(root, 'pid'), 'utf8'));
-  expect(pid).toBeGreaterThan(0);
-  await expect.poll(() => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'ESRCH';
-    }
-  }).toBe(true);
-  expect((await readdir(root)).some(name => name.startsWith('fbe-git-guard-'))).toBe(false);
-}
-
 describe('bundled MCP with simulated ACP peer', () => {
+  test('private model defaults survive fresh processes but not a change of owner or Workstream', async () => {
+    await withWorkspace('fixture', async workspace => {
+      const { root } = workspace;
+      const { owner, peer, attach } = await routingFixture(workspace);
+      await withServer(workspace, async client => {
+        await call(client, 'harness_list');
+        await route(client, owner, 'show');
+        await route(client, owner, 'resolve');
+        expect(existsSync(join(root, 'events'))).toBe(false);
+        await route(client, owner, 'set', { model: 'neon high' }, neon);
+      });
+      await withServer({ ...workspace, root: workspace.cwd }, async client => {
+        await route(client, owner, 'show', {}, neon);
+        const unrelated = { ...owner, orchestratorSessionId: peer };
+        await route(client, unrelated, 'show', {}, 'error');
+        await attach(owner.workstreamSpaceId, peer);
+        await route(client, unrelated, 'show');
+        await attach(owner.workstreamSpaceId);
+        const other = { ...owner, workstreamSpaceId: randomUUID() };
+        await route(client, other, 'show', {}, 'error');
+        await attach(other.workstreamSpaceId);
+        await route(client, other, 'show');
+        await attach(owner.workstreamSpaceId);
+        const ambiguous = await route(client, owner, 'set', { model: 'Shared Display' }, 'ambiguous');
+        expect(ambiguous.choices).toHaveLength(2);
+        await route(client, owner, 'resolve', { model: 'gemini-4-neon-xhigh' }, { ...neon, effort: 'xhigh' });
+        const orchestrator = { provider, model: 'gemini-pro-orchestrator-neon' } as const;
+        await route(client, owner, 'resolve', { model: orchestrator.model }, orchestrator);
+        const codex = { provider: 'codex', model: 'codex-fixture', effort: 'high' } as const;
+        await route(client, owner, 'resolve', codex, codex);
+        for (const request of [{ model: 'neo' }, { ...grok, effort: 'high' }, { ...codex, effort: 'xhigh' }]) {
+          await route(client, owner, 'set', request, 'error');
+        }
+        await route(client, owner, 'resolve', {}, neon);
+        await writeFile(join(root, 'no-high'), '');
+        await route(client, owner, 'resolve', {}, 'error');
+        await route(client, owner, 'clear', {}, 'cleared');
+      });
+      await withServer(workspace, async client => { await route(client, owner, 'resolve'); });
+      const trace = await events(workspace);
+      expect(trace.every(line => line.startsWith('catalog:'))).toBe(true);
+      expect([...new Set(trace)].sort()).toEqual(['catalog:agy', 'catalog:codex', 'catalog:grok']);
+    });
+  });
+
+  test('parallel task handoffs bind the right wrapper once and a changed default cannot redirect resume', async () => {
+    await withWorkspace('fixture', async workspace => {
+      const { owner, first, second } = await routingFixture(workspace);
+      const args = { cwd: workspace.cwd, prompt, waitSeconds: 0, timeoutSeconds: 15 };
+      await withServer(workspace, async client => {
+        await route(client, owner, 'set', { model: 'neon high' }, neon);
+      });
+      async function resolve(workstreamTaskId: string, override = false) {
+        return withServer(workspace, async client => {
+          const result = await route(client, owner, 'resolve', {
+            workstreamTaskId, ...(override ? grok : {}),
+          }, override ? grok : neon);
+          return result.handoff;
+        });
+      }
+      const [primary, override] = await Promise.all([resolve(first.workstreamTaskId), resolve(second.workstreamTaskId, true)]);
+      expect(primary?.routeId !== override?.routeId, 'Reused handoff ID').toBe(true);
+      const conversationId = await withServer(workspace, async client => {
+        const request = { ...args, ...first, ...neon, handoff: primary };
+        for (const mismatch of [{ agentSessionId: second.agentSessionId }, { handoff: override }, { effort: 'xhigh' }]) {
+          await call(client, 'harness_run', { ...request, ...mismatch }, true);
+        }
+        expect((await events(workspace)).every(line => line.startsWith('catalog:'))).toBe(true);
+        const turn = await settle(client, await call<Turn>(client, 'harness_run', request));
+        expect(turn.status).toBe('success');
+        expect(turn.workstreamSync.errors).toHaveLength(0);
+        checkSettings(turn, await audit(client, workspace.cwd, turn, []), neon);
+        await call(client, 'harness_run', request, true);
+        await assertClosed(workspace);
+        return turn.conversationId;
+      });
+      await withServer(workspace, async client => {
+        const turn = await settle(client, await call<Turn>(client, 'harness_run', {
+          ...args, ...second, ...grok, handoff: override,
+        }), 'grok');
+        expect(turn.status).toBe('success');
+        expect(turn.workstreamSync.errors).toHaveLength(0);
+        checkSettings(turn, await audit(client, workspace.cwd, turn, []), grok);
+        await assertClosed(workspace);
+        await route(client, owner, 'resolve', {}, neon);
+        await route(client, owner, 'set', grok, grok);
+      });
+      await withServer(workspace, async client => {
+        const request = { ...args, ...first, provider, conversationId };
+        await call(client, 'harness_continue', { ...request, effort: 'xhigh' }, true);
+        const turn = await settle(client, await call<Turn>(client, 'harness_continue', request));
+        expect(turn.status).toBe('success');
+        expect(turn.conversationId === conversationId).toBe(true);
+        checkSettings(turn, await audit(client, workspace.cwd, turn, []), neon);
+        await assertClosed(workspace);
+      });
+      const sequence = ['set:model:gemini-4-neon', 'set:thought_level:high', 'session/prompt'];
+      expect((await events(workspace)).filter(event => event.startsWith('set:') || event === 'session/prompt'))
+        .toEqual([...sequence, 'set:model:grok-4.7', 'session/prompt', ...sequence]);
+    });
+  });
+
+  for (const scenario of ['routing-ignore', 'routing-drift']) {
+    test(`${scenario}: do not prompt when ACP fails to retain both selections`, async () => {
+      await withWorkspace('fixture', workspace => withServer(workspace, async client => {
+        await writeFile(join(workspace.root, 'scenario'), scenario);
+        const started = await call<Turn>(client, 'harness_run', {
+          ...neon, cwd: workspace.cwd, prompt, waitSeconds: 0, timeoutSeconds: 15,
+        });
+        const turn = await settle(client, started, provider, true);
+        expect(turn.status).toBe('error');
+        expect(turn.effort ?? null).toBe(null);
+        const trace = await events(workspace);
+        expect(trace).toContain('set:thought_level:high');
+        expect(trace).not.toContain('session/prompt');
+        await audit(client, workspace.cwd, turn, []);
+        await assertClosed(workspace);
+      }));
+    });
+  }
+
   test('refresh lists only ACP-ready peers and never substitutes a missing provider', async () => {
     await withWorkspace('fixture', workspace => withServer(workspace, async client => {
       const { cwd, root } = workspace;
@@ -161,19 +265,40 @@ describe('bundled MCP with simulated ACP peer', () => {
     }));
   });
 
-  test('an unverifiable linked task stops every provider before the worker starts', async () => {
+  test('partial task linkage fails before allocating a run', async () => {
     await withWorkspace('fixture', workspace => withServer(workspace, async client => {
-      // This isolated PATH has no Droid executable and cannot reach any real task.
-      for (const provider of providers) {
-        const turn = await call<Turn>(client, 'harness_run', {
-          cwd: workspace.cwd, provider, prompt,
-          workstreamSpaceId: randomUUID(), workstreamTaskId: `TASK-E2E-${randomUUID()}`,
-        }, true);
+      const workstreamSpaceId = randomUUID();
+      const workstreamTaskId = `TASK-E2E-${randomUUID()}`;
+      const agentSessionId = randomUUID();
+      for (const partial of [{ workstreamSpaceId, workstreamTaskId }, { agentSessionId, workstreamTaskId },
+        { agentSessionId, workstreamSpaceId }]) {
+        const turn = await call<Turn>(client, 'harness_run', { cwd: workspace.cwd, provider, prompt, ...partial }, true);
         expect(turn.status).toBe('error');
-        expect(turn.error).toContain('linked task');
+        expect(turn.error).toContain('real wrapper, Workstream, existing task');
+        expect(turn.runId).toBeUndefined();
       }
       expect(existsSync(join(workspace.root, 'events'))).toBe(false);
     }));
+  });
+
+  test('a verified simulated owner cannot start any provider on a nonexistent task', async () => {
+    await withWorkspace('fixture', async workspace => {
+      const { owner } = await routingFixture(workspace);
+      workspace.env.FACTORY_SESSION_ID = owner.orchestratorSessionId;
+      await withServer(workspace, async client => {
+        await route(client, owner, 'show');
+        for (const provider of providers) {
+          const turn = await call<Turn>(client, 'harness_run', {
+            cwd: workspace.cwd, provider, prompt,
+            workstreamSpaceId: owner.workstreamSpaceId, workstreamTaskId: `TASK-E2E-${randomUUID()}`,
+          }, true);
+          expect(turn.status).toBe('error');
+          expect(turn.error).toContain('active Workstream task');
+          expect(turn.runId).toBeUndefined();
+        }
+        expect(await events(workspace)).toEqual(providers.map(() => 'missing:task'));
+      });
+    });
   });
 
   test('non-interactive denial survives end_turn; load suppresses replay and preserves the first log', async () => {

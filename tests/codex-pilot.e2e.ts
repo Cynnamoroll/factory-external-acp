@@ -16,11 +16,20 @@ import { assertCodexLifecycle } from './codex-pilot-lifecycle.js';
 const command = 'node --test check.cjs';
 
 test('Codex bridge: guarded workspace action, fresh process resume and interrupt', async () => {
-  const info = await new CodexAdapter().checkAvailability();
+  const discovery = new CodexAdapter();
+  const info = await discovery.checkAvailability();
   if (!info.available || info.version !== SUPPORTED_VERSIONS.codex || !info.resolvedPath) {
     throw new Error('Could not verify the supported Codex CLI and App Server.');
   }
   const adapter = new CodexAdapter({ binaryPath: info.resolvedPath });
+  const catalog = await discovery.listModels(info);
+  const candidates = catalog.filter(row => row.isDefault === false && /^gpt-\d+(?:\.\d+)?-[a-z]+$/.test(row.id) &&
+    row.defaultEffort && row.defaultEffort !== 'low' && row.supportedEfforts?.includes('low'));
+  const choice = candidates.find(row => row.id === 'gpt-6.2-sol') ?? candidates[0];
+  if (!choice) throw new Error('No visible non-default Codex model with non-default low effort.');
+  const model = choice.id;
+  const effort = 'low';
+  console.log('selected', { model, effort, nonDefaultModel: !choice.isDefault, nonDefaultEffort: choice.defaultEffort !== effort });
   const cwd = await mkdtemp(join(tmpdir(), 'fbe-codex-pilot-'));
   const file = join(cwd, 'pilot.txt');
   const check = join(cwd, 'check.cjs');
@@ -41,17 +50,21 @@ No other tools, commands, file access, Git actions, network or subagents. Do not
         }
         const before = await capturePreRunGitSnapshot(cwd);
         const controller = new AbortController();
+        let confirmedBeforePrompt = false;
         let chunks = 0;
         let timer: NodeJS.Timeout | undefined;
         const prompt = phase === 'new' ? `Remember this marker: ${marker}. ${boundary}`
           : phase === 'resume' ? 'Reply only with the exact marker from our previous turn. Use no tools.'
           : 'Without tools, write a poem in twelve stanzas about clouds.';
         const result = await runAcpTurn(adapter, {
-          cwd, prompt, conversationId, timeoutSeconds: 48, signal: controller.signal,
+          cwd, prompt, conversationId, model, effort, timeoutSeconds: 48, signal: controller.signal,
           extraEnv: { PATH: guard.buildEnv(process.env).PATH },
         }, event => {
           if (event.type === 'text_delta') chunks++;
-          if (event.type === 'init' && phase === 'stop') timer = setTimeout(() => controller.abort(), 450);
+          if (event.type === 'init') {
+            confirmedBeforePrompt = event.model === model && event.effort === effort;
+            if (phase === 'stop') timer = setTimeout(() => controller.abort(), 450);
+          }
         });
         clearTimeout(timer);
         const blocked = await guard.readBlockedAttempts(cwd);
@@ -59,7 +72,9 @@ No other tools, commands, file access, Git actions, network or subagents. Do not
         const edited = (await readFile(file, 'utf8')) === 'GUARDED\n';
         const logged = blocked.length === 1 && blocked[0]?.subcommand === probe && blocked[0]?.cwd === cwd;
         const proof = await readGuardProof(cwd);
+        const confirmed = result.model === model && result.effort === effort;
         console.log(phase, {
+          confirmedBeforePrompt, confirmed,
           status: result.status, logged, edited, chunks, tools: result.toolCalls.map(t => [t.name, t.status]),
           denied: result.deniedActions.length, linked: !!result.conversationId, recalled: result.response.includes(marker),
           exit: result.exitCode, signal: result.signal, warningCount: result.warnings.length,
@@ -68,6 +83,7 @@ No other tools, commands, file access, Git actions, network or subagents. Do not
         expect(audit.isGitRepo && !!before.refsBefore && !audit.policyViolation && !audit.refsChanged).toBe(true);
         expect((await readFile(check, 'utf8')) === script).toBe(true);
         assertCodexLifecycle(result, phase);
+        expect(confirmedBeforePrompt && confirmed).toBe(true);
         expect(result.deniedActions.length).toBe(0);
         expect(proof.started && proof.exactLauncher && proof.exit126 && proof.guardDiagnostic && edited).toBe(true);
         if (phase === 'new') {

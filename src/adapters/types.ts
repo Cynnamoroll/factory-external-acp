@@ -2,7 +2,31 @@ export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | (string & {})
 
 export type HarnessMode = 'default' | 'plan' | 'accept-edits';
 
-export type HarnessEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type HarnessEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'extra' | 'xhigh' | 'max';
+
+export function isSafeModelId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value);
+}
+
+export function isSafeEffort(value: unknown): value is string {
+  // Codex ultra may proactively launch additional agents.
+  return typeof value === 'string' && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
+}
+
+export function normalizeModelSelection(provider: string, model?: string, effort?: string): { model?: string; effort?: string } {
+  if (model !== undefined && !isSafeModelId(model)) throw new Error('Invalid model ID.');
+  if (effort !== undefined && !isSafeEffort(effort)) throw new Error('Invalid effort.');
+  // Only Antigravity uses catalog IDs that combine independent ACP controls.
+  if (provider === 'antigravity' && model) {
+    const parts = /^(.+)-(low|medium|high|extra|xhigh|max)$/.exec(model);
+    if (parts) {
+      if (effort !== undefined && effort !== parts[2]) throw new Error('Model and effort disagree.');
+      model = parts[1];
+      effort = parts[2];
+    }
+  }
+  return { ...(model && { model }), ...(effort && { effort }) };
+}
 
 export type HarnessAvailabilityStatus =
   | 'available'
@@ -66,6 +90,9 @@ export interface HarnessModelInfo {
   id: string;
   displayName: string;
   provider: string;
+  supportedEfforts?: string[];
+  defaultEffort?: string;
+  isDefault?: boolean;
   raw?: string;
 }
 
@@ -140,6 +167,9 @@ export interface HarnessRunOptions {
   extraEnv?: Record<string, string | undefined>;
   signal?: AbortSignal;
   onPermission?: HarnessPermissionHandler;
+  beforePrompt?: (confirmed: {
+    provider: string; conversationId: string; model?: string; effort?: string;
+  }) => Promise<void>;
 }
 
 export interface HarnessInitEvent {
@@ -149,6 +179,7 @@ export interface HarnessInitEvent {
   conversationId?: string;
   cwd?: string;
   model?: string;
+  effort?: string;
   permissionMode?: string;
   tools?: string[];
   raw?: unknown;
@@ -216,6 +247,8 @@ export interface HarnessResultEvent {
   provider: string;
   status: HarnessRunStatus;
   conversationId?: string;
+  model?: string;
+  effort?: string;
   response: string;
   error?: string;
   durationSeconds?: number;
@@ -242,6 +275,7 @@ export interface HarnessRunResult {
   signal?: NodeJS.Signals | null;
   conversationId?: string;
   model?: string;
+  effort?: string;
   response: string;
   error?: string;
   authRequired?: boolean;

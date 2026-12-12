@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { isEligiblePermission } from '../src/acp/index.js';
 import { isSafeDeniedLabel } from '../src/acp/permissions.js';
 import { SUPPORTED_VERSIONS } from '../src/adapters/versions.js';
+import { isSafeModelId, isSafeEffort, normalizeModelSelection } from '../src/adapters/types.js';
 import { launchArgs } from '../src/acp/settings.js';
 import { createDefaultRegistry, type HarnessEvent, type HarnessRunOptions } from '../src/adapters/index.js';
 
@@ -35,6 +36,13 @@ const configOptions = grok ? [
   { ...select('model-id', 'a', 'b'), category: 'model' },
   { ...select('reasoning-id', 'high', 'low'), category: 'thought_level' },
 ] : [select('model', 'a', 'b'), select('thought_level', 'high', 'low'), select('mode', 'default', 'plan')];
+if (scenario === 'model-only') configOptions.splice(1, 1);
+if (scenario === 'ambiguous') configOptions.push({ ...select('extra', 'a', 'b'), category: 'model' });
+if (scenario === 'same-id') configOptions[1].id = configOptions[0].id;
+if (scenario === 'neon') {
+  configOptions[0] = select('model', 'gemini-pro-orchestrator-neon', 'gemini-4-neon');
+  configOptions[1] = select('thought_level', 'low');
+}
 const sendError = (id, code) => send({ id, error: { code, message: 'PRIVATE' } });
 const input = { command: 'node --test check.cjs', description: 'Run check' };
 const tool = { toolCallId: grok ? 'tool\n1' : 'tool-1', title: 'Run check', kind: 'execute',
@@ -88,12 +96,35 @@ createInterface({ input: process.stdin }).on('line', line => {
       return reply(id, { configOptions });
     case 'session/set_config_option':
       if (scenario !== 'ignored') configOptions.find(x => x.id === params.configId).currentValue = params.value;
+      if (scenario === 'neon' && params.configId === 'model') configOptions[1] = select('thought_level', 'xhigh', 'high');
+      if (scenario === 'reset-model' && params.configId === configOptions[1].id) configOptions[0].currentValue = 'a';
       log([params.configId, params.value]);
+      if (scenario === 'before-prompt-drift') {
+        setTimeout(() => {
+          message('PRIVATE');
+          ask();
+          configOptions[0].currentValue = 'a';
+          update({ sessionUpdate: 'config_option_update', configOptions });
+        }, 10);
+      }
       return reply(id, { configOptions });
     case 'session/prompt':
       if (params.sessionId !== sessionId || params.prompt[0].text !== 'fixture') process.exit(3);
       prompt = id;
       console.error('PRIVATE');
+      if (scenario.startsWith('config-drift')) {
+        if (scenario === 'config-drift-model') configOptions[0].currentValue = 'a';
+        else if (scenario === 'config-drift-effort') configOptions[1].currentValue = 'high';
+        else configOptions.splice(1, 1);
+        update({ sessionUpdate: 'config_option_update', configOptions });
+        message('PRIVATE');
+        return;
+      }
+      if (scenario === 'model-only' || scenario === 'neon') {
+        update({ sessionUpdate: 'config_option_update', configOptions: [] }, 'other');
+        update({ sessionUpdate: 'config_option_update', configOptions });
+        return reply(id, { stopReason: 'end_turn' });
+      }
       if (grok) {
         if (scenario === 'cancelled') return reply(id, { stopReason: 'cancelled' });
         message('Checking');
@@ -140,6 +171,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       return reply(id, {});
     case undefined:
       log(result.outcome.optionId ?? result.outcome.outcome);
+      if (scenario === 'before-prompt-drift') return;
       if (grok) {
         if (scenario === 'cancel' || scenario === 'timeout') return;
         const allowed = result.outcome.optionId === 'allow-once';
@@ -183,6 +215,108 @@ async function grokFixture(t: TestContext, scenario: string) {
   const trace = async () => (await readFile(join(cwd, 'trace'), 'utf8')).trim().split('\n').map(s => JSON.parse(s));
   return { run, adapter, trace, cwd };
 }
+
+describe('verified ACP settings', () => {
+  it('waits for durable configuration on new and resumed turns, with no prompt on failed persistence', async t => {
+    const { run, trace } = await fixture(t, 'ok');
+    let commits = 0;
+    const beforePrompt: HarnessRunOptions['beforePrompt'] = async info => {
+      assert.deepEqual(info, { provider: 'antigravity', conversationId: 'opaque-1', model: 'b', effort: 'low' });
+      assert.equal((await trace()).filter(x => x === 'session/prompt').length, commits);
+      if (++commits === 2) throw new Error('PRIVATE');
+    };
+    const args = { model: 'b', effort: 'low', beforePrompt };
+    assert.equal((await run(args)).status, 'success');
+    const halted = await run({ ...args, conversationId: 'opaque-1' });
+    assert.equal(commits, 2);
+    assert.equal(halted.status, 'error');
+    assert.equal(halted.model, undefined);
+    assert.match(halted.error!, /No prompt sent/);
+    assert.doesNotMatch(JSON.stringify(halted), /PRIVATE/);
+    assert.equal((await trace()).filter(x => x === 'session/prompt').length, 1);
+  });
+
+  it('watches for drift but never forwards output or permission requests during the commit', async t => {
+    const { run, trace, events } = await fixture(t, 'before-prompt-drift');
+    let approvals = 0;
+    const result = await run({
+      conversationId: 'opaque-1', model: 'b',
+      beforePrompt: () => new Promise(resolve => setTimeout(resolve, 120)),
+      onPermission: async () => { approvals++; return 'allow_once'; },
+    });
+    assert.equal(approvals, 0);
+    assert.equal(result.status, 'error');
+    assert.equal(result.model, undefined);
+    assert.match(result.error!, /settings changed/);
+    assert.ok(!events.some(event => event.type === 'init' && event.model));
+    assert.doesNotMatch(JSON.stringify([result, events]), /PRIVATE/);
+    assert.ok(!(await trace()).includes('session/prompt'));
+  });
+
+  it('accepts canonical safe IDs only and splits compound variants only for Antigravity', () => {
+    assert.deepEqual(normalizeModelSelection('antigravity', 'gemini-4-neon-xhigh'),
+      { model: 'gemini-4-neon', effort: 'xhigh' });
+    assert.deepEqual(normalizeModelSelection('antigravity', 'gemini-pro-orchestrator-neon'),
+      { model: 'gemini-pro-orchestrator-neon' });
+    assert.deepEqual(normalizeModelSelection('grok', 'grok-4.7-high'), { model: 'grok-4.7-high' });
+    assert.deepEqual(normalizeModelSelection('codex', 'sample-low'), { model: 'sample-low' });
+    assert.throws(() => normalizeModelSelection('antigravity', 'gemini-4-neon-high', 'xhigh'));
+    for (const level of ['none', 'minimal', 'low', 'medium', 'high', 'extra', 'xhigh', 'max']) assert.ok(isSafeEffort(level));
+    for (const level of ['ultra', 'High', 'high\n', 'high-max', '', null]) assert.ok(!isSafeEffort(level));
+    for (const model of ['-flag', 'a\n', 'x y', 'a'.repeat(129), '', null]) assert.ok(!isSafeModelId(model));
+  });
+
+  it('selects Neon then high from the updated options on both new and resumed turns', async t => {
+    const { run, trace, events } = await fixture(t, 'neon');
+    for (const conversationId of [undefined, 'opaque-1']) {
+      const result = await run({ conversationId, model: 'gemini-4-neon', effort: 'high' });
+      assert.equal(result.status, 'success', result.error);
+      assert.equal(result.model, 'gemini-4-neon');
+      assert.equal(result.effort, 'high');
+      const last = events.at(-1);
+      assert.ok(last?.type === 'result' && last.model === result.model && last.effort === 'high');
+    }
+    assert.deepEqual((await trace()).filter(x => Array.isArray(x) && x.length === 2),
+      [['model', 'gemini-4-neon'], ['thought_level', 'high'], ['model', 'gemini-4-neon'], ['thought_level', 'high']]);
+  });
+
+  for (const [name, make] of [['Antigravity', fixture], ['Grok', grokFixture]] as const) {
+    it(`${name} accepts a model-only selection without claiming effort`, async t => {
+      const { run, trace } = await make(t, 'model-only');
+      const result = await run({ model: 'b' });
+      assert.equal(result.status, 'success', result.error);
+      assert.equal(result.model, 'b');
+      assert.equal(result.effort, undefined);
+      const missing = await run({ conversationId: 'opaque-1', model: 'b', effort: 'high' });
+      assert.equal(missing.status, 'error');
+      assert.equal(missing.model, undefined);
+      assert.equal(missing.effort, undefined);
+      assert.equal((await trace()).filter(x => x === 'session/prompt').length, 1);
+    });
+
+    it(`${name} refuses ambiguous and reset controls before any prompt`, async t => {
+      for (const scenario of ['same-id', 'ambiguous', 'reset-model']) {
+        const { run, trace } = await make(t, scenario);
+        const result = await run({ model: 'b', effort: 'low' });
+        assert.equal(result.status, 'error', scenario);
+        assert.ok(!(await trace()).includes('session/prompt'));
+      }
+    });
+
+    it(`${name} stops on changed or missing settings in the active session`, async t => {
+      for (const scenario of ['config-drift-model', 'config-drift-effort', 'config-drift-missing']) {
+        const { run, trace } = await make(t, scenario);
+        const result = await run({ conversationId: 'opaque-1', model: 'b', effort: 'low' });
+        assert.equal(result.status, 'error', scenario);
+        assert.match(result.error!, /settings changed/);
+        assert.equal(result.model, undefined);
+        assert.equal(result.effort, undefined);
+        assert.ok((await trace()).includes('session/cancel'));
+        assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+      }
+    });
+  }
+});
 
 describe('Grok ACP transport', () => {
   it('drains final output after stdin EOF without replaying it as an agent reply', async t => {
@@ -349,6 +483,7 @@ describe('ACP transport', () => {
     assert.equal(result.status, 'success', result.error);
     assert.equal(result.model, 'b');
     assert.equal(result.response, 'hello world');
+    assert.equal(result.effort, 'low');
     assert.equal(result.usage?.totalTokens, 3);
     assert.deepEqual(result.toolCalls[0]?.parameters, { command: 'pnpm test' });
     assert.deepEqual(events.map(x => x.type), [

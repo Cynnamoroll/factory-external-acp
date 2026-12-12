@@ -4,6 +4,7 @@ import { AntigravityAdapter } from '../adapters/antigravity.js';
 import { CodexAdapter } from '../adapters/codex.js';
 import { GrokAdapter } from '../adapters/grok.js';
 import type { HarnessAdapter, HarnessRunOptions } from '../adapters/types.js';
+import { isSafeEffort, isSafeModelId, normalizeModelSelection } from '../adapters/types.js';
 
 export class TurnError extends Error {}
 
@@ -29,6 +30,8 @@ export function launchArgs(adapter: HarnessAdapter, options: HarnessRunOptions):
     throw new TurnError('ACP does not support shell permission overrides or bypasses.');
   }
   if (options.jsonSchema !== undefined) throw new TurnError('ACP does not support jsonSchema.');
+  if (options.model !== undefined && !isSafeModelId(options.model)) throw new TurnError('Invalid model ID.');
+  if (options.effort !== undefined && !isSafeEffort(options.effort)) throw new TurnError('Invalid effort.');
   if (options.conversationId !== undefined && !options.conversationId.trim()) {
     throw new TurnError('Cannot resume an empty ACP session ID. Start a new conversation explicitly.');
   }
@@ -37,9 +40,7 @@ export function launchArgs(adapter: HarnessAdapter, options: HarnessRunOptions):
     if (options.mode !== undefined || options.sandbox !== undefined || options.addDirs?.length) {
       throw new TurnError('Codex requires its fixed workspace sandbox. Mode, sandbox and directory overrides are unsupported.');
     }
-    if (options.model !== undefined || options.effort !== undefined) {
-      throw new TurnError('Codex model and effort overrides are not supported by this bridge.');
-    }
+    if (options.effort !== undefined && !options.model) throw new TurnError('Codex effort requires an explicit model.');
     return args;
   }
   if (adapter.id === 'grok') {
@@ -62,12 +63,26 @@ export function launchArgs(adapter: HarnessAdapter, options: HarnessRunOptions):
 function select(config: SessionConfigOption[], category: string) {
   const matches = config.filter(x => (x.category ?? x.id) === category);
   const item = matches[0];
-  return matches.length === 1 && item?.type === 'select' ? item : undefined;
+  return matches.length === 1 && item?.type === 'select' && item.id.trim() &&
+    !config.some(x => x !== item && x.id === item.id) ? item : undefined;
 }
 
 function values(config: SessionConfigOption[], id: string): string[] {
   const items = select(config, id)?.options ?? [];
   return items.flatMap(x => 'options' in x ? x.options : [x]).map(x => x.value);
+}
+
+type EffectiveSettings = Pick<HarnessRunOptions, 'model' | 'effort' | 'mode'>;
+
+function current(config: SessionConfigOption[], id: string) {
+  const value = select(config, id)?.currentValue;
+  if (value && value.trim() === value && values(config, id).filter(x => x === value).length === 1) return value;
+}
+
+export function matchesSettings(config: SessionConfigOption[], expected: EffectiveSettings) {
+  return (expected.model === undefined || current(config, 'model') === expected.model) &&
+    (expected.effort === undefined || current(config, 'thought_level') === expected.effort) &&
+    (expected.mode === undefined || current(config, 'mode') === expected.mode);
 }
 
 export async function configure(
@@ -77,38 +92,33 @@ export async function configure(
   config: SessionConfigOption[],
   options: HarnessRunOptions,
   signal: AbortSignal,
-): Promise<string | undefined> {
-  let { model, effort } = options;
-  // `agy models` also lists compound IDs like gemini-4-neon-high, whereas
-  // ACP exposes independent model and thought_level selections.
-  const models = values(config, 'model');
-  if (provider === 'antigravity' && model && !models.includes(model)) {
-    const parts = /^(.+)-(low|medium|high|extra|xhigh|max)$/.exec(model);
-    if (parts && models.includes(parts[1]!)) {
-      if (effort !== undefined && effort !== parts[2]) throw new TurnError('Model and effort disagree.');
-      model = parts[1];
-      effort = parts[2];
-    }
-  }
+): Promise<Pick<EffectiveSettings, 'model' | 'effort'>> {
+  const { model, effort } = normalizeModelSelection(provider, options.model, options.effort);
   const requested = { model, thought_level: effort, mode: options.mode };
   for (const [id, value] of Object.entries(requested)) {
     if (value === undefined) continue;
     const setting = select(config, id);
-    if (!setting || !value || !values(config, id).includes(value)) {
+    if (!setting || !value || values(config, id).filter(x => x === value).length !== 1) {
       throw new TurnError(`Requested ${id} is not available in this ACP session.`);
     }
     if (setting.currentValue !== value) {
       signal.throwIfAborted();
       const reply = await agent.request('session/set_config_option', { sessionId, configId: setting.id, value });
       config = reply.configOptions;
+      if (current(config, id) !== value) throw new TurnError(`The ACP server did not apply the requested ${id}.`);
     }
   }
   for (const [id, value] of Object.entries(requested)) {
-    if (value !== undefined && select(config, id)?.currentValue !== value) {
+    if (value !== undefined && current(config, id) !== value) {
       throw new TurnError(`The ACP server did not apply the requested ${id}.`);
     }
   }
   const mode = select(config, 'mode')?.currentValue;
   if (mode && (provider !== 'antigravity' || !agyModes.has(mode))) throw new TurnError('Unsupported ACP permission mode.');
-  return select(config, 'model')?.currentValue;
+  const confirmedModel = current(config, 'model');
+  const confirmedEffort = current(config, 'thought_level');
+  return {
+    ...(isSafeModelId(confirmedModel) && { model: confirmedModel }),
+    ...(isSafeEffort(confirmedEffort) && { effort: confirmedEffort }),
+  };
 }

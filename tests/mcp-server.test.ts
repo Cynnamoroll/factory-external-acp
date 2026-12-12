@@ -110,7 +110,7 @@ it('runs the Codex bridge across MCP and CLI processes and refuses escalation wi
 });
 
 describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_modules)', () => {
-  it('runs bundled plugin/bin/mcp-server.mjs from /tmp with no node_modules and serves all 9 tools', async () => {
+  it('runs bundled plugin/bin/mcp-server.mjs from /tmp with no node_modules and serves all 12 tools', async () => {
     const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-mcp-'));
     const dataDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-data-'));
     const tempRepo = await createTempGitRepo();
@@ -139,6 +139,7 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
 
     try {
       await client.connect(transport);
+      assert.equal(client.getServerVersion()?.version, '0.5.0');
 
       const toolsList = await client.listTools();
       const toolNames = toolsList.tools.map((t) => t.name).sort();
@@ -149,8 +150,11 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
         'harness_decide',
         'harness_list',
         'harness_models',
+        'harness_permissions',
+        'harness_route',
         'harness_run',
         'harness_status',
+        'harness_switch',
         'harness_wait',
       ]);
 
@@ -265,7 +269,7 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
         providers: Array<{ provider: string; approvalPolicy?: string }>;
         binaries: { git: string | null };
       };
-      assert.equal(doctorJson.version, '0.2.0');
+      assert.equal(doctorJson.version, '0.5.0');
       assert.ok(doctorJson.binaries.git);
       assert.deepEqual(doctorJson.providers.map(p => p.provider).sort(), ['antigravity', 'codex', 'grok']);
       assert.equal(doctorJson.providers.find(p => p.provider === 'codex')?.approvalPolicy, 'no-escalation');
@@ -543,8 +547,27 @@ describe('Factory MCP control', () => {
     const deny = reply(second, 'deny');
     const final = await call('harness_decide', deny);
     assert.equal(final.status, 'partial');
+    assert.equal(final.permissionExpired, undefined);
     assert.ok((await call('harness_decide', deny)).error);
     assert.deepEqual(decisions, ['allow_once', 'deny']);
+  });
+
+  it('reports a permission expiry separately from a canceled turn or explicit denial', async (t) => {
+    let decision: string | undefined;
+    const { start, call } = await fixture(t, async (_, options) => {
+      decision = await options.onPermission!(action(options.cwd), options.signal!);
+      return { ...result('denied'), deniedActions: [{ action: 'execute' }] };
+    });
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const pending = await start({ interactive: true });
+    assert.equal(pending.status, 'permission_required');
+    t.mock.timers.tick(120_000);
+    const final = await call('harness_wait', { runId: pending.runId });
+    assert.equal(decision, 'deny');
+    assert.equal(final.status, 'denied');
+    assert.equal(final.permissionExpired, true);
+    assert.match(String(final.permissionReason), /expired and was denied/);
+    assert.ok((await call('harness_decide', reply(pending))).error);
   });
 
   it('stops pending work and rejects late approvals', async (t) => {
@@ -557,6 +580,7 @@ describe('Factory MCP control', () => {
     assert.equal(pending.status, 'permission_required');
     const stop = await call('harness_cancel', { runId: pending.runId });
     assert.equal(stop.status, 'cancelled');
+    assert.equal(stop.permissionExpired, undefined);
     assert.equal(decision, 'deny');
     assert.ok((await call('harness_decide', reply(pending))).error);
     assert.equal((stop.gitAudit as Call).headChanged, false);

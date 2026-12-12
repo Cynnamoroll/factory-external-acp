@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -291,6 +291,41 @@ echo '${grokBanner}'
     const shadowed = `${workspace}:${path}`;
     assert.equal(grokPath(shadowed, workspace, home), shadowed);
     assert.equal(process.env.PATH, original);
+  });
+
+  it('preserves trusted Grok aliases before the user and system directories without skipping other launchers', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'fbe-grok-alias-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const dispatcher = join(home, '.local/state/omarchy/agent-accounts/bin');
+    const user = join(home, '.local/bin');
+    const guard = join(home, 'guard');
+    const alias = join(home, 'alias');
+    const second = join(home, 'second');
+    const other = join(home, 'other');
+    const workspace = join(home, 'workspace');
+    for (const dir of [dispatcher, user, guard, alias, second, other, workspace]) {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+    }
+    for (const dir of [dispatcher, user, other]) {
+      await writeFile(join(dir, 'grok'), 'inert\n', { mode: 0o700 });
+    }
+    await symlink(join(user, 'grok'), join(alias, 'grok'));
+    await link(join(user, 'grok'), join(second, 'grok'));
+    const path = (...dirs: string[]) => [guard, dispatcher, ...dirs, '/usr/bin', user].join(':');
+    const scoped = [guard, dispatcher, alias, user, '/usr/bin'].join(':');
+    assert.equal(grokPath(path(alias), workspace, home), scoped);
+    assert.equal(grokPath(scoped, workspace, home), scoped);
+    assert.equal(grokPath(path(alias, second), workspace, home),
+      [guard, dispatcher, alias, second, user, '/usr/bin'].join(':'));
+    for (const blocked of [path(other), path(alias, other), path(other, alias), path(dispatcher), path('../alias')]) {
+      assert.equal(grokPath(blocked, workspace, home), blocked);
+    }
+    assert.equal(grokPath(path(alias), alias, home), path(alias));
+    await chmod(alias, 0o770);
+    assert.equal(grokPath(path(alias), workspace, home), path(alias));
+    await chmod(alias, 0o700);
+    await mkdir(join(alias, '.git'));
+    assert.equal(grokPath(path(alias), workspace, home), path(alias));
   });
 
   it('refuses unverified Grok releases at public dispatch, even after an earlier successful probe', async t => {

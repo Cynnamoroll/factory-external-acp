@@ -2,7 +2,10 @@
   "mcpServers": {
     "factory-byok-extended": {
       "command": "node",
-      "args": ["${DROID_PLUGIN_ROOT}/bin/mcp-server.mjs"]
+      "args": ["${DROID_PLUGIN_ROOT}/bin/mcp-server.mjs"],
+      "env": {
+        "FBE_ROUTE_DATA": "${DROID_PLUGIN_DATA}"
+      }
     }
   }
 }
