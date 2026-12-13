@@ -217,6 +217,18 @@ async function grokFixture(t: TestContext, scenario: string) {
 }
 
 describe('verified ACP settings', () => {
+  it('runs new and continued ACP turns on a newer client without weakening settings', async t => {
+    const { run, cwd, trace } = await fixture(t);
+    await writeFile(join(cwd, 'agy'), server.replace(SUPPORTED_VERSIONS.antigravity, '1.5.30'), { mode: 0o755 });
+    for (const conversationId of [undefined, 'opaque-1']) {
+      const result = await run({ conversationId, model: 'b', effort: 'low' });
+      assert.equal(result.status, 'success', result.error);
+      assert.equal(result.model, 'b');
+      assert.equal(result.effort, 'low');
+    }
+    assert.equal((await trace()).filter(x => x === 'session/prompt').length, 2);
+  });
+
   it('waits for durable configuration on new and resumed turns, with no prompt on failed persistence', async t => {
     const { run, trace } = await fixture(t, 'ok');
     let commits = 0;

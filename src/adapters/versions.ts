@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { grokPath } from './grok-path.js';
 import type { HarnessAdapter, HarnessAvailability, HarnessProbeOptions } from './types.js';
 
+// Historical validation baselines, not an allowlist of client versions.
 export const SUPPORTED_VERSIONS = Object.freeze({
   antigravity: '1.5.29',
   grok: '2.0.15',
@@ -44,26 +45,31 @@ function launcher(binary: string, path: string): string | undefined {
   }
 }
 
-function expectedVersion(provider: Provider, output: string): boolean {
-  const version = SUPPORTED_VERSIONS[provider];
+export function isCliVersion(value: unknown): value is string {
+  return typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value);
+}
+
+function detectedVersion(provider: Provider, output: string): string | undefined {
+  let version: string | undefined;
   switch (provider) {
-    case 'antigravity': return output === version;
-    case 'codex': return output === `codex-cli ${version}`;
+    case 'antigravity': version = output; break;
+    case 'codex': version = /^codex-cli (\S+)$/.exec(output)?.[1]; break;
     case 'grok': {
       // The public compatibility version in the banner is not the unified release.
-      const unified = /^grok (\d+\.\d+\.\d+) \([a-f0-9]{12}, public \d+\.\d+\.\d+\) \[unified\]$/.exec(output);
-      return unified?.[1] === version;
+      version = /^grok (\S+) \([a-f0-9]+, public \d+\.\d+\.\d+\) \[unified\]$/.exec(output)?.[1];
+      break;
     }
   }
+  return isCliVersion(version) ? version : undefined;
 }
 
 function supportsLaunch(provider: Provider, help: string, stderr: string): boolean {
   switch (provider) {
     case 'antigravity': {
       if (help) return /^\s*Usage:\s+agy acp(?:\s|$)/m.test(help);
-      // Standalone agy 1.5.29 writes successful ACP help entirely to stderr.
+      // Some agy releases write successful ACP help entirely to stderr.
       const usage = stderr.split(/\r?\n/).filter(line => /^\s*usage\s*:/i.test(line));
-      return usage.length === 1 && usage[0] === 'Usage: agy acp [flags]';
+      return usage.length === 1 && /^\s*Usage:\s+agy acp(?:\s|$)/.test(usage[0]!);
     }
     case 'grok': return /^\s*Usage:\s+grok agent stdio(?:\s|$)/m.test(help);
     case 'codex': return /^Usage:\s+codex app-server(?:\s|$)/m.test(help) && /^\s*--stdio(?:\s|$)/m.test(help);
@@ -84,15 +90,17 @@ export async function checkCliAvailability(
   const env: NodeJS.ProcessEnv = { PATH: path, HOME, USER, SHELL, LANG };
   if (id === 'antigravity') env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
   const probe = { cwd: '/', env, signal: options.signal, timeout: 3_000, killSignal: 'SIGKILL', maxBuffer: 128 * 1024 } as const;
+  let version: string | undefined;
   try {
     const versionArgs = id === 'grok' ? ['--no-auto-update', '--version'] : ['--version'];
     const info = await exec(resolvedPath, versionArgs, probe);
-    if (expectedVersion(id, info.stdout.trim())) {
+    version = detectedVersion(id, info.stdout.trim());
+    if (version) {
       const helpArgs = id === 'codex' ? ['app-server', '--help'] : [...launch.args, '--help'];
       const help = await exec(resolvedPath, helpArgs, probe);
       if (supportsLaunch(id, help.stdout, help.stderr)) {
         const available: HarnessAvailability = {
-          ...base, available: true, status: 'available', version: SUPPORTED_VERSIONS[id],
+          ...base, available: true, status: 'available', version,
           ...(id === 'codex' ? { acpBridge: 'local-app-server' as const } : {}),
         };
         verifiedRoutes.set(available, { adapter, binary: resolvedPath, path });
@@ -102,5 +110,5 @@ export async function checkCliAvailability(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return missing;
   }
-  return { ...base, available: false, status: 'error', reason: `Could not verify ${displayName} version and protocol support.` };
+  return { ...base, version, available: false, status: 'error', reason: `Could not verify ${displayName} CLI identity and protocol support.` };
 }

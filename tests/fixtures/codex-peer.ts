@@ -62,7 +62,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method) log(method);
   switch (method) {
     case 'initialize': {
-      if (params.clientInfo.version !== '0.5.0') process.exit(17);
+      if (params.clientInfo.version !== '0.5.1') process.exit(17);
       const capabilities = cwd === '/' ? undefined : { experimentalApi: true, requestAttestation: false };
       if (!equal(params.capabilities, capabilities)) process.exit(13);
       return send({ id, result: { userAgent: 'factory_external_acp/' + version } });

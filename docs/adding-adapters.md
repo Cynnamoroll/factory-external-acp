@@ -2,13 +2,13 @@
 
 **Offer only installed, compatible harnesses.** A launcher on `PATH` alone is not enough. Antigravity and Grok expose native ACP. Codex uses the local bridge.
 
-| Provider ID | Agent label | Linux x86-64 release target | CLI launcher | On-demand model discovery |
+| Provider ID | Agent label | Historical Linux x86-64 validation baseline | CLI launcher | On-demand model discovery |
 | --- | --- | --- | --- | --- |
 | `antigravity` | `[Antigravity]` | [1.5.29](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json) | `agy acp` | `agy models` |
 | `grok` | `[Grok]` | [2.0.15 unified](https://x.ai/cli/unified/latest) | `grok --no-auto-update agent stdio` | `grok --no-auto-update models` |
 | `codex` | `[Codex]` | [0.177.3](https://github.com/openai/codex/releases/tag/rust-v0.177.3) | `codex app-server --stdio` via [bridge](#codex-only-bridge) | App Server `model/list` |
 
-`SUPPORTED_VERSIONS` in `src/adapters/versions.ts` pins the latest stable upstream CLIs at plugin release time. Recheck publisher releases before signing. Discovery and dispatch are offline version checks, not update checks. Hide older, newer unvalidated, prerelease, malformed and incompatible builds. The user manages normal installations. Do not download, install, update or bundle a private CLI. A new release needs fresh validation before changing a pin.
+`SUPPORTED_VERSIONS` in `src/adapters/versions.ts` records historical validation baselines, not an allowlist. Discovery accepts older, newer and prerelease clients with recognizable CLI version output and the required protocol launch help. Report the actual version, never substitute a baseline. Discovery is offline and starts no session. At runtime, require ACP v1, supported session operations, verified model/effort and unchanged permission/sandbox safeguards; stop before work if any required control is absent or incompatible. The user manages normal installations. Do not download, install, update or bundle a private CLI.
 
 Disable Antigravity updates with `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the child environment. Use [Grok's documented `--no-auto-update` flag](https://docs.grok.com/build/cli/headless-scripting.md). Match the unified version, **not** the embedded legacy `public` version. On Omarchy, keep the Git guard and account launcher first. For Grok alone, prefer a trusted user-owned `~/.local/bin/grok` ahead of the legacy system binary in the child `PATH`. Never reorder a project shadow or change global `PATH`.
 
@@ -20,7 +20,7 @@ Use natural language or `/harness`, `/harness-models` and `/harness-stop` with o
 
 The `[Codex]` integration is for personal local use. It does not change Factory's native BYOK. Every turn, including a follow-up, goes over ACP to this project's local bridge. The bridge translates to the installed, unmodified `codex app-server --stdio` using [OpenAI's documented JSON-RPC protocol](https://developers.openai.com/codex/app-server/). Codex runs its own agent loop. The launch descriptor names the bridge's CLI target, **not a native ACP command**.
 
-Discovery requires exactly `codex-cli 0.177.3` from `codex --version` and an explicit `--stdio` flag in `codex app-server --help`. These checks do not start App Server. Only Codex reports `acpBridge: 'local-app-server'`. Use `model/list` on demand for model discovery and to validate a selected model on start and resume. Require one visible catalog ID and check any requested effort against that entry's `supportedEfforts`. A catalog entry does not prove account access.
+Discovery reads the actual `codex-cli` version from `codex --version` and requires an explicit `--stdio` flag in `codex app-server --help`. These checks do not start App Server. Only Codex reports `acpBridge: 'local-app-server'`. Use `model/list` on demand for model discovery and to validate a selected model on start and resume. Require one visible catalog ID and check any requested effort against that entry's `supportedEfforts`. A catalog entry does not prove account access.
 
 Pass the selection as initial ACP options. The bridge maps the ID to the App Server model and verifies `model` and any requested `reasoningEffort` in the `thread/start` or `thread/resume` response. Reapply the selection on every `turn/start`. That response does not independently confirm the settings. Stop on a reported mismatch or reroute.
 

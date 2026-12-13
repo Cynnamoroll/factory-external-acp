@@ -217,25 +217,31 @@ function launcher(binary, path) {
     }
   }
 }
-function expectedVersion(provider, output) {
-  const version2 = SUPPORTED_VERSIONS[provider];
+function isCliVersion(value) {
+  return typeof value === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value);
+}
+function detectedVersion(provider, output) {
+  let version2;
   switch (provider) {
     case "antigravity":
-      return output === version2;
+      version2 = output;
+      break;
     case "codex":
-      return output === `codex-cli ${version2}`;
+      version2 = /^codex-cli (\S+)$/.exec(output)?.[1];
+      break;
     case "grok": {
-      const unified = /^grok (\d+\.\d+\.\d+) \([a-f0-9]{12}, public \d+\.\d+\.\d+\) \[unified\]$/.exec(output);
-      return unified?.[1] === version2;
+      version2 = /^grok (\S+) \([a-f0-9]+, public \d+\.\d+\.\d+\) \[unified\]$/.exec(output)?.[1];
+      break;
     }
   }
+  return isCliVersion(version2) ? version2 : void 0;
 }
 function supportsLaunch(provider, help, stderr) {
   switch (provider) {
     case "antigravity": {
       if (help) return /^\s*Usage:\s+agy acp(?:\s|$)/m.test(help);
       const usage = stderr.split(/\r?\n/).filter((line) => /^\s*usage\s*:/i.test(line));
-      return usage.length === 1 && usage[0] === "Usage: agy acp [flags]";
+      return usage.length === 1 && /^\s*Usage:\s+agy acp(?:\s|$)/.test(usage[0]);
     }
     case "grok":
       return /^\s*Usage:\s+grok agent stdio(?:\s|$)/m.test(help);
@@ -254,10 +260,12 @@ async function checkCliAvailability(adapter, options = {}) {
   const env = { PATH: path, HOME, USER, SHELL, LANG };
   if (id === "antigravity") env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   const probe = { cwd: "/", env, signal: options.signal, timeout: 3e3, killSignal: "SIGKILL", maxBuffer: 128 * 1024 };
+  let version2;
   try {
     const versionArgs = id === "grok" ? ["--no-auto-update", "--version"] : ["--version"];
     const info = await exec(resolvedPath, versionArgs, probe);
-    if (expectedVersion(id, info.stdout.trim())) {
+    version2 = detectedVersion(id, info.stdout.trim());
+    if (version2) {
       const helpArgs = id === "codex" ? ["app-server", "--help"] : [...launch.args, "--help"];
       const help = await exec(resolvedPath, helpArgs, probe);
       if (supportsLaunch(id, help.stdout, help.stderr)) {
@@ -265,7 +273,7 @@ async function checkCliAvailability(adapter, options = {}) {
           ...base,
           available: true,
           status: "available",
-          version: SUPPORTED_VERSIONS[id],
+          version: version2,
           ...id === "codex" ? { acpBridge: "local-app-server" } : {}
         };
         verifiedRoutes.set(available, { adapter, binary: resolvedPath, path });
@@ -275,7 +283,7 @@ async function checkCliAvailability(adapter, options = {}) {
   } catch (error2) {
     if (error2.code === "ENOENT") return missing2;
   }
-  return { ...base, available: false, status: "error", reason: `Could not verify ${displayName} version and protocol support.` };
+  return { ...base, version: version2, available: false, status: "error", reason: `Could not verify ${displayName} CLI identity and protocol support.` };
 }
 var SUPPORTED_VERSIONS, exec, verifiedRoutes;
 var init_versions = __esm({
@@ -8615,7 +8623,7 @@ var init_rpc = __esm({
       }
       async initialize(capabilities) {
         const result = await this.request("initialize", {
-          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.0" },
+          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.1" },
           capabilities
         });
         identifier(result.userAgent);
@@ -9716,7 +9724,7 @@ async function detectInstallation(binary, cwd = process.cwd(), path = process.en
 }
 function matchesRelease(provider, info) {
   if (!Object.hasOwn(SUPPORTED_VERSIONS, provider)) return false;
-  return info.version === SUPPORTED_VERSIONS[provider] && info.acpBridge === (provider === "codex" ? "local-app-server" : void 0);
+  return isCliVersion(info.version) && info.acpBridge === (provider === "codex" ? "local-app-server" : void 0);
 }
 function approvalRestrictions(provider) {
   if (provider !== "codex") return;
@@ -16856,7 +16864,7 @@ function publicRecord(record2) {
 }
 
 // src/cli/main.ts
-var CLI_VERSION = "0.5.0";
+var CLI_VERSION = "0.5.1";
 var DEFAULT_IO = {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text)

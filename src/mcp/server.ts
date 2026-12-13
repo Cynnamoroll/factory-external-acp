@@ -38,7 +38,7 @@ import { prepareDelegation, publicAudit, publicRecord, runWarnings } from './del
 import { Turn } from './turn.js';
 
 export const MCP_SERVER_NAME = 'factory-byok-extended';
-export const MCP_SERVER_VERSION = '0.5.0';
+export const MCP_SERVER_VERSION = '0.5.1';
 
 export interface HarnessMcpServerDependencies {
   registry?: HarnessRegistry;

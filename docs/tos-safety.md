@@ -4,7 +4,7 @@
 
 ## Provider eligibility
 
-Use only user-managed installations of the [pinned stable Linux x86-64 releases](adding-adapters.md): Antigravity 1.5.29, unified Grok Build 2.0.15 and Codex 0.177.3. Reject any other version. Discovery is offline and checks the local CLI's version and command help. Recheck the actual guarded launcher before each turn. No automatic updates, private copies or network lookups for releases.
+Use only user-managed installations with compatible [protocol and capabilities](adding-adapters.md). Client versions are not pinned: preserve the actual detected version and check the local command help offline. Recheck the actual guarded launcher before each turn. Negotiate ACP v1 and verify required settings and safeguards before sending work; stop if incompatible. No automatic updates, private copies or network lookups for releases.
 
 - **Antigravity** uses [Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/) through `agy acp`.
 - **Grok Build CLI** uses the [official ACP launcher](https://docs.grok.com/build/cli/headless-scripting.md), `grok --no-auto-update agent stdio`. Use only existing CLI-managed access through the advertised cached sign-in method. Do not supply API keys, change accounts, initiate sign-in or purchase access.

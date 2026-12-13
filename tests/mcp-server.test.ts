@@ -139,7 +139,7 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
 
     try {
       await client.connect(transport);
-      assert.equal(client.getServerVersion()?.version, '0.5.0');
+      assert.equal(client.getServerVersion()?.version, '0.5.1');
 
       const toolsList = await client.listTools();
       const toolNames = toolsList.tools.map((t) => t.name).sort();
@@ -269,7 +269,7 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
         providers: Array<{ provider: string; approvalPolicy?: string }>;
         binaries: { git: string | null };
       };
-      assert.equal(doctorJson.version, '0.5.0');
+      assert.equal(doctorJson.version, '0.5.1');
       assert.ok(doctorJson.binaries.git);
       assert.deepEqual(doctorJson.providers.map(p => p.provider).sort(), ['antigravity', 'codex', 'grok']);
       assert.equal(doctorJson.providers.find(p => p.provider === 'codex')?.approvalPolicy, 'no-escalation');

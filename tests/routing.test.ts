@@ -229,7 +229,7 @@ async function fixture(t: TestContext, requestPermission = false) {
     await server.connect(remote);
     await client.connect(local);
     t.after(async () => { await client.close(); await server.close(); });
-    assert.equal(client.getServerVersion()?.version, '0.5.0');
+    assert.equal(client.getServerVersion()?.version, '0.5.1');
     const { tools } = await client.listTools();
     assert.equal(tools.length, 12);
     const schema = tools.find(tool => tool.name === 'harness_switch')!.inputSchema;

@@ -20,7 +20,7 @@ import {
   type SpaceClientOptions,
 } from '../workstream/index.js';
 
-export const CLI_VERSION = '0.5.0';
+export const CLI_VERSION = '0.5.1';
 
 export interface CliIO {
   stdout: (text: string) => void;

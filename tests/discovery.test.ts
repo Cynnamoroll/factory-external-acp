@@ -30,7 +30,7 @@ async function workspace(t: TestContext) {
 }
 
 describe('Quiet installation detection', () => {
-  it('requires each exact stable version and only the approved bridge marker', () => {
+  it('accepts different client versions while requiring the approved bridge marker', () => {
     for (const [provider, version, older, newer] of [
       ['antigravity', '1.5.29', '1.5.27', '1.5.30'],
       ['grok', '2.0.15', '1.0.106', '2.0.16'],
@@ -39,7 +39,10 @@ describe('Quiet installation detection', () => {
       const acpBridge = provider === 'codex' ? 'local-app-server' : undefined;
       assert.equal(matchesRelease(provider, { version, acpBridge }), true);
       assert.equal(matchesRelease(provider, { version, acpBridge: acpBridge ? undefined : 'local-app-server' }), false);
-      for (const invalid of [undefined, '', older, newer, `${version}-rc.1`, `${version}+build`]) {
+      for (const supported of [older, newer, `${version}-rc.1`, `${version}+build`]) {
+        assert.equal(matchesRelease(provider, { version: supported, acpBridge }), true);
+      }
+      for (const invalid of [undefined, '', 'not-a-version', `${version}\nother`]) {
         assert.equal(matchesRelease(provider, { version: invalid, acpBridge }), false);
       }
     }
@@ -172,6 +175,32 @@ describe('Quiet installation detection', () => {
     await writeFile(join(bin, 'agy'), '#!/bin/sh\necho "1.5.29"\n');
     assert.deepEqual(await available(), []);
   });
+
+  it('reports actual native versions, not historical baselines, with standard ACP help', async t => {
+    const root = await workspace(t);
+    const bin = await isolatedBinaries(root);
+    for (const [binary, version, prefix, helpArgs, help] of [
+      ['agy', '1.5.30-rc.1+build', '', 'acp --help', 'Usage: agy acp [OPTIONS]'],
+      ['grok', '2.0.16', 'grok ', '--no-auto-update agent stdio --help', 'Usage: grok agent stdio [OPTIONS]'],
+      ['grok', '1.9.9', 'grok ', '--no-auto-update agent stdio --help', 'Usage: grok agent stdio [OPTIONS]'],
+      ['grok', '2.0.16-rc.1+build', 'grok ', '--no-auto-update agent stdio --help', 'Usage: grok agent stdio [OPTIONS]'],
+    ]) {
+      const versionArgs = binary === 'grok' ? '--no-auto-update --version' : '--version';
+      const banner = `${prefix}${version}${binary === 'grok' ? ' (f5c6f2a85b5a, public 1.0.106) [unified]' : ''}`;
+      await writeFile(join(bin, binary!), `#!/bin/sh
+case "$*" in
+  "${versionArgs}") echo '${banner}' ;;
+  "${helpArgs}") echo '${help}' ${binary === 'agy' ? '>&2' : ''} ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+      const adapter = binary === 'agy' ? new AntigravityAdapter({ binaryPath: join(bin, binary) })
+        : new GrokAdapter({ binaryPath: join(bin, binary!) });
+      const info = await adapter.checkAvailability();
+      assert.equal(info.available, true);
+      assert.equal(info.version, version);
+    }
+  });
 });
 
 async function discoveryFixture(t: TestContext, registry = createDefaultRegistry()) {
@@ -260,7 +289,7 @@ describe('Installed ACP choices', () => {
     const doctor = (await cli('doctor')).out;
     assert.match(doctor, /\[Codex\].*ACP via local App Server bridge/);
     assert.ok(doctor.includes(codex.permissionNotice));
-    for (const [version, flag] of [['0.175.0', '--stdio'], ['0.177.3', '--stdio-extra']]) {
+    for (const [version, flag] of [['0.175.0', '--stdio-extra'], ['0.177.3', '--stdio-extra']]) {
       await writeFile(binaryPath, `#!/bin/sh
 case "$*" in
   "--version") echo 'codex-cli ${version}' ;;

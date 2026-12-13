@@ -52,7 +52,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
 
     const pluginManifest = await readJson('plugin/.factory-plugin/plugin.json');
     assert.equal(pluginManifest.name, 'factory-byok-extended');
-    assert.equal(pluginManifest.version, '0.5.0');
+    assert.equal(pluginManifest.version, '0.5.1');
     assert.equal((await readJson('package.json')).version, pluginManifest.version);
     assert.equal(marketplace.version, pluginManifest.version);
     assert.equal(plugins[0]!.version, pluginManifest.version);
@@ -177,8 +177,8 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
   it('keeps installation, same-thread examples and essential limits on the front page', async () => {
     const readme = await readFile(join(repoRoot, 'README.md'), 'utf8');
     assertMentions(readme, 'Factory Droid', 'Linux x86-64', 'Node.js 22+', 'Git', 'authorized CLI',
-      `Antigravity ${SUPPORTED_VERSIONS.antigravity}`, `unified Grok Build ${SUPPORTED_VERSIONS.grok}`,
-      `Codex ${SUPPORTED_VERSIONS.codex}`, 'droid plugin marketplace add "$PWD"',
+      'Antigravity', 'unified Grok Build', 'Codex', 'no exact-version pin', 'actual version',
+      'droid plugin marketplace add "$PWD"',
       'droid plugin install factory-byok-extended@factory-byok-extended --scope user',
       '/harness', '/harness-models grok', '/harness-stop', 'Factory UI limitation',
       'model picker can’t change the external model', 'Droid wrapper', 'identifies the harness, not the model',
@@ -352,7 +352,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
     assert.equal(fm.model, 'inherit');
     assertMentions(fm.description, 'Non-interactive');
     assertMentions(worker, 'external-harness', 'SpawnAgent', 'agentLabel', 'harness_list', 'ACP',
-      'before every new or continued turn', 'exact release version', 'offline discovery',
+      'before every new or continued turn', 'protocol and capability compatibility', 'offline discovery',
       'No supported ACP harnesses are available.', 'without prompting, switching or invoking',
       'interactive: false', 'Never call `AskUser`', 'interactive parent', 'harness_continue',
       'harness_cancel', 'harness_audit_git');
@@ -433,7 +433,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
     ]);
     for (const content of [rules, guide, skill]) {
-      assertMentions(content, 'exact latest stable upstream Linux x86-64 CLI versions at plugin release',
+      assertMentions(content, 'protocol and capability compatibility', 'not exact client-version pins',
         `Antigravity ${SUPPORTED_VERSIONS.antigravity}`, `unified Grok Build ${SUPPORTED_VERSIONS.grok}`,
         `Codex ${SUPPORTED_VERSIONS.codex}`, 'user-managed installations', 'offline',
         'prerelease', 'No automatic updates');

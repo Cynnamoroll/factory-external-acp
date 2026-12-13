@@ -13,7 +13,7 @@ Check `droid plugin list --scope user` and `droid mcp list`. Start a fresh sessi
 
 ## Choosing an agent
 
-Discovery is offline and checks normal user-managed installations on Omarchy or PATH. The plugin requires the exact latest stable upstream Linux x86-64 CLI versions at plugin release. No automatic updates or prerelease support. Only installed, ACP-ready providers appear. If none qualify, Droid says “No supported ACP harnesses are available.” It never defaults to Grok or Codex.
+Discovery is offline and checks normal user-managed installations on Omarchy or PATH. Eligibility uses protocol and capability compatibility, not exact client-version pins. Older, newer and prerelease versions may qualify; the actual detected version is reported. Antigravity 1.5.29, unified Grok Build 2.0.15 and Codex 0.177.3 are historical validation baselines, not an allowlist. No automatic updates. Discovery checks command help, not account access or a live turn. ACP v1 and required session, model, effort and safety controls must still be verified before work. Only installed, ACP-ready providers appear. If none qualify, Droid says “No supported ACP harnesses are available.” It never defaults to Grok or Codex.
 
 - `[Antigravity]`: `/harness antigravity Fix the parser` uses `agy acp` (Agent Client Protocol).
 - `[Grok]`: `/harness grok Add parser tests` uses the unified Grok Build CLI. Grok has no mode selector. For Grok only, the child process puts the Omarchy dispatcher first, then `$HOME/.local/bin` before `/usr/bin`, without changing global PATH or account settings.

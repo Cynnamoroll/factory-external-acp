@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -26,6 +26,20 @@ async function fixture(t: TestContext, scenario: string) {
 }
 
 describe('local Codex ACP bridge', () => {
+  it('runs new and continued bridge turns on a newer client with the same verified policy', async t => {
+    const { run, adapter, trace } = await fixture(t, 'select');
+    const source = await readFile(adapter.binary, 'utf8');
+    await writeFile(adapter.binary, source.replace(SUPPORTED_VERSIONS.codex, '0.177.4'), { mode: 0o755 });
+    assert.equal((await adapter.checkAvailability()).version, '0.177.4');
+    for (const conversationId of [undefined, 'thread-1']) {
+      const result = await run({ conversationId, model: 'b', effort: 'low' });
+      assert.equal(result.status, 'success', result.error);
+      assert.equal(result.model, 'b');
+      assert.equal(result.effort, 'low');
+    }
+    assert.equal((await trace()).filter(x => x === 'turn/start').length, 2);
+  });
+
   it('streams an ordinary workspace command, discloses the policy and reopens without history', async t => {
     const { run, events, trace, cwd } = await fixture(t, 'workspace');
     for (const conversationId of [undefined, 'thread-1']) {

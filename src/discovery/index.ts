@@ -4,7 +4,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { grokPath } from '../adapters/grok-path.js';
 import type { HarnessRegistry } from '../adapters/registry.js';
 import type { HarnessAdapter, HarnessAvailability } from '../adapters/types.js';
-import { SUPPORTED_VERSIONS } from '../adapters/versions.js';
+import { isCliVersion, SUPPORTED_VERSIONS } from '../adapters/versions.js';
 
 export interface Installation {
   installed: boolean | null;
@@ -102,7 +102,8 @@ export async function detectInstallation(
 
 export function matchesRelease(provider: string, info: Pick<HarnessAvailability, 'version' | 'acpBridge'>): boolean {
   if (!Object.hasOwn(SUPPORTED_VERSIONS, provider)) return false;
-  return info.version === SUPPORTED_VERSIONS[provider as keyof typeof SUPPORTED_VERSIONS] &&
+  // Retain the exported name for callers; eligibility is no longer release-pinned.
+  return isCliVersion(info.version) &&
     info.acpBridge === (provider === 'codex' ? 'local-app-server' : undefined);
 }
 

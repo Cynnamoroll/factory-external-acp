@@ -81,8 +81,7 @@ esac
     const version = 'codex-cli 0.177.3';
     const help = 'Usage: codex app-server [OPTIONS] [COMMAND]\n      --stdio\n          Use stdio as the transport';
     for (const unsupported of [
-      'codex-cli 0.175.0', 'codex-cli 0.177.4', 'codex-cli 1.0.0',
-      `${version}-rc.1`, `${version}+build`, `${version}.1`, `${version} (custom)`,
+      `${version}.1`, `${version} (custom)`,
       'other 0.177.3', `codex-cli 0.176.0\n${version}`,
     ]) {
       await writeCli(unsupported, help);
@@ -91,6 +90,12 @@ esac
       assert.equal(rejected.status, 'error');
     }
     assert.deepEqual(new Set((await readFile(`${binaryPath}.log`, 'utf8')).trim().split('\n')), new Set(['--version']));
+    for (const supported of ['0.175.0', '0.177.4', '1.0.0', '0.177.3-rc.1', '0.177.3+build']) {
+      await writeCli(`codex-cli ${supported}`, help);
+      const info = await codex.checkAvailability();
+      assert.equal(info.available, true, supported);
+      assert.equal(info.version, supported);
+    }
     await writeFile(`${binaryPath}.log`, '');
     await writeCli(version, help);
     const entry = await codex.checkAvailability();
