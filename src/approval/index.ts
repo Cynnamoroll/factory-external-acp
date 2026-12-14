@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ReviewHandler } from '../mcp/turn.js';
-import { verifySpace, verifyWrapper, type WrapperScope } from '../routing/index.js';
+import { verifySpace, verifyWrapper, WrapperMismatch, type WrapperScope } from '../routing/index.js';
 import { bindingId, RouteError } from '../routing/schema.js';
 import { approvalMode, RouteStore } from '../routing/store.js';
 import type { SpaceClientOptions } from '../workstream/index.js';
@@ -65,19 +65,30 @@ export class ApprovalPolicy {
     const store = new RouteStore(root, scope.orchestratorSessionId, scope.workstreamSpaceId);
     const policy = await store.permissions();
     const current = async () => {
-      await verifyWrapper(this.options, scope);
+      try {
+        await verifyWrapper(this.options, scope);
+      } catch (error) {
+        if (error instanceof WrapperMismatch) return false;
+        throw error;
+      }
       const latest = await store.permissions();
       // A switch away and back cannot resurrect a withdrawn decision.
       return latest.mode === policy.mode && latest.revision === policy.revision;
     };
     if (policy.mode === 'human') return { verifyHuman: current };
-    const review: ReviewHandler = async (request, signal, onReady) => {
+    const review: ReviewHandler = async (request, signal, onReady, report) => {
       const { reviewId, cwd, kind, command, paths, expiresAt } = request;
-      if (signal.aborted || !await current() || signal.aborted) return 'deny';
+      const linked = async () => {
+        if (signal.aborted) return false;
+        const verified = await current().catch(() => undefined);
+        if (signal.aborted) return false;
+        if (verified !== true) report?.(verified === false ? 'review_link_changed' : 'review_unverified');
+        return verified === true;
+      };
+      if (!await linked()) return 'deny';
       const decision = await publishReview(root, { ...scope, reviewId },
-        { provider, cwd, kind, command, paths, expiresAt }, signal, onReady);
-      return decision === 'allow_once' && !signal.aborted && await current() && !signal.aborted
-        ? 'allow_once' : 'deny';
+        { provider, cwd, kind, command, paths, expiresAt }, signal, onReady, report);
+      return decision === 'allow_once' && await linked() && !signal.aborted ? 'allow_once' : 'deny';
     };
     return { review };
   }

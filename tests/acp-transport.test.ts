@@ -469,11 +469,11 @@ describe('ACP transport', () => {
   it('provides an exact noninteractive retry hint without exposing it in events', async t => {
     const { run, events } = await fixture(t, 'denied');
     const result = await run();
-    assert.deepEqual(result.deniedActions, [{ action: 'execute', displayName: 'pnpm test' }]);
+    assert.deepEqual(result.deniedActions, [{ action: 'execute', displayName: 'pnpm test', reason: 'review_disabled' }]);
     const terminal = events.find(event => event.type === 'result');
-    assert.deepEqual(terminal?.deniedActions, [{ action: 'execute' }]);
+    assert.deepEqual(terminal?.deniedActions, [{ action: 'execute', reason: 'review_disabled' }]);
     const interactive = await run({ onPermission: async () => 'deny' });
-    assert.deepEqual(interactive.deniedActions, [{ action: 'execute' }]);
+    assert.deepEqual(interactive.deniedActions, [{ action: 'execute', reason: 'review_not_approved' }]);
   });
 
   it('withholds unsafe, private, ambiguous and unanswerable denial details', async t => {
@@ -548,8 +548,12 @@ describe('ACP transport', () => {
       } });
       const choices = (await trace()).filter(x => typeof x === 'string' && /option-|cancelled/.test(x));
       assert.deepEqual(choices, scenario === 'duplicate' ? ['option-allow_once', 'option-reject_once']
-        : scenario === 'wrong' ? ['cancelled'] : ['option-reject_once']);
+        : scenario === 'wrong' || scenario === 'always' ? ['cancelled'] : ['option-reject_once']);
       if (scenario !== 'wrong') assert.equal(result.status, 'denied');
+      const reason = { duplicate: 'request_repeated', git: 'request_ineligible',
+        always: 'options_invalid', unknown: 'request_ineligible' }[scenario];
+      if (scenario === 'wrong') assert.deepEqual(result.deniedActions, []);
+      else assert.equal(result.deniedActions[0]?.reason, reason);
     }
     assert.equal(approvals, 1);
   });

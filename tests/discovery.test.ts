@@ -449,7 +449,7 @@ esac
     assert.equal(connect.mock.callCount(), 0);
   });
 
-  it('rechecks release versions on models, new turns and resumes without dispatch or fallback', async (t) => {
+  it('rechecks missing or malformed versions on models, new turns and resumes without dispatch or fallback', async (t) => {
     const { cwd, installed, actions, cli, call, registry, runStore } = await discoveryFixture(t);
     installed.add('agy');
     installed.add('grok');
@@ -458,7 +458,7 @@ esac
     assert.equal(first.status, 'success');
     const grok = registry.get('grok');
     const check = grok.checkAvailability.bind(grok);
-    for (const version of ['1.0.106', '2.0.16', '2.0.15-rc.1', undefined]) {
+    for (const version of ['unknown', '2.0', '2.0.15\nother', undefined]) {
       grok.checkAvailability = async () => ({ ...await check(), version });
       const list = await call('harness_list');
       assert.deepEqual(list.providers.map((p: { provider: string }) => p.provider), ['antigravity']);
@@ -480,13 +480,15 @@ esac
     assert.equal((await runStore.listRuns()).length, 1);
   });
 
-  it('does not replace an outdated default with another installed provider', async (t) => {
+  it('retains a compatible older default and never replaces an incompatible one', async (t) => {
     const { cwd, installed, actions, cli, call, registry } = await discoveryFixture(t);
     installed.add('agy');
     installed.add('grok');
     const agy = registry.get('antigravity');
     const check = agy.checkAvailability.bind(agy);
     agy.checkAvailability = async () => ({ ...await check(), version: '1.5.27' });
+    assert.equal((await call('harness_list')).defaultProvider, 'antigravity');
+    agy.checkAvailability = async () => ({ ...await check(), version: '1.5.27', available: false });
     const list = await call('harness_list');
     assert.equal(list.defaultProvider, null);
     assert.deepEqual(list.providers.map((p: { provider: string }) => p.provider), ['grok']);

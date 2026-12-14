@@ -33,6 +33,38 @@ A thread switch changes neither the default nor another conversation. Ask what�
 
 An empty Git guard log means “no attempts logged”, not “no attempts”. Verify interception separately from the Git audit of `HEAD`, branch, refs and working tree. The Codex 0.177.3 pilot passed with no grants. It tested the CLI and bridge, not the installed plugin or full release. The temporary guard log had no entry, but the probe returned exit code 126 and the exact guard diagnostic.
 
+## When work is blocked
+
+Prefer native workspace read/edit tools within an authorized coding task, and explicit supported project checks. Grok read/edit permission callbacks remain ineligible. Recognition only makes an operation reviewable; it never grants permission. Tests and other project scripts can execute code.
+
+Antigravity file review requires one explicit workspace target. A root listing is a read only. Extra scope such as depth, a destination, conflicting locations or unknown instructions blocks review. A label or location hint cannot replace the target. Sensitive names remain blocked even inside quoted paths.
+
+Examples of reviewable forms, run from the verified workspace:
+
+```sh
+ls .
+rg --no-config pattern keep.txt
+pnpm test -- --runInBand tests/parser.test.ts
+node --test tests/check.test.js
+```
+
+Use actual scoped files and supported test options. `rg` requires `--no-config` and explicit workspace regular files, not directory trees. Sensitive, escaping or symlinked paths are rejected. Shell chaining, expansion and indirect execution are not supported.
+
+Never split, disguise or repackage a denied command to get around checks. No automatic replay, account changes or weaker safety settings. A deliberately requested retry requires a fresh eligible request and decision; Codex blocked actions cannot be approved or replayed.
+
+Report the observed stage and safe reason, not a guessed cause:
+
+- **Plugin filtering or failed verification:** the request may never reach review. Check the supported operation and actual owner/task binding.
+- **Review failure, missing approval or expiry:** check the original turn's status and review connection. No notice does not mean the user or orchestrator denied it.
+- **Provider refusal, access or tool failure:** report only what the provider actually established. An approval does not prove execution.
+- **Sync error:** report task/log synchronization separately from the work result.
+
+`review_unverified` means the plugin could not verify the binding or policy. Only `review_link_changed` indicates an observed mismatch. Both block approval. For Codex, `no_escalation` identifies a plugin rejection. A declined item without an approval request instead produces `provider_refused`, without assigning a plugin reason.
+
+Check partial edits and audits before deciding what to do next. If the cause is unknown, say so and ask how to proceed.
+
+For diagnostics, `deniedActions[].reason` identifies the gate that stopped an action. `review_not_approved` does not prove an explicit denial. `permissionDiagnostics` records permission-stage codes; `runSignals` separates observed provider, access, tool and synchronization outcomes. Empty fields are omitted. Use `permissionExpired` and `permissionReason` for expiry. Don't infer a command or cause from a stored action kind or reconstruct private request details.
+
 ## Integration
 
 A wrapper gets `workstreamSpaceId` from the Shared File Space notice and passes it with `workstreamTaskId` and its own `agentSessionId` on every linked turn. Preserve supported `sandbox` and `addDirs` restrictions. Never substitute a weaker mode.

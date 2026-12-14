@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isEligiblePermission, isPermissionExpiry } from '../acp/permissions.js';
+import { permissionDiagnosticsOf, runSignalsOf, type PermissionDiagnostic, type RunSignal } from '../acp/diagnostics.js';
 import { activity } from '../runner/progress.js';
 import type {
   HarnessEvent,
@@ -14,6 +15,8 @@ interface PendingPermission extends HarnessPermissionRequest {
   expiresAt: string;
 }
 
+type ReviewReport = (code: Extract<PermissionDiagnostic, 'review_unverified' | 'review_link_changed' | 'review_declined' | 'review_lost'>) => void;
+
 export interface Decision {
   requestId: string;
   conversationId: string;
@@ -25,6 +28,7 @@ export type ReviewHandler = (
   request: HarnessPermissionRequest & { reviewId: string; expiresAt: string },
   signal: AbortSignal,
   onReady: () => void,
+  report?: ReviewReport,
 ) => Promise<HarnessPermissionDecision>;
 
 interface TurnOptions {
@@ -58,6 +62,29 @@ export class Turn<T> {
   private readonly waiters = new Set<() => void>();
   private idle?: NodeJS.Timeout;
   private expired = false;
+  // Bounded, fixed codes only. Never retain action strings or verifier errors.
+  private readonly diagnostics = new Set<PermissionDiagnostic>();
+  private readonly signals = new Set<RunSignal>();
+
+  get permissionDiagnostics(): PermissionDiagnostic[] {
+    return [...this.diagnostics];
+  }
+
+  get runSignals(): RunSignal[] {
+    return [...this.signals];
+  }
+
+  /** Merges saved runner codes with this live controller's codes. */
+  permissionSummary(saved?: readonly PermissionDiagnostic[]) {
+    const codes = permissionDiagnosticsOf([...(saved ?? []), ...this.diagnostics]);
+    return {
+      ...(codes && { permissionDiagnostics: codes }),
+      ...(this.expired && {
+        permissionExpired: true,
+        permissionReason: 'A permission request expired and was denied. Do not replay it.',
+      }),
+    };
+  }
 
   get permissionExpired(): boolean {
     return this.expired;
@@ -82,6 +109,10 @@ export class Turn<T> {
 
   readonly onEvent = (event: HarnessEvent) => {
     if (event.provider !== this.options.provider || this.controller.signal.aborted) return;
+    if (event.type === 'status') {
+      for (const code of permissionDiagnosticsOf([event.permissionDiagnostic]) ?? []) this.diagnostics.add(code);
+      for (const code of runSignalsOf([event.runSignal]) ?? []) this.signals.add(code);
+    }
     switch (event.type) {
       case 'init':
         if (this.conversationId && this.conversationId !== event.conversationId) {
@@ -110,7 +141,10 @@ export class Turn<T> {
       request.conversationId !== this.conversationId || request.cwd !== this.options.cwd ||
       (this.options.provider === 'grok' && request.kind !== 'execute') ||
       !request.toolCallId || !isEligiblePermission(request)
-    ) return 'deny';
+    ) {
+      this.diagnostics.add('request_not_reviewable');
+      return 'deny';
+    }
 
     const { review } = this.options;
     const lifetime = new AbortController();
@@ -134,6 +168,12 @@ export class Turn<T> {
         const allowed = decision === 'allow_once' && !expired &&
           !signal.aborted && !this.controller.signal.aborted && this.conversationId === action.conversationId &&
           isEligiblePermission(request) && isDeepStrictEqual(original, copyAction(request));
+        if (!allowed) {
+          this.diagnostics.add(expired ? 'permission_expired'
+            : signal.aborted || this.controller.signal.aborted ? 'permission_cancelled'
+            : review && !this.pending.ready ? 'review_unavailable'
+            : 'review_not_allowed');
+        }
         clearTimeout(timer);
         signal.removeEventListener('abort', deny);
         this.controller.signal.removeEventListener('abort', deny);
@@ -157,7 +197,10 @@ export class Turn<T> {
       const reviewRequest = { ...copyAction(action), reviewId, expiresAt: action.expiresAt };
       Object.freeze(reviewRequest.paths);
       try {
-        void review(Object.freeze(reviewRequest), lifetime.signal, onReady).then(decision => {
+        const report: ReviewReport = code => {
+          if (this.pending?.action === action) this.diagnostics.add(code);
+        };
+        void review(Object.freeze(reviewRequest), lifetime.signal, onReady, report).then(decision => {
           settle(this.pending?.ready ? decision : 'deny');
         }, deny);
       } catch {
@@ -182,10 +225,16 @@ export class Turn<T> {
     if (reply.decision === 'allow_once' && verifyHuman) {
       pending.ready = false;
       this.progress = 'Verifying human review';
+      const refuse = (code: 'review_link_changed' | 'review_unverified') => {
+        if (this.pending === pending) this.diagnostics.add(code);
+        settle('deny');
+      };
       void Promise.resolve().then(() => this.pending === pending && verifyHuman()).then(
-        verified => settle(verified === true ? 'allow_once' : 'deny'), () => settle('deny'),
+        verified => verified === true ? settle('allow_once') : refuse(verified === false ? 'review_link_changed' : 'review_unverified'),
+        () => refuse('review_unverified'),
       );
     } else {
+      if (reply.decision === 'deny') this.diagnostics.add('review_declined');
       settle(reply.decision);
     }
     return true;
@@ -215,6 +264,8 @@ export class Turn<T> {
       conversationId: this.conversationId ?? null,
       status: stopping ? 'cancelling' : pending ? 'permission_required' : 'running',
       progress: stopping ? 'Stopping the turn' : pending ? 'Waiting for approval' : this.progress,
+      ...this.permissionSummary(),
+      ...(this.signals.size && { runSignals: [...this.signals] }),
       ...(pending?.reviewId && {
         approvalMode: 'orchestrator' as const, reviewId: pending.reviewId, expiresAt: pending.action.expiresAt,
       }),

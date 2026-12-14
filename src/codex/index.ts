@@ -139,7 +139,7 @@ class Turn {
     // their failure state, not MCP names, arguments, results or diagnostics.
     if (kind === 'other') {
       if (method !== 'item/completed') return;
-      if (item.status === 'declined') return this.refuse({ ...params, itemId: item.id });
+      if (item.status === 'declined') return this.refuse({ ...params, itemId: item.id }, kind, 'provider');
       if (item.status === 'failed' || item.status === 'interrupted' || item.success === false || item.error != null) {
         this.update({ sessionUpdate: 'tool_call_update', toolCallId: identifier(item.id), kind, status: 'failed' });
       }
@@ -152,13 +152,13 @@ class Turn {
         status: 'pending', rawInput: kind === 'execute' ? { command: commandText(item.command) } : undefined,
       });
     } else {
-      if (item.status === 'declined') return this.refuse({ ...params, itemId: toolCallId }, kind);
+      if (item.status === 'declined') return this.refuse({ ...params, itemId: toolCallId }, kind, 'provider');
       const ok = item.status === 'completed' && (kind !== 'execute' || item.exitCode === 0);
       this.update({ sessionUpdate: 'tool_call_update', toolCallId, kind, status: ok ? 'completed' : 'failed' });
     }
   }
 
-  refuse(params: Fields, kind: 'execute' | 'edit' | 'other' = 'other') {
+  refuse(params: Fields, kind: 'execute' | 'edit' | 'other', source: 'provider' | 'bridge') {
     if (this.finished || this.cancelled || !this.id ||
         (params.turnId != null && params.turnId !== this.id) ||
         (params.threadId != null && params.threadId !== this.sessionId)) return;
@@ -169,7 +169,7 @@ class Turn {
     // Report a final denial as a tool outcome, never as an ACP decision.
     this.update({
       sessionUpdate: 'tool_call_update', toolCallId, kind, status: 'failed',
-      _meta: { 'factory/denied': true },
+      _meta: source === 'bridge' ? { 'factory/denied': true } : { 'factory/providerDeclined': true },
     });
   }
 }
@@ -206,7 +206,7 @@ export function connectCodex(
   server.onRequest = async (method, params) => {
     const kind = method === 'item/commandExecution/requestApproval' ? 'execute'
       : method === 'item/fileChange/requestApproval' ? 'edit' : 'other';
-    turn?.refuse(params, kind);
+    turn?.refuse(params, kind, 'bridge');
     if (kind !== 'other') {
       const cancel = Array.isArray(params.availableDecisions) && params.availableDecisions.includes('cancel');
       return { decision: cancel ? 'cancel' : 'decline' };

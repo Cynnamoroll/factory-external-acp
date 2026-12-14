@@ -1,3 +1,5 @@
+import type { PermissionDenialReason, PermissionDiagnostic, RunSignal } from '../acp/diagnostics.js';
+
 export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | (string & {});
 
 export type HarnessMode = 'default' | 'plan' | 'accept-edits';
@@ -122,6 +124,7 @@ export interface HarnessToolCall {
 export interface HarnessDeniedAction {
   action: string;
   displayName?: string;
+  reason?: PermissionDenialReason;
 }
 
 export type HarnessRunStatus =
@@ -232,6 +235,8 @@ export interface HarnessStatusEvent {
   stepType?: string;
   state?: string;
   message?: string;
+  permissionDiagnostic?: PermissionDiagnostic;
+  runSignal?: RunSignal;
 }
 
 export interface HarnessStderrEvent {
@@ -284,6 +289,8 @@ export interface HarnessRunResult {
   usage?: HarnessTokenUsage;
   toolCalls: HarnessToolCall[];
   deniedActions: HarnessDeniedAction[];
+  /** Fixed codes for observable non-permission outcomes. */
+  signals?: RunSignal[];
   warnings: string[];
   structuredOutput?: unknown;
   stderr: string;

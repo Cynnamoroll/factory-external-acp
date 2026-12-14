@@ -97,6 +97,8 @@ describe('local Codex ACP bridge', () => {
     const result = await denied.run();
     assert.equal(result.status, 'denied');
     assert.equal(result.deniedActions.length, 1);
+    assert.equal(result.deniedActions[0]?.reason, 'no_escalation');
+    assert.ok(!result.signals?.includes('provider_refused'));
     assert.ok((await denied.trace()).includes('cancel'));
     const decline = await fixture(t, 'decline');
     assert.equal((await decline.run()).status, 'partial');
@@ -132,6 +134,10 @@ describe('local Codex ACP bridge', () => {
       const result = await (await fixture(t, scenario)).run();
       assert.equal(result.status, scenario === 'deniedFailed' ? 'error' : 'partial', scenario);
       assert.equal(result.deniedActions.length, scenario === 'toolFailed' ? 0 : 1, scenario);
+      if (scenario === 'declined') {
+        assert.equal(result.deniedActions[0]?.reason, undefined);
+        assert.deepEqual(result.signals, ['provider_refused']);
+      }
     }
   });
 
@@ -145,6 +151,10 @@ describe('local Codex ACP bridge', () => {
       const result = await run();
       assert.equal(result.status, status, outcome);
       assert.equal(result.deniedActions.length, outcome.includes('declined') ? 1 : 0);
+      if (outcome.includes('declined')) {
+        assert.equal(result.deniedActions[0]?.reason, undefined);
+        assert.deepEqual(result.signals, ['provider_refused']);
+      }
       assert.deepEqual(result.toolCalls.map(t => [t.name, t.status]), [['other', 'error']]);
       assert.equal(events.filter(e => e.type === 'tool_end' && e.error).length, 1);
       assert.doesNotMatch(JSON.stringify({ result, events }), /PRIVATE|mcpToolCall|dynamicToolCall|collabAgentToolCall/);

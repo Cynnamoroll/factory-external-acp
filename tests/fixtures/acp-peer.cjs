@@ -36,6 +36,10 @@ if (binary === 'droid') {
   const saved = join(root, `doc-${doc.id}`);
   if (existsSync(saved)) Object.assign(doc, JSON.parse(readFileSync(saved, 'utf8')));
   if (action === 'write') {
+    if (existsSync(join(root, 'sync-failure'))) {
+      console.error(JSON.stringify({ status: 503, code: 'SYNTHETIC_PRIVATE_SYNC_DETAIL' }));
+      process.exit(1);
+    }
     const [, fileArg, file, idArg, id, versionArg, version] = rest;
     if (fileArg !== '--file' || !file.startsWith(join(root, 'fbe-space-doc-')) ||
         idArg !== '--document-id' || id !== doc.id || versionArg !== '--expected-version' || version !== doc.version) process.exit(2);
@@ -113,8 +117,10 @@ if (args === (grok ? '--no-auto-update models' : 'models') && process.cwd() === 
 record(args);
 if (args !== launch || process.cwd() !== join(root, 'repo')) process.exit(2);
 const scenario = readFileSync(join(root, 'scenario'), 'utf8');
+const reliability = scenario === 'reliability'
+  ? JSON.parse(readFileSync(join(root, 'reliability.json'), 'utf8')) : undefined;
 appendFileSync(join(root, 'pid'), `${process.pid}\n`);
-const sessionId = scenario.startsWith('routing') || scenario === 'review' ? `fixture-${binary}` : 'fixture-acp';
+const sessionId = scenario.startsWith('routing') || scenario === 'review' || reliability ? `fixture-${binary}` : 'fixture-acp';
 const select = (id, ...values) => ({
   id, name: id, type: 'select', currentValue: values[0], options: values.map(value => ({ name: value, value })),
 });
@@ -126,7 +132,8 @@ const update = update => send({ method: 'session/update', params: { sessionId, u
 const message = text => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
 let prompt;
 let request = 0;
-const toolCallId = () => grok ? `fixture\ncall-${request}` : `action-${request}`;
+const toolCallId = () => reliability?.opaqueId ? `opaque-token-${request}` :
+  grok ? `fixture\ncall-${request}` : `action-${request}`;
 
 function ask(command) {
   request++;
@@ -146,6 +153,14 @@ function ask(command) {
     toolCall.rawInput = { TargetFile: join(process.cwd(), 'result.txt'), Cwd: process.cwd() };
   } else {
     toolCall.rawInput = { CommandLine: command, Cwd: process.cwd() };
+  }
+  if (reliability?.rootRead) {
+    toolCall.kind = 'read';
+    toolCall.rawInput = { AbsolutePath: process.cwd() };
+  }
+  if (reliability?.malformed) {
+    if (grok) toolCall.rawInput.is_background = true;
+    else toolCall.rawInput.command = 'SYNTHETIC_PRIVATE_CONFLICT';
   }
   update({ sessionUpdate: 'tool_call', ...toolCall, status: 'pending' });
   const options = grok ? [
@@ -195,6 +210,16 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (params.sessionId !== sessionId) process.exit(2);
       prompt = id;
       if (scenario === 'timeout') return;
+      if (reliability?.syncFailure) writeFileSync(join(root, 'sync-failure'), '');
+      if (reliability?.outcome === 'access') {
+        return send({ id, error: { code: -32000, message: 'SYNTHETIC_PRIVATE_ACCESS_DETAIL' } });
+      }
+      if (reliability?.outcome === 'refusal') return reply(id, { stopReason: 'refusal' });
+      if (reliability?.outcome === 'tool') {
+        update({ sessionUpdate: 'tool_call', toolCallId: 'failed-tool', title: 'SYNTHETIC_PRIVATE_TOOL_DETAIL',
+          kind: 'execute', status: 'failed', rawOutput: 'SYNTHETIC_PRIVATE_TOOL_OUTPUT' });
+        return reply(id, { stopReason: 'end_turn' });
+      }
       if (configOptions && (params.prompt.length !== 1 || !params.prompt[0].text.endsWith('\n\nPROMPT_CANARY') ||
           /neon|carbon|grok|high|routeId|revision|[a-f0-9-]{36}/i.test(params.prompt[0].text))) process.exit(2);
       if (scenario === 'replay' || (configOptions && scenario !== 'routing-permission')) {
@@ -207,7 +232,7 @@ createInterface({ input: process.stdin }).on('line', line => {
         record(`git:${git.status}`);
         return ask('git commit --dry-run');
       }
-      return ask('echo ONCE > result.txt');
+      return ask(reliability?.command ?? 'echo ONCE > result.txt');
     case 'session/cancel':
       return reply(prompt, { stopReason: 'cancelled' });
     case 'session/close':
@@ -218,7 +243,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       record(choice);
       if (scenario === 'stop') return;
       const allowed = choice === (grok ? 'allow-once' : 'allow_once');
-      if (allowed) writeFileSync('result.txt', 'ONCE\n', { flag: 'wx' });
+      if (allowed && !reliability) writeFileSync('result.txt', 'ONCE\n', { flag: 'wx' });
       update({
         sessionUpdate: 'tool_call_update', toolCallId: toolCallId(),
         status: allowed ? 'completed' : 'failed', rawOutput: 'OUTPUT_CANARY',

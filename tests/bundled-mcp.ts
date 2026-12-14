@@ -234,7 +234,7 @@ export async function call<T>(
   } catch {
     throw new Error(`${name} ${phase ?? ''} returned non-JSON content`);
   }
-  const expected = error === 'terminal' ? ['error', 'timeout'].includes(body.status) : error;
+  const expected = error === 'terminal' ? ['error', 'auth_required', 'timeout', 'policy_violation'].includes(body.status) : error;
   if (phase && process.env.FBE_ACP_DIAGNOSTICS === '1' && body.status === 'success') console.log(turnDiagnostic(body, phase));
   expect(Boolean(reply.isError), `${name} ${turnDiagnostic(body, phase)}`).toBe(expected);
   return body;

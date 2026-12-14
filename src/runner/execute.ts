@@ -20,6 +20,10 @@ import { snapshotChanges, summarizeChanges } from './changes.js';
 import { gitChange, summarizeAudit, summarizeEvent, summarizeTool } from './progress.js';
 import { RunStore, type RunRecord, type StoredRunStatus, type SwitchHooks } from './run-store.js';
 import { selectionSchema } from './selection.js';
+import {
+  isPermissionDenialReason, permissionDiagnosticsOf, runSignalsOf,
+  type PermissionDiagnostic, type RunSignal,
+} from '../acp/diagnostics.js';
 
 export const EDIT_ONLY_PROMPT_PREFIX = [
   '[Edit-Only Boundary]',
@@ -46,6 +50,7 @@ export interface TaskSyncContext {
 }
 
 export interface TaskSyncHooks {
+  hasErrors?(): boolean;
   onStart?(ctx: TaskSyncContext): Promise<void> | void;
   onProgress?(ctx: TaskSyncContext, event: HarnessEvent): Promise<void> | void;
   onComplete?(
@@ -76,6 +81,7 @@ export interface HarnessExecutionRequest {
   extraEnv?: Record<string, string | undefined>;
   signal?: AbortSignal;
   onPermission?: HarnessRunOptions['onPermission'];
+  permissionDiagnostics?: () => readonly PermissionDiagnostic[];
   agentSessionId?: string;
   taskId?: string;
   spaceId?: string;
@@ -250,10 +256,13 @@ async function runTurn(
   let writes = Promise.resolve();
   const pending = new Set<Promise<void>>();
   const warnings = new Set<string>();
-  const observe = async (fn: () => void | Promise<void> | undefined) => {
+  const diagnostics = new Set<PermissionDiagnostic>();
+  const signals = new Set<RunSignal>();
+  const observe = async (fn: () => void | Promise<void> | undefined, sync = false) => {
     try {
       await fn();
     } catch {
+      signals.add(sync ? 'sync_failed' : 'progress_not_saved');
       warnings.add('A progress update could not be delivered.');
     }
   };
@@ -293,11 +302,16 @@ async function runTurn(
         running.effort = initialSettings.effort;
       }
       writes = writes.then(() => runStore.saveRun(running)).catch(() => {
+        signals.add('progress_not_saved');
         warnings.add('The live conversation link could not be saved.');
       });
     }
   };
   const onEvent = (event: HarnessEvent) => {
+    if (event.type === 'status') {
+      for (const code of permissionDiagnosticsOf([event.permissionDiagnostic]) ?? []) diagnostics.add(code);
+      for (const code of runSignalsOf([event.runSignal]) ?? []) signals.add(code);
+    }
     if (event.type === 'init' || event.type === 'result') {
       const confirmed = event.provider === provider && (!running.selection || ready) ? confirmation(event) : undefined;
       event = { ...event, model: confirmed?.model, effort: confirmed?.effort };
@@ -306,23 +320,33 @@ async function runTurn(
     const safe = summarizeEvent(event);
     if (safe) {
       writes = writes.then(() => runStore.appendEventLog(runId, safe)).catch(() => {
+        signals.add('progress_not_saved');
         warnings.add('A local activity update could not be saved.');
       });
     }
     const update = Promise.all([
       observe(() => request.onEvent?.(event)),
-      observe(() => taskSync?.onProgress?.(ctx, event)),
+      observe(() => taskSync?.onProgress?.(ctx, event), true),
     ]).then(() => { pending.delete(update); });
     pending.add(update);
   };
-  const permissionEvent = (state: string) => onEvent({
+  const permissionEvent = (state: string, permissionDiagnostic?: PermissionDiagnostic) => onEvent({
     type: 'status', timestamp: new Date().toISOString(),
-    provider, stepType: 'permission', state,
+    provider, stepType: 'permission', state, permissionDiagnostic,
   });
   const onPermission: HarnessRunOptions['onPermission'] = request.onPermission
     ? async (action, actionSignal) => {
+        if (signal?.aborted || actionSignal.aborted) {
+          diagnostics.add('turn_stopping');
+          permissionEvent('denied', 'turn_stopping');
+          return 'deny';
+        }
         if ((running.selection && !ready) || mismatchedSession || running.conversationId !== action.conversationId ||
-            action.cwd !== cwd || signal?.aborted || actionSignal.aborted) return 'deny';
+            action.cwd !== cwd) {
+          diagnostics.add('session_unverified');
+          permissionEvent('denied', 'session_unverified');
+          return 'deny';
+        }
         permissionEvent('waiting');
         let allowed = false;
         try {
@@ -427,7 +451,14 @@ async function runTurn(
     durationMs: Date.now() - startedMs,
     usage: adapterResult.usage,
     toolCalls: adapterResult.toolCalls.map(summarizeTool),
-    deniedActions: adapterResult.deniedActions.map(() => ({ action: 'Denied action' })),
+    deniedActions: adapterResult.deniedActions.map(({ reason }) => ({
+      action: 'Denied action', ...(isPermissionDenialReason(reason) && { reason }),
+    })),
+    permissionDiagnostics: permissionDiagnosticsOf([
+      ...diagnostics, ...(request.permissionDiagnostics?.() ?? []),
+      ...adapterResult.deniedActions.map(action => action.reason),
+    ]),
+    runSignals: runSignalsOf([...signals, ...(adapterResult.signals ?? [])]),
     warnings: [...warnings],
     error: error && status !== 'policy_violation' ? `Turn ended: ${status}. Review the agent for details.` : error,
     authRequired: adapterResult.authRequired,
@@ -440,10 +471,16 @@ async function runTurn(
     await runStore.withSelectionLock(record, () => runStore.saveRun(record));
   } finally {
     if (failure && status === 'error') {
-      await observe(() => taskSync?.onError?.(ctx, failure!, result));
+      await observe(() => taskSync?.onError?.(ctx, failure!, result), true);
     } else {
-      await observe(() => taskSync?.onComplete?.(ctx, result));
+      await observe(() => taskSync?.onComplete?.(ctx, result), true);
     }
+  }
+  if (taskSync?.hasErrors?.()) signals.add('sync_failed');
+  const finalSignals = runSignalsOf([...(record.runSignals ?? []), ...signals]);
+  if (JSON.stringify(finalSignals) !== JSON.stringify(record.runSignals)) {
+    record.runSignals = result.record.runSignals = finalSignals;
+    await runStore.withSelectionLock(record, () => runStore.saveRun(record));
   }
   if (failure && status === 'error') throw failure;
   return result;

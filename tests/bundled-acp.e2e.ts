@@ -155,6 +155,7 @@ describe('bundled MCP with simulated ACP peer', () => {
       const agy = join(bin, 'agy');
       const grok = join(bin, 'grok');
       const empty = 'No supported ACP harnesses are available.';
+      const versions: Record<Provider, string> = { ...SUPPORTED_VERSIONS };
       async function list(...ready: Provider[]) {
         const result = await call<{
           providers: (ApprovalInfo & { provider: Provider; agentLabel: string; version: string; acpBridge?: string })[];
@@ -166,7 +167,7 @@ describe('bundled MCP with simulated ACP peer', () => {
         for (const p of result.providers) {
           checkApprovalPolicy(p);
           expect(p.agentLabel).toBe(labels[p.provider]);
-          expect(p.version).toBe(SUPPORTED_VERSIONS[p.provider]);
+          expect(p.version).toBe(versions[p.provider]);
           expect(p.acpBridge).toBe(p.provider === 'codex' ? 'local-app-server' : undefined);
         }
         expect(JSON.stringify(result)).not.toMatch(/setup|install command|sign in|login|\?/i);
@@ -183,22 +184,25 @@ describe('bundled MCP with simulated ACP peer', () => {
       }
       await list(...providers);
       await unavailable('unknown', 'Available ACP harnesses: [Antigravity], [Grok], [Codex].');
-      const legacy = { antigravity: '1.5.27', grok: '1.0.106', codex: '0.175.0' };
+      const legacy = { antigravity: '1.5.27', grok: '2.0.14', codex: '0.175.0' };
       for (const id of providers) {
         const versionFile = join(root, `${launches[id].command}-version`);
         const stable = SUPPORTED_VERSIONS[id];
         const newer = stable.replace(/\d+$/, patch => String(Number(patch) + 1));
-        const others = providers.filter(p => p !== id);
-        const available = `Available ACP harnesses: ${others.map(p => labels[p]).join(', ')}.`;
         for (const version of [legacy[id], newer, `${stable}-rc.1`]) {
           await writeFile(versionFile, version);
-          // Dispatch must refresh even if the last list showed a supported installation.
-          await unavailable(id, available);
-          await list(...others);
+          versions[id] = version;
+          await list(...providers);
         }
         await writeFile(versionFile, stable);
+        versions[id] = stable;
         await list(...providers);
       }
+      await writeFile(join(root, 'grok-version'), '1.0.106');
+      await list('antigravity', 'codex');
+      await unavailable('grok', 'Available ACP harnesses: [Antigravity], [Codex].');
+      await writeFile(join(root, 'grok-version'), SUPPORTED_VERSIONS.grok);
+      await list(...providers);
       await writeFile(join(root, 'no-stdio'), '');
       await list(...nativeProviders);
       await unavailable('codex', 'Available ACP harnesses: [Antigravity], [Grok].');

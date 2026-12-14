@@ -232,6 +232,8 @@ describe('Orchestrator turn decisions', () => {
       check.resolve(outcome !== 'changed');
       assert.equal(await decision, outcome === 'valid' ? 'allow_once' : 'deny', outcome);
       assert.equal(turn.permissionExpired, outcome === 'expired', outcome);
+      assert.equal(turn.permissionDiagnostics.includes('review_link_changed'), outcome === 'changed', outcome);
+      assert.equal(turn.permissionDiagnostics.includes('review_unverified'), outcome === 'failed', outcome);
     }
   });
 });

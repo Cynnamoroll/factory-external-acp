@@ -41,13 +41,23 @@ var init_events = __esm({
       onEvent;
       tools = /* @__PURE__ */ new Map();
       denied = /* @__PURE__ */ new Set();
+      signals = /* @__PURE__ */ new Set();
       result;
       emit(event) {
         this.onEvent?.({ ...event, provider: this.result.provider, timestamp: (/* @__PURE__ */ new Date()).toISOString() });
       }
-      deny(id, kind, displayName) {
+      deny(id, kind, displayName, reason) {
         this.denied.add(id);
-        this.result.deniedActions.push({ action: kind ?? "unknown", ...displayName && { displayName } });
+        this.result.deniedActions.push({
+          action: kind ?? "unknown",
+          ...displayName && { displayName },
+          ...reason && { reason }
+        });
+        if (reason) this.emit({ type: "status", permissionDiagnostic: reason });
+      }
+      signal(code) {
+        if (!this.signals.has(code)) this.emit({ type: "status", runSignal: code });
+        this.signals.add(code);
       }
       update(u) {
         this.result.rawEventsCount++;
@@ -58,7 +68,10 @@ var init_events = __esm({
         if (u.sessionUpdate === "plan") this.emit({ type: "status", state: "planning" });
         if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") return;
         if (this.result.provider === "codex" && u._meta?.["factory/denied"] === true) {
+          this.deny(u.toolCallId, u.kind, void 0, "no_escalation");
+        } else if (this.result.provider === "codex" && u._meta?.["factory/providerDeclined"] === true) {
           this.deny(u.toolCallId, u.kind);
+          this.signal("provider_refused");
         }
         let tool = this.tools.get(u.toolCallId);
         const command = (u.kind ?? tool?.name) === "execute" ? checkName(u.rawInput) : void 0;
@@ -73,6 +86,7 @@ var init_events = __esm({
         if (tool.status !== "active" || u.status !== "completed" && u.status !== "failed") return;
         tool.status = u.status === "completed" && !this.denied.has(u.toolCallId) ? "done" : "error";
         if (tool.status === "error") tool.error = { message: "ACP tool failed or was denied." };
+        if (u.status === "failed" && !this.denied.has(u.toolCallId)) this.signal("tool_failed");
         this.emit({ type: "tool_end", toolName: tool.name, stepIndex: tool.stepIndex, error: tool.error, parameters: tool.parameters });
       }
       complete({ stopReason, usage }) {
@@ -93,9 +107,11 @@ var init_events = __esm({
           r.status = "denied";
           r.error = "An action was denied. Review changes and request a scoped follow-up if needed.";
         } else if (stopReason === "cancelled") {
+          this.signal("provider_cancelled");
           r.status = "cancelled";
           r.error = "The ACP server cancelled the turn.";
         } else if (r.deniedActions.length || stopReason === "refusal") {
+          if (stopReason === "refusal") this.signal("provider_refused");
           r.status = progress ? "partial" : "denied";
           r.error = "An action was denied. Review changes and request a scoped follow-up if needed.";
         } else if (stopReason !== "end_turn" || r.toolCalls.some((t) => t.status !== "done")) {
@@ -108,6 +124,8 @@ var init_events = __esm({
       finish(start) {
         const r = this.result;
         r.durationSeconds = (Date.now() - start) / 1e3;
+        if (r.status === "auth_required") this.signal("access_required");
+        if (this.signals.size) r.signals = [...this.signals];
         this.emit({
           type: "result",
           status: r.status,
@@ -119,7 +137,7 @@ var init_events = __esm({
           durationSeconds: r.durationSeconds,
           numTurns: r.numTurns,
           usage: r.usage,
-          deniedActions: r.deniedActions.map(({ action }) => ({ action }))
+          deniedActions: r.deniedActions.map(({ action, reason }) => ({ action, ...reason && { reason } }))
         });
         return r;
       }
@@ -8770,7 +8788,7 @@ function connectCodex(app, child, cwd, path, onDrift) {
   server.onDisconnect = () => turn?.fail();
   server.onRequest = async (method, params) => {
     const kind = method === "item/commandExecution/requestApproval" ? "execute" : method === "item/fileChange/requestApproval" ? "edit" : "other";
-    turn?.refuse(params, kind);
+    turn?.refuse(params, kind, "bridge");
     if (kind !== "other") {
       const cancel = Array.isArray(params.availableDecisions) && params.availableDecisions.includes("cancel");
       return { decision: cancel ? "cancel" : "decline" };
@@ -8954,7 +8972,7 @@ var init_codex = __esm({
         const kind = item.type === "commandExecution" ? "execute" : item.type === "fileChange" ? "edit" : "other";
         if (kind === "other") {
           if (method !== "item/completed") return;
-          if (item.status === "declined") return this.refuse({ ...params, itemId: item.id });
+          if (item.status === "declined") return this.refuse({ ...params, itemId: item.id }, kind, "provider");
           if (item.status === "failed" || item.status === "interrupted" || item.success === false || item.error != null) {
             this.update({ sessionUpdate: "tool_call_update", toolCallId: identifier(item.id), kind, status: "failed" });
           }
@@ -8971,12 +8989,12 @@ var init_codex = __esm({
             rawInput: kind === "execute" ? { command: commandText(item.command) } : void 0
           });
         } else {
-          if (item.status === "declined") return this.refuse({ ...params, itemId: toolCallId }, kind);
+          if (item.status === "declined") return this.refuse({ ...params, itemId: toolCallId }, kind, "provider");
           const ok = item.status === "completed" && (kind !== "execute" || item.exitCode === 0);
           this.update({ sessionUpdate: "tool_call_update", toolCallId, kind, status: ok ? "completed" : "failed" });
         }
       }
-      refuse(params, kind = "other") {
+      refuse(params, kind, source) {
         if (this.finished || this.cancelled || !this.id || params.turnId != null && params.turnId !== this.id || params.threadId != null && params.threadId !== this.sessionId) return;
         const toolCallId = typeof params.itemId === "string" && params.itemId ? params.itemId : `restricted-${this.denied.size}`;
         if (this.denied.has(toolCallId)) return;
@@ -8986,7 +9004,7 @@ var init_codex = __esm({
           toolCallId,
           kind,
           status: "failed",
-          _meta: { "factory/denied": true }
+          _meta: source === "bridge" ? { "factory/denied": true } : { "factory/providerDeclined": true }
         });
       }
     };
@@ -9091,17 +9109,19 @@ ${stderr}`);
 
 // src/acp/permissions.ts
 import { randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { lstatSync, realpathSync as realpathSync3 } from "node:fs";
 import { isAbsolute as isAbsolute4, join as join4, relative, resolve as resolve3, sep as sep2 } from "node:path";
 function isSafeDeniedLabel(value) {
   return typeof value === "string" && /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
-function safePath(cwd, path) {
-  if (!path || sensitive.test(path)) return false;
+function safePath(cwd, path, rootRead = false) {
+  if (!path || path.length > 4096 || controls.test(path) || path.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return false;
   const rel = relative(cwd, resolve3(cwd, path));
-  if (!rel || rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute4(rel)) return false;
+  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute4(rel)) return false;
   let current2 = cwd;
   try {
+    if (realpathSync3(cwd) !== cwd) return false;
+    if (!rel) return rootRead && lstatSync(cwd).isDirectory();
     for (const part of rel.split(sep2)) {
       current2 = join4(current2, part);
       if (lstatSync(current2, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
@@ -9111,40 +9131,158 @@ function safePath(cwd, path) {
     return false;
   }
 }
+function words(command) {
+  if (!command || command.length > 512 || /[;&|`$<>\\]|[^\S ]/u.test(command) || controls.test(command)) return;
+  const result = [];
+  let rest = command.trim();
+  while (rest) {
+    const token = /^(?:(--[A-Za-z][A-Za-z-]*=)?(?:'([^']*)'|"([^"]*)")|([A-Za-z0-9_./:@%+=,-]+))(?=\s|$)/.exec(rest);
+    if (!token) return;
+    result.push(token[4] ?? `${token[1] ?? ""}${token[2] ?? token[3] ?? ""}`);
+    if (result.length > 32) return;
+    rest = rest.slice(token[0].length).trimStart();
+  }
+  return result;
+}
+function safeFile(cwd, path) {
+  if (!safePath(cwd, path)) return false;
+  try {
+    return lstatSync(resolve3(cwd, path)).isFile();
+  } catch {
+    return false;
+  }
+}
+function testArgs(cwd, args, node) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") continue;
+    if ((node ? ["--test-only"] : ["--run", "--runInBand", "--watch=false", "--watchAll=false"]).includes(arg)) continue;
+    const name = arg.split("=")[0];
+    if ((node ? ["--test-name-pattern"] : ["-t", "--testNamePattern", "--testPathPattern"]).includes(name)) {
+      const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++i];
+      if (!value || value.length > 128 || !/^[\w][\w .:-]*$/.test(value)) return false;
+      continue;
+    }
+    if (node && /^--test-concurrency=(?:[1-9]|[1-5]\d|6[0-4])$/.test(arg)) continue;
+    if (arg.startsWith("-") || !/^[\w./ -]+\.(?:[cm]?[jt]sx?)$/.test(arg) || !safePath(cwd, arg)) return false;
+  }
+  return true;
+}
+function routineCommand(cwd, args) {
+  const [binary, ...tail] = args;
+  if (binary === "pwd") return !tail.length;
+  if (binary === "ls") {
+    if (!safePath(cwd, ".", true)) return false;
+    let paths = false;
+    return tail.every((arg) => {
+      if (!paths && arg === "--") {
+        paths = true;
+        return true;
+      }
+      if (!paths && /^-[alh1]+$/.test(arg)) return true;
+      paths = true;
+      return !arg.startsWith("-") && safePath(cwd, arg, true);
+    });
+  }
+  if (binary === "rg") {
+    if (tail[0] !== "--no-config") return false;
+    let files = false;
+    let pattern = false;
+    let paths = false;
+    let count = 0;
+    for (let i = 1; i < tail.length; i++) {
+      const arg = tail[i];
+      if (!paths && arg === "--files" && !pattern && !files) {
+        files = true;
+        continue;
+      }
+      if (!paths && ["-n", "--line-number", "-l", "--files-with-matches", "-F", "--fixed-strings"].includes(arg) && !files) continue;
+      if (!paths && arg === "-e" && !files && !pattern) {
+        const value = tail[++i];
+        if (!value || value.length > 128) return false;
+        pattern = true;
+        continue;
+      }
+      if (!paths && arg === "--") {
+        paths = true;
+        continue;
+      }
+      if (arg.startsWith("-")) return false;
+      if (!files && !pattern) {
+        pattern = !!arg && arg.length <= 128;
+        if (!pattern) return false;
+        continue;
+      }
+      paths = true;
+      if (!safeFile(cwd, arg)) return false;
+      count++;
+    }
+    return count > 0 && count <= 16 && (files || pattern);
+  }
+  if (binary === "node") return tail[0] === "--test" && testArgs(cwd, tail.slice(1), true);
+  if (["npm", "pnpm", "yarn"].includes(binary ?? "")) {
+    if (tail[0] === "run") tail.shift();
+    return ["test", "lint", "typecheck", "build"].includes(tail.shift() ?? "") && (!tail.length || testArgs(cwd, tail, false));
+  }
+  return false;
+}
 function safeCommand(cwd, command) {
+  const args = words(command);
+  if (args && routineCommand(cwd, args)) return true;
   if (sensitive.test(command) || command.length > 512 || command.includes("..")) return false;
   const write = /^(?:echo|printf) [\w .%'"\\-]+(?: *> *>? *([\w./-]+))?$/.exec(command);
   if (write) return !write[1] || safePath(cwd, write[1]);
   const touch = /^touch ([\w./-]+)$/.exec(command);
-  if (touch) return safePath(cwd, touch[1]);
-  return isSafeDeniedLabel(command) || /^node --test [\w.-]+(?:\/[\w.-]+)*$/.test(command);
+  if (touch) return !touch[1].startsWith("-") && safePath(cwd, touch[1]);
+  return false;
 }
 function isEligiblePermission(request) {
   const { command, paths, cwd, kind } = request;
   if (!isAbsolute4(cwd) || !Array.isArray(paths) || paths.length > 16 || ![request.conversationId, request.toolCallId, request.title].every(
-    (value) => typeof value === "string" && value.trim() && value.length <= 512 && !sensitive.test(value)
-  ) || !paths.every((path) => typeof path === "string" && safePath(cwd, path))) return false;
-  if (kind === "execute") return typeof command === "string" && safeCommand(cwd, command);
+    (value) => typeof value === "string" && value.trim() && value.length <= 512 && !controls.test(value)
+  ) || !paths.every((path) => typeof path === "string" && safePath(cwd, path, kind === "read"))) return false;
+  if (kind === "execute") return paths.length === 0 && typeof command === "string" && safeCommand(cwd, command);
   return (kind === "edit" || kind === "read") && paths.length > 0 && command === void 0;
 }
 function describeAction(sessionId, cwd, call) {
   const raw = call.rawInput;
+  if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) return;
+  if (![sessionId, call.toolCallId].every((value) => typeof value === "string" && value.trim() && value.length <= 512 && !controls.test(value))) return;
+  if (call.title != null && (typeof call.title !== "string" || call.title.length > 512 || controls.test(call.title))) return;
+  const fileFields = ["TargetFile", "AbsolutePath", "path", "file_path"];
+  if (call.kind === "read" || call.kind === "edit") {
+    if (!onlyFields(raw, [...fileFields, "Cwd", "cwd"]) || "Cwd" in raw && "cwd" in raw || call.content?.length || call.rawOutput != null || call._meta != null) return;
+    const targets = fileFields.filter((field) => field in raw);
+    if (targets.length !== 1) return;
+    const target = raw[targets[0]];
+    if (typeof target !== "string" || !target.trim() || (call.locations?.length ?? 0) > 1 || call.locations?.some((location) => !onlyFields(location, ["path"]) || location.path !== target)) return;
+  }
+  const actionFields = ["CommandLine", "command", "command_line", "Cwd", "cwd", ...fileFields];
+  if (call.kind === "execute" && !onlyFields(raw, [
+    ...actionFields,
+    "SafeToAutoRun",
+    "WaitMsBeforeAsync",
+    "Blocking",
+    "description"
+  ])) return;
   const commands = [raw?.CommandLine, raw?.command, raw?.command_line].filter((x) => x !== void 0);
   if (commands.length > 1 || commands.length && typeof commands[0] !== "string") return;
   for (const dir of [raw?.Cwd, raw?.cwd]) {
-    if (dir !== void 0 && (typeof dir !== "string" || resolve3(cwd, dir) !== cwd)) return;
+    if (dir !== void 0 && (typeof dir !== "string" || !dir.trim() || !safePath(cwd, dir, true) || resolve3(cwd, dir) !== cwd)) return;
   }
   const paths = (call.locations ?? []).map(({ path }) => path);
+  const rawPaths = [raw?.TargetFile, raw?.AbsolutePath, raw?.path, raw?.file_path].filter((path) => path !== void 0);
+  if (new Set(rawPaths).size > 1) return;
   for (const path of [raw?.TargetFile, raw?.AbsolutePath, raw?.path, raw?.file_path]) {
-    if (path !== void 0 && typeof path !== "string") return;
+    if (path !== void 0 && (typeof path !== "string" || !path.trim())) return;
     if (path) paths.push(path);
   }
   return {
     conversationId: sessionId,
     cwd,
     kind: call.kind ?? "",
-    toolCallId: call.toolCallId,
-    title: call.title ?? "",
+    toolCallId: randomUUID(),
+    title: "Review workspace action",
     command: commands[0],
     paths: [...new Set(paths)]
   };
@@ -9155,8 +9293,9 @@ function onlyFields(value, fields2) {
 function grokExecute(params, cwd) {
   const { toolCall: call, options, _meta: meta } = params;
   if (call.kind !== "execute") return;
+  if (call.title != null && (typeof call.title !== "string" || call.title.length > 512 || controls.test(call.title))) return;
   const { rawInput: raw, toolCallId: id, _meta: toolMeta } = call;
-  if (typeof id !== "string" || !id.trim() || id.length > 512 || id.split(/[\r\n]/).some((part) => sensitive.test(part)) || sensitive.test(id.replace(/[\r\n]/g, ""))) return;
+  if (typeof id !== "string" || !id.trim() || id.length > 512 || controls.test(id.replace(/[\r\n]/g, ""))) return;
   if (new Set(options.map((o) => o.kind)).size !== options.length || options.some((o) => o._meta != null) || !options.some((o) => o.kind === "allow_once" && o.optionId === "allow-once") || !options.some((o) => o.kind === "reject_once" && o.optionId === "reject-once")) return;
   if (call.locations?.length || call.content?.length || call.rawOutput != null || !onlyFields(raw, ["command", "variant", "description", "is_background"]) || typeof raw.command !== "string") return;
   if (raw.variant !== "Bash" || typeof raw.description !== "string" || raw.is_background !== false || !onlyFields(meta, ["prefix", "highlighted_words", "suffix", "approvalId"]) || typeof meta.approvalId !== "string" || !meta.approvalId.trim() || meta.approvalId.length > 512 || /[\p{Cc}\p{Cf}]/u.test(meta.approvalId) || !Array.isArray(meta.prefix) || meta.prefix.length || !Array.isArray(meta.suffix) || meta.suffix.length || !Array.isArray(meta.highlighted_words) || !meta.highlighted_words.every((x) => typeof x === "string" && /^\S+$/.test(x)) || meta.highlighted_words.join(" ") !== raw.command) return;
@@ -9168,47 +9307,78 @@ function grokExecute(params, cwd) {
     cwd,
     kind: "execute",
     toolCallId: randomUUID(),
-    title: call.title ?? "",
+    title: "Review workspace command",
     command: raw.command,
     paths: []
   };
 }
-async function decidePermission(params, options, signal, seen, onBlocked, provider) {
+function isPermissionExpiry(signal) {
+  const timer = permissionTimers.get(signal);
+  return timer?.aborted === true && timer.reason === signal.reason;
+}
+async function decidePermission(params, options, signal, seen, onBlocked, provider, onDenied) {
   const cancelled = { outcome: { outcome: "cancelled" } };
   const { options: choices, toolCall, sessionId } = params;
   const allow = choices.find((x) => x.kind === "allow_once");
   const reject = choices.find((x) => x.kind === "reject_once");
-  if (provider === "grok" && reject?.optionId !== "reject-once") return cancelled;
-  if (signal.aborted || choices.some((x) => !x.optionId) || new Set(choices.map((x) => x.optionId)).size !== choices.length) return cancelled;
-  let selected = reject;
+  const deny = (reason, validOptions = true) => {
+    try {
+      onDenied?.(signal.aborted ? "request_cancelled" : reason);
+    } catch {
+    }
+    return signal.aborted || !validOptions || !reject ? cancelled : { outcome: { outcome: "selected", optionId: reject.optionId } };
+  };
+  if (signal.aborted) return deny("request_cancelled", false);
+  if (!allow || !reject || choices.length > 4 || choices.some((x) => typeof x.optionId !== "string" || !x.optionId.trim() || x.optionId.length > 512 || controls.test(x.optionId) || !["allow_once", "reject_once", "allow_always", "reject_always"].includes(x.kind)) || new Set(choices.map((x) => x.optionId)).size !== choices.length || new Set(choices.map((x) => x.kind)).size !== choices.length || provider === "grok" && (reject.optionId !== "reject-once" || allow.optionId !== "allow-once" || choices.some((x) => x._meta != null))) return deny("options_invalid", false);
   const fresh = !seen.has(toolCall.toolCallId);
   seen.add(toolCall.toolCallId);
+  if (!fresh) return deny("request_repeated");
+  if ((toolCall.kind === "read" || toolCall.kind === "edit") && params._meta != null) {
+    return deny("request_unrecognized");
+  }
   const request = provider === "grok" ? grokExecute(params, options.cwd) : describeAction(sessionId, options.cwd, toolCall);
-  const eligible = allow && fresh && request && isEligiblePermission(request);
-  if (eligible && !options.onPermission && reject && request.kind === "execute" && !request.paths.length && isSafeDeniedLabel(request.command)) {
+  if (!request) return deny("request_unrecognized");
+  if (!isEligiblePermission(request)) return deny("request_ineligible");
+  if (!options.onPermission && request.kind === "execute" && !request.paths.length && isSafeDeniedLabel(request.command)) {
     onBlocked?.(request.command);
   }
-  if (eligible && options.onPermission) {
+  if (!options.onPermission) return deny("review_disabled");
+  {
     const timer = AbortSignal.timeout(12e4);
     const decision = AbortSignal.any([signal, timer]);
     permissionTimers.set(decision, timer);
+    let stop = () => {
+    };
+    const aborted2 = new Promise((done) => {
+      stop = () => done();
+      if (decision.aborted) done();
+      else decision.addEventListener("abort", stop, { once: true });
+    });
     try {
       const answer = await Promise.race([
         options.onPermission(request, decision),
-        new Promise((done) => decision.addEventListener("abort", () => done(), { once: true }))
+        aborted2
       ]);
-      if (answer === "allow_once" && !decision.aborted) selected = allow;
+      if (signal.aborted) return deny("request_cancelled");
+      if (isPermissionExpiry(decision)) return deny("review_expired");
+      if (answer === "allow_once" && !decision.aborted) {
+        return { outcome: { outcome: "selected", optionId: allow.optionId } };
+      }
+      return deny("review_not_approved");
     } catch {
+      return deny("review_failed");
+    } finally {
+      decision.removeEventListener("abort", stop);
     }
   }
-  if (!selected || signal.aborted) return cancelled;
-  return { outcome: { outcome: "selected", optionId: selected.optionId } };
 }
-var sensitive, permissionTimers;
+var sensitive, controls, sensitiveFile, permissionTimers;
 var init_permissions = __esm({
   "src/acp/permissions.ts"() {
     "use strict";
     sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
+    controls = /[\p{Cc}\p{Cf}]/u;
+    sensitiveFile = /(?:\.(?:git|ssh|env)\b|api[\s_-]?key|private[\s_-]?key|(?:^|[\W_])(?:sudo|authorization|credentials?|secrets?|tokens?|passwords?)(?:[\W_]|$)|^(?:\.npmrc|\.netrc|id_(?:rsa|ed25519))$|\.(?:pem|p12|pfx|key)$)/i;
     permissionTimers = /* @__PURE__ */ new WeakMap();
   }
 });
@@ -9429,16 +9599,19 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
       return { outcome: { outcome: "cancelled" } };
     }
     if (adapter.id === "codex") {
-      events.deny(params.toolCall.toolCallId, params.toolCall.kind);
+      events.deny(params.toolCall.toolCallId, params.toolCall.kind, void 0, "no_escalation");
       return { outcome: { outcome: "cancelled" } };
     }
     let blockedLabel;
+    let reason;
     const reply = await decidePermission(params, options, decisions.signal, seen, (label) => {
       blockedLabel = label;
-    }, adapter.id);
+    }, adapter.id, (code) => {
+      reason ??= code;
+    });
     const selected = reply.outcome;
     if (live && !signal.aborted && (selected.outcome !== "selected" || !params.options.some((x) => x.kind === "allow_once" && x.optionId === selected.optionId))) {
-      events.deny(params.toolCall.toolCallId, params.toolCall.kind, blockedLabel);
+      events.deny(params.toolCall.toolCallId, params.toolCall.kind, blockedLabel, reason);
     }
     return reply;
   });
@@ -9638,7 +9811,7 @@ var init_acp3 = __esm({
 });
 
 // src/cli/main.ts
-import { accessSync as accessSync5, constants as constants5, realpathSync as realpathSync3 } from "node:fs";
+import { accessSync as accessSync5, constants as constants5, realpathSync as realpathSync4 } from "node:fs";
 import { delimiter as delimiter7, join as join12, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11102,9 +11275,6 @@ import {
 import { homedir as homedir2 } from "node:os";
 import { join as join7 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-
-// src/runner/selection.ts
-import { createHash as createHash3 } from "node:crypto";
 
 // node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/external.js
 var external_exports = {};
@@ -15147,7 +15317,69 @@ var coerce = {
 };
 var NEVER2 = INVALID;
 
+// src/acp/diagnostics.ts
+var PERMISSION_DENIAL_REASONS = [
+  // ACP client, before the permission policy sees the request.
+  "no_escalation",
+  // Permission policy (decidePermission), in order of precedence.
+  "request_cancelled",
+  "options_invalid",
+  "request_repeated",
+  "request_unrecognized",
+  "request_ineligible",
+  "review_disabled",
+  "review_failed",
+  "review_expired",
+  // Forwarded to review without an approval. Not evidence of a reviewer's choice.
+  "review_not_approved"
+];
+var PERMISSION_STAGE_CODES = [
+  // Runner checks before the reviewer.
+  "session_unverified",
+  "turn_stopping",
+  // Live controller.
+  "request_not_reviewable",
+  "review_unavailable",
+  "review_not_allowed",
+  "permission_expired",
+  "permission_cancelled",
+  // Review delivery and rechecks.
+  "review_unverified",
+  "review_link_changed",
+  "review_declined",
+  "review_lost"
+];
+var RUN_SIGNALS = [
+  "provider_refused",
+  "provider_cancelled",
+  "access_required",
+  "tool_failed",
+  "sync_failed",
+  "progress_not_saved"
+];
+var permissionDenialReason = external_exports.enum(PERMISSION_DENIAL_REASONS);
+var permissionDiagnostic = external_exports.enum([...PERMISSION_DENIAL_REASONS, ...PERMISSION_STAGE_CODES]);
+var runSignal = external_exports.enum(RUN_SIGNALS);
+function isPermissionDenialReason(value) {
+  return permissionDenialReason.safeParse(value).success;
+}
+function isPermissionDiagnostic(value) {
+  return permissionDiagnostic.safeParse(value).success;
+}
+function codes(values2, valid) {
+  if (!Array.isArray(values2)) return;
+  const kept = [...new Set(values2.filter(valid))];
+  return kept.length ? kept : void 0;
+}
+function permissionDiagnosticsOf(values2) {
+  return codes(values2, isPermissionDiagnostic);
+}
+function runSignalsOf(values2) {
+  return codes(values2, (value) => runSignal.safeParse(value).success);
+}
+
 // src/runner/selection.ts
+import { createHash as createHash3 } from "node:crypto";
 init_types();
 var digest = (value) => createHash3("sha256").update(JSON.stringify(value)).digest("hex");
 var hash = external_exports.string().regex(/^[a-f0-9]{64}$/);
@@ -15264,6 +15496,17 @@ function parseRecord(raw, target) {
   }
   if (record2.model !== void 0 && !isSafeModelId(record2.model) || record2.effort !== void 0 && !isSafeEffort(record2.effort) || record2.initialSettings !== void 0 && (!record2.initialSettings || typeof record2.initialSettings !== "object" || Array.isArray(record2.initialSettings)) || record2.initialSettings?.model !== void 0 && !isSafeModelId(record2.initialSettings.model) || record2.initialSettings?.effort !== void 0 && !isSafeEffort(record2.initialSettings.effort) || record2.requestedModel !== void 0 && !isSafeModelId(record2.requestedModel) || record2.requestedEffort !== void 0 && !isSafeEffort(record2.requestedEffort)) {
     throw new Error("Invalid local model or effort.");
+  }
+  const diagnostics = permissionDiagnosticsOf(record2.permissionDiagnostics);
+  const signals = runSignalsOf(record2.runSignals);
+  if (diagnostics) record2.permissionDiagnostics = diagnostics;
+  else delete record2.permissionDiagnostics;
+  if (signals) record2.runSignals = signals;
+  else delete record2.runSignals;
+  if (Array.isArray(record2.deniedActions)) {
+    for (const action of record2.deniedActions) {
+      if (!isPermissionDenialReason(action.reason)) delete action.reason;
+    }
   }
   if (!record2.initialSettings && record2.model && !record2.requestedModel && !record2.requestedEffort && !record2.effort) {
     record2.requestedModel = record2.model;
@@ -15896,10 +16139,13 @@ async function runTurn(request, deps, agentLabel, continuation) {
   let writes = Promise.resolve();
   const pending = /* @__PURE__ */ new Set();
   const warnings = /* @__PURE__ */ new Set();
-  const observe = async (fn) => {
+  const diagnostics = /* @__PURE__ */ new Set();
+  const signals = /* @__PURE__ */ new Set();
+  const observe = async (fn, sync = false) => {
     try {
       await fn();
     } catch {
+      signals.add(sync ? "sync_failed" : "progress_not_saved");
       warnings.add("A progress update could not be delivered.");
     }
   };
@@ -15937,11 +16183,16 @@ async function runTurn(request, deps, agentLabel, continuation) {
         running.effort = initialSettings.effort;
       }
       writes = writes.then(() => runStore.saveRun(running)).catch(() => {
+        signals.add("progress_not_saved");
         warnings.add("The live conversation link could not be saved.");
       });
     }
   };
   const onEvent = (event) => {
+    if (event.type === "status") {
+      for (const code of permissionDiagnosticsOf([event.permissionDiagnostic]) ?? []) diagnostics.add(code);
+      for (const code of runSignalsOf([event.runSignal]) ?? []) signals.add(code);
+    }
     if (event.type === "init" || event.type === "result") {
       const confirmed3 = event.provider === provider && (!running.selection || ready) ? confirmation(event) : void 0;
       event = { ...event, model: confirmed3?.model, effort: confirmed3?.effort };
@@ -15950,26 +16201,37 @@ async function runTurn(request, deps, agentLabel, continuation) {
     const safe = summarizeEvent(event);
     if (safe) {
       writes = writes.then(() => runStore.appendEventLog(runId, safe)).catch(() => {
+        signals.add("progress_not_saved");
         warnings.add("A local activity update could not be saved.");
       });
     }
     const update = Promise.all([
       observe(() => request.onEvent?.(event)),
-      observe(() => taskSync?.onProgress?.(ctx, event))
+      observe(() => taskSync?.onProgress?.(ctx, event), true)
     ]).then(() => {
       pending.delete(update);
     });
     pending.add(update);
   };
-  const permissionEvent = (state) => onEvent({
+  const permissionEvent = (state, permissionDiagnostic2) => onEvent({
     type: "status",
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     provider,
     stepType: "permission",
-    state
+    state,
+    permissionDiagnostic: permissionDiagnostic2
   });
   const onPermission = request.onPermission ? async (action, actionSignal) => {
-    if (running.selection && !ready || mismatchedSession || running.conversationId !== action.conversationId || action.cwd !== cwd || signal?.aborted || actionSignal.aborted) return "deny";
+    if (signal?.aborted || actionSignal.aborted) {
+      diagnostics.add("turn_stopping");
+      permissionEvent("denied", "turn_stopping");
+      return "deny";
+    }
+    if (running.selection && !ready || mismatchedSession || running.conversationId !== action.conversationId || action.cwd !== cwd) {
+      diagnostics.add("session_unverified");
+      permissionEvent("denied", "session_unverified");
+      return "deny";
+    }
     permissionEvent("waiting");
     let allowed = false;
     try {
@@ -16081,7 +16343,16 @@ async function runTurn(request, deps, agentLabel, continuation) {
     durationMs: Date.now() - startedMs,
     usage: adapterResult.usage,
     toolCalls: adapterResult.toolCalls.map(summarizeTool),
-    deniedActions: adapterResult.deniedActions.map(() => ({ action: "Denied action" })),
+    deniedActions: adapterResult.deniedActions.map(({ reason }) => ({
+      action: "Denied action",
+      ...isPermissionDenialReason(reason) && { reason }
+    })),
+    permissionDiagnostics: permissionDiagnosticsOf([
+      ...diagnostics,
+      ...request.permissionDiagnostics?.() ?? [],
+      ...adapterResult.deniedActions.map((action) => action.reason)
+    ]),
+    runSignals: runSignalsOf([...signals, ...adapterResult.signals ?? []]),
     warnings: [...warnings],
     error: error2 && status !== "policy_violation" ? `Turn ended: ${status}. Review the agent for details.` : error2,
     authRequired: adapterResult.authRequired,
@@ -16099,10 +16370,16 @@ async function runTurn(request, deps, agentLabel, continuation) {
     await runStore.withSelectionLock(record2, () => runStore.saveRun(record2));
   } finally {
     if (failure && status === "error") {
-      await observe(() => taskSync?.onError?.(ctx, failure, result));
+      await observe(() => taskSync?.onError?.(ctx, failure, result), true);
     } else {
-      await observe(() => taskSync?.onComplete?.(ctx, result));
+      await observe(() => taskSync?.onComplete?.(ctx, result), true);
     }
+  }
+  if (taskSync?.hasErrors?.()) signals.add("sync_failed");
+  const finalSignals = runSignalsOf([...record2.runSignals ?? [], ...signals]);
+  if (JSON.stringify(finalSignals) !== JSON.stringify(record2.runSignals)) {
+    record2.runSignals = result.record.runSignals = finalSignals;
+    await runStore.withSelectionLock(record2, () => runStore.saveRun(record2));
   }
   if (failure && status === "error") throw failure;
   return result;
@@ -16691,6 +16968,7 @@ ${previous}` : body;
     return enqueue(ctx, text, stage, status, result);
   }
   const hooks = {
+    hasErrors: () => summary.errors.length > 0,
     async onStart(ctx) {
       const supplied = ctx.taskId ?? options.taskId;
       try {
@@ -17393,7 +17671,7 @@ function isDirectEntry(metaUrl) {
   const argv1 = process.argv[1];
   if (!argv1) return false;
   try {
-    return realpathSync3(fileURLToPath(metaUrl)) === realpathSync3(argv1);
+    return realpathSync4(fileURLToPath(metaUrl)) === realpathSync4(argv1);
   } catch {
     return resolve7(fileURLToPath(metaUrl)) === resolve7(argv1);
   }

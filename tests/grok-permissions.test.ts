@@ -41,6 +41,7 @@ function unified() {
 }
 
 const denied = { choice: 'reject-once', offered: [] };
+const cancelled = { choice: 'cancelled', offered: [] };
 
 async function decide(params: RequestPermissionRequest, seen = new Set<string>(), provider = 'grok') {
   const offered: HarnessPermissionRequest[] = [];
@@ -119,22 +120,24 @@ describe('Grok execute permissions', () => {
       const params = fixture();
       params.toolCall = {
         toolCallId: 'file-action', title: 'File action', kind, rawInput: { path: 'pilot.txt' },
-        _meta: { 'x.ai/requestingSessionId': params.sessionId },
       };
       assert.equal((await decide(params, new Set(), 'antigravity')).choice, 'allow-once');
+      assert.deepEqual(await decide(params), denied);
+      params.toolCall._meta = { 'x.ai/requestingSessionId': params.sessionId };
+      assert.deepEqual(await decide(params, new Set(), 'antigravity'), denied);
       assert.deepEqual(await decide(params), denied);
       params.toolCall._meta!['x.ai/requestingSessionId'] = 'other';
       assert.deepEqual(await decide(params), denied);
       params.toolCall._meta!['x.ai/requestingSessionId'] = params.sessionId;
       params.options[1]!.optionId = 'enable-always-approve';
-      assert.deepEqual(await decide(params), denied);
+      assert.deepEqual(await decide(params), cancelled);
       params.options[2]!.optionId = 'unverified-reject';
       assert.deepEqual(await decide(params), { choice: 'cancelled', offered: [] });
     }
   });
 
   it('never normalizes invalid session or tool IDs', async () => {
-    for (const id of ['', ' ', '\r\n', 'x'.repeat(513), 'x\nsecret', 'sec\nret', 'x\ttool', 'foo\u200Bbar']) {
+    for (const id of ['', ' ', '\r\n', 'x'.repeat(513), 'x\ttool', 'foo\u200Bbar']) {
       const { params: session } = unified();
       session.sessionId = id;
       const { params: tool } = unified();
@@ -142,6 +145,18 @@ describe('Grok execute permissions', () => {
       for (const params of [session, tool]) {
         assert.deepEqual(await decide(params), denied);
       }
+    }
+    for (const id of ['x\nsecret', 'sec\nret']) {
+      const { params } = unified();
+      params.toolCall.toolCallId = id;
+      const seen = new Set<string>();
+      const result = await decide(params, seen);
+      assert.equal(result.choice, 'allow-once');
+      assert.ok(seen.has(id));
+      assert.match(result.offered[0]!.toolCallId, /^[a-f0-9-]{36}$/);
+      assert.deepEqual(await decide(params, seen), denied);
+      params.sessionId = id;
+      assert.deepEqual(await decide(params), denied);
     }
     for (const field of ['title', 'sessionId']) {
       const { params } = unified();
@@ -173,13 +188,16 @@ describe('Grok execute permissions', () => {
     assert.deepEqual(await decide(duplicate), { choice: 'cancelled', offered: [] });
     const { params: always } = unified();
     always.options.splice(1, 1);
-    assert.deepEqual(await decide(always), denied);
+    assert.deepEqual(await decide(always), cancelled);
     const { params: wider } = unified();
     wider.options[1]!.optionId = 'enable-always-approve';
-    assert.deepEqual(await decide(wider), denied);
+    assert.deepEqual(await decide(wider), cancelled);
     const { params: duplicateKind } = unified();
     duplicateKind.options[0]!.kind = 'allow_once';
-    assert.deepEqual(await decide(duplicateKind), denied);
+    assert.deepEqual(await decide(duplicateKind), cancelled);
+    const { params: metadata } = unified();
+    metadata.options[1]!._meta = { session: true };
+    assert.deepEqual(await decide(metadata), cancelled);
     const { params: swapped } = unified();
     swapped.options[2]!.optionId = 'allow-always';
     assert.deepEqual(await decide(swapped), { choice: 'cancelled', offered: [] });
@@ -205,7 +223,6 @@ describe('Grok execute permissions', () => {
       ({ tool }) => { tool.input.description = 'different'; },
       ({ tool }) => Object.assign(tool.input, { env: {} }),
       ({ params }) => { params.toolCall._meta!.extra = 'unknown'; },
-      ({ params }) => { params.options[1]!._meta = { session: true }; },
       ({ params }) => { params.toolCall.locations = [{ path: 'other' }]; },
       ({ params }) => { params.toolCall.rawInput = { command }; },
       ({ params }) => { params.toolCall._meta = undefined; },

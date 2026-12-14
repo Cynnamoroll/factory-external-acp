@@ -88,6 +88,7 @@ function frame(socket: Socket, limit: number): Promise<string> {
 
 export async function publishReview(
   root: string, binding: ReviewBinding, action: ReviewAction, signal: AbortSignal, onReady: () => void,
+  report?: (code: 'review_declined' | 'review_lost') => void,
 ): Promise<HarnessPermissionDecision> {
   const server = createServer();
   let peer: Socket | undefined;
@@ -110,10 +111,16 @@ export async function publishReview(
       signal.addEventListener('abort', deny, { once: true });
       server.once('error', deny);
       server.maxConnections = 1;
+      // Expiry and cancellation have their own codes. Only an unexpected
+      // failure of a live review connection is reported as lost.
+      const lost = () => {
+        if (!signal.aborted && Date.parse(snapshot.expiresAt) > Date.now()) report?.('review_lost');
+        deny();
+      };
       server.once('connection', socket => {
         peer = socket;
         server.close();
-        socket.on('error', deny);
+        socket.on('error', lost);
         const receipt = randomUUID();
         socket.write(`${JSON.stringify({ receipt, action: snapshot })}\n`);
         frame(socket, 64).then(reply => {
@@ -123,8 +130,9 @@ export async function publishReview(
           if (!decision) throw unavailable();
           socket.end('ok\n');
           socket.destroySoon();
+          if (decision === 'deny') report?.('review_declined');
           resolve(decision);
-        }).catch(deny);
+        }).catch(lost);
       });
       server.listen(endpoint, () => {
         try {

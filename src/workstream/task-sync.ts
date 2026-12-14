@@ -396,6 +396,7 @@ export function createWorkstreamTaskSync(
   }
 
   const hooks: TaskSyncHooks = {
+    hasErrors: () => summary.errors.length > 0,
     async onStart(ctx) {
       const supplied = ctx.taskId ?? options.taskId;
       try {

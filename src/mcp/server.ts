@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { isSafeDeniedLabel } from '../acp/permissions.js';
+import { isPermissionDenialReason, runSignalsOf } from '../acp/diagnostics.js';
 import { switchInput } from '../approval/actor.js';
 import { ApprovalPolicy, permissionRequest } from '../approval/index.js';
 import {
@@ -67,11 +68,12 @@ function buildRunResponsePayload(
 ) {
   const { record, adapterResult, gitAudit } = result;
   const noEscalation = record.provider === 'codex';
-  const deniedActions = adapterResult.deniedActions.map(({ action, displayName }) => {
+  const deniedActions = adapterResult.deniedActions.map(({ action, displayName, reason }) => {
     const eligible = ['execute', 'read', 'edit'].includes(action);
     const handoff = !noEscalation && !interactive && (result.status === 'denied' || result.status === 'partial');
     return {
       action: eligible ? action : 'Denied action',
+      ...(isPermissionDenialReason(reason) && { reason }),
       ...(handoff && action === 'execute' && isSafeDeniedLabel(displayName) ? { displayName } : {}),
     };
   });
@@ -122,6 +124,7 @@ function buildRunResponsePayload(
     toolCallsCount: adapterResult.toolCalls.length,
     toolCalls: record.toolCalls,
     deniedActions,
+    runSignals: record.runSignals,
     warnings: runWarnings(record.provider, adapterResult.warnings),
     structuredOutput: adapterResult.structuredOutput ?? null,
     changesVerified: record.changesVerified === true,
@@ -262,11 +265,6 @@ export function createHarnessMcpServer(
         }),
       });
 
-      const expiry = () => turn.permissionExpired ? {
-        permissionExpired: true,
-        permissionReason: 'A permission request expired and was denied. Do not replay it.',
-      } : {};
-
       async function execute() {
         try {
           const result = await executeHarnessRun({
@@ -283,6 +281,7 @@ export function createHarnessMcpServer(
             signal: turn.controller.signal,
             onEvent: turn.onEvent,
             onPermission: turn.canDecide ? turn.onPermission : undefined,
+            permissionDiagnostics: () => turn.permissionDiagnostics,
           }, {
             registry,
             runStore,
@@ -293,16 +292,18 @@ export function createHarnessMcpServer(
           const failed = ['error', 'auth_required', 'timeout', 'policy_violation'].includes(result.status);
           return jsonContent({
             ...buildRunResponsePayload(result, summary(), agentLabel, turn.canDecide),
-            ...expiry(),
+            ...turn.permissionSummary(result.record.permissionDiagnostics),
           }, failed);
         } catch (err) {
+          const workstreamSync = summary();
           return jsonContent({
             runId: turn.runId,
             status: 'error',
             conversationId: turn.conversationId ?? null,
             error: err instanceof Error ? err.message : String(err),
-            ...target, agentLabel, workstreamSync: summary(),
-            ...expiry(),
+            ...target, agentLabel, workstreamSync,
+            runSignals: runSignalsOf([...turn.runSignals, ...(workstreamSync.errors.length ? ['sync_failed'] : [])]),
+            ...turn.permissionSummary(),
             warnings: runWarnings(target.provider),
           }, true);
         }
@@ -525,7 +526,11 @@ export function createHarnessMcpServer(
         const live = turns.get(runId)?.turn;
         return jsonContent({
           found: true,
-          run: publicRecord(record),
+          run: {
+            ...publicRecord(record),
+            ...live?.permissionSummary(record.permissionDiagnostics),
+            runSignals: runSignalsOf([...(record.runSignals ?? []), ...(live?.runSignals ?? [])]),
+          },
           ...(live && !live.result ? { progress: live.snapshot(false).progress } : {}),
         });
       }
@@ -546,6 +551,8 @@ export function createHarnessMcpServer(
           effort: r.effort ?? null,
           mode: r.mode ?? null,
           status: r.status,
+          permissionDiagnostics: r.permissionDiagnostics,
+          runSignals: r.runSignals,
           conversationId: r.conversationId ?? null,
           cwd: r.cwd,
           startedAt: r.startedAt,

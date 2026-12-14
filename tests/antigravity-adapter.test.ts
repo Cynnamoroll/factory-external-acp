@@ -53,10 +53,6 @@ esac
     const adapter = new AntigravityAdapter({ binaryPath });
     for (const [version, help] of [
       ['echo unknown', 'echo "Usage: agy acp [flags]"'],
-      ['echo 1.5.27', 'echo "Usage: agy acp [flags]"'],
-      ['echo 1.5.30', 'echo "Usage: agy acp [flags]"'],
-      ['echo 1.5.29-alpha', 'echo "Usage: agy acp [flags]"'],
-      ['echo 1.5.29+build', 'echo "Usage: agy acp [flags]"'],
       ['echo agy 1.5.29', 'echo "Usage: agy acp [flags]"'],
       ['echo 1.5.29; echo 1.5.30', 'echo "Usage: agy acp [flags]"'],
       ['echo 1.5.29; exit 1', 'echo "Usage: agy acp [flags]"'],
@@ -65,8 +61,6 @@ esac
       ['echo 1.5.29', 'echo "Usage: agy acp [flags]"; exit 1'],
       ['echo 1.5.29', 'echo "Usage: agy acp [flags]" >&2; exit 1'],
       ['echo 1.5.29', 'echo "Usage: agy acp-old [flags]" >&2'],
-      ['echo 1.5.29', 'echo "Usage: agy acp [flags] --other" >&2'],
-      ['echo 1.5.29', 'echo "Usage: agy acp" >&2'],
       ['echo 1.5.29', 'echo "Usage: agy acp [flags]" >&2; echo "Usage: agy [flags]" >&2'],
       ['echo 1.5.29', 'echo "Usage: agy acp [flags]" >&2; echo "Usage: agy acp [flags]" >&2'],
       ['echo 1.5.29', 'echo "Usage: agy [flags]"; echo "Usage: agy acp [flags]" >&2'],
@@ -84,6 +78,28 @@ esac
       assert.equal(availability.available, false);
       assert.equal(availability.status, 'error');
       assert.doesNotMatch(JSON.stringify(availability), /PRIVATE/);
+    }
+  });
+
+  it('reports the actual version for compatible ACP help, including stderr-only usage', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'fbe-compatible-agy-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const binaryPath = join(dir, 'agy');
+    const adapter = new AntigravityAdapter({ binaryPath });
+    for (const version of ['1.5.27', '1.5.30', '1.5.29-alpha', '1.5.29+build']) {
+      for (const help of ['echo "Usage: agy acp [flags]"', 'echo "Usage: agy acp [flags] --other" >&2',
+        'echo "Usage: agy acp" >&2']) {
+        await writeFile(binaryPath, `#!/bin/sh
+case "$*" in
+  --version) echo '${version}' ;;
+  "acp --help") ${help} ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+        const info = await adapter.checkAvailability();
+        assert.equal(info.available, true);
+        assert.equal(info.version, version);
+      }
     }
   });
 

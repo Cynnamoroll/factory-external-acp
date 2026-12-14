@@ -201,8 +201,9 @@ esac
       assert.equal(failed.available, false);
       await assert.rejects(adapter.listModels(failed), /Unable to list models/);
       await assert.rejects(new Adapter({ binaryPath: launcher }).listModels(), /Unable to list models/);
-      assert.deepEqual((await readFile(`${launcher}.stale`, 'utf8')).trim().split('\n'),
-        Array(2).fill(adapter.id === 'grok' ? '--no-auto-update --version' : '--version'));
+      const probes = adapter.id === 'antigravity' ? ['--version', 'acp --help'] :
+        [adapter.id === 'grok' ? '--no-auto-update --version' : '--version'];
+      assert.deepEqual((await readFile(`${launcher}.stale`, 'utf8')).trim().split('\n'), [...probes, ...probes]);
     }
     await assert.rejects(readFile(join(shadow, 'calls')), { code: 'ENOENT' });
   });
@@ -333,7 +334,7 @@ echo '${grokBanner}'
     assert.equal(grokPath(path(alias), workspace, home), path(alias));
   });
 
-  it('refuses unverified Grok releases at public dispatch, even after an earlier successful probe', async t => {
+  it('rechecks the unified Grok banner and stdio capability at public dispatch', async t => {
     const root = await mkdtemp(join(tmpdir(), 'fbe-grok-release-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     const binaryPath = join(root, 'grok');
@@ -352,7 +353,6 @@ esac
     const options = { prompt: 'fixture', cwd: root };
     for (const banner of [
       'grok 1.0.106 (f5c6f2a85b5a)', 'grok 2.0.15', `${grokBanner} extra`,
-      ...['2.0.14', '2.0.16', '2.0.15-beta', '2.0.15+custom'].map(v => grokBanner.replace('2.0.15', v)),
     ]) {
       await put(banner);
       assert.equal((await registry.run('grok', options)).status, 'error');
@@ -363,6 +363,16 @@ esac
     await put(grokBanner, 'Usage: grok agent stdio-old');
     assert.equal((await registry.run('grok', options)).status, 'error');
     assert.equal(await readFile(`${binaryPath}.log`, 'utf8'), `${log}--no-auto-update --version\n--no-auto-update agent stdio --help\n`);
+    for (const version of ['2.0.14', '2.0.16', '2.0.15-beta', '2.0.15+custom']) {
+      await put(grokBanner.replace('2.0.15', version));
+      await writeFile(`${binaryPath}.log`, '');
+      for (const conversationId of [undefined, 'opaque']) {
+        // The compatible stub exits on the actual launch, not at discovery.
+        assert.equal((await registry.run('grok', { ...options, conversationId })).status, 'error');
+      }
+      assert.equal(await readFile(`${binaryPath}.log`, 'utf8'),
+        '--no-auto-update --version\n--no-auto-update agent stdio --help\n--no-auto-update agent stdio\n'.repeat(2));
+    }
   });
 
   it('probes and starts the very same launcher on the guarded turn PATH', async t => {
@@ -392,7 +402,7 @@ esac
     await writeFile(shadow, '#!/bin/sh\necho "$*" >> "$0.log"\necho 1.5.27\n', { mode: 0o700 });
     const result = await registry.run('antigravity', { ...options, conversationId: 'opaque' });
     assert.equal(result.status, 'error');
-    assert.equal(await readFile(`${shadow}.log`, 'utf8'), '--version\n');
+    assert.equal(await readFile(`${shadow}.log`, 'utf8'), '--version\nacp --help\n');
     assert.equal(await readFile(log, 'utf8'), '--version\nacp --help\nacp\n');
   });
 

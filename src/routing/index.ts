@@ -60,10 +60,12 @@ async function missionOwner(options: SpaceClientOptions, sessionId: string, spac
   return spaces[0].mission.ownerSessionId;
 }
 
+export class WrapperMismatch extends RouteError {}
+
 export async function verifyWrapper(options: SpaceClientOptions, scope: WrapperScope) {
   const { workstreamSpaceId: space, orchestratorSessionId: owner, workstreamTaskId: taskId, agentSessionId: wrapper } = scope;
   if (owner === wrapper || await missionOwner(options, wrapper, space) !== owner) {
-    throw new RouteError('Cannot verify the wrapper and Workstream owner.');
+    throw new WrapperMismatch('Cannot verify the wrapper and Workstream owner.');
   }
   await verifyTask(options, space, taskId, wrapper);
 }
@@ -77,8 +79,11 @@ const task = z.object({
 async function verifyTask(options: SpaceClientOptions, space: string, taskId: string, wrapper?: string) {
   const doc = await getSpaceDoc(space, `tasks/${taskId}/task.json`, options);
   const current = doc && task.parse(JSON.parse(doc.body));
-  if (current?.id !== taskId || (wrapper && !current.links?.some(link => link.session_id === wrapper))) {
+  if (current?.id !== taskId) {
     throw new RouteError('Verify the active Workstream task and real wrapper link before delegating.');
+  }
+  if (wrapper && !current.links?.some(link => link.session_id === wrapper)) {
+    throw new WrapperMismatch('Verify the active Workstream task and real wrapper link before delegating.');
   }
   return current;
 }

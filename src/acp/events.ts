@@ -1,5 +1,6 @@
 import type { PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessEvent, HarnessRunResult, HarnessToolCall } from '../adapters/types.js';
+import type { PermissionDenialReason, RunSignal } from './diagnostics.js';
 
 type EventPayload<E> = E extends HarnessEvent ? Omit<E, 'timestamp' | 'provider'> : never;
 
@@ -13,6 +14,7 @@ function checkName(rawInput: unknown): string | undefined {
 export class TurnEvents {
   private tools = new Map<string, HarnessToolCall>();
   private denied = new Set<string>();
+  private readonly signals = new Set<RunSignal>();
   readonly result: HarnessRunResult;
 
   constructor(provider: string, private readonly onEvent?: (event: HarnessEvent) => void) {
@@ -26,9 +28,17 @@ export class TurnEvents {
     this.onEvent?.({ ...event, provider: this.result.provider, timestamp: new Date().toISOString() });
   }
 
-  deny(id: string, kind?: string | null, displayName?: string) {
+  deny(id: string, kind?: string | null, displayName?: string, reason?: PermissionDenialReason) {
     this.denied.add(id);
-    this.result.deniedActions.push({ action: kind ?? 'unknown', ...(displayName && { displayName }) });
+    this.result.deniedActions.push({
+      action: kind ?? 'unknown', ...(displayName && { displayName }), ...(reason && { reason }),
+    });
+    if (reason) this.emit({ type: 'status', permissionDiagnostic: reason });
+  }
+
+  signal(code: RunSignal) {
+    if (!this.signals.has(code)) this.emit({ type: 'status', runSignal: code });
+    this.signals.add(code);
   }
 
   update(u: SessionUpdate) {
@@ -40,7 +50,10 @@ export class TurnEvents {
     if (u.sessionUpdate === 'plan') this.emit({ type: 'status', state: 'planning' });
     if (u.sessionUpdate !== 'tool_call' && u.sessionUpdate !== 'tool_call_update') return;
     if (this.result.provider === 'codex' && u._meta?.['factory/denied'] === true) {
+      this.deny(u.toolCallId, u.kind, undefined, 'no_escalation');
+    } else if (this.result.provider === 'codex' && u._meta?.['factory/providerDeclined'] === true) {
       this.deny(u.toolCallId, u.kind);
+      this.signal('provider_refused');
     }
     let tool = this.tools.get(u.toolCallId);
     const command = (u.kind ?? tool?.name) === 'execute' ? checkName(u.rawInput) : undefined;
@@ -55,6 +68,7 @@ export class TurnEvents {
     if (tool.status !== 'active' || (u.status !== 'completed' && u.status !== 'failed')) return;
     tool.status = u.status === 'completed' && !this.denied.has(u.toolCallId) ? 'done' : 'error';
     if (tool.status === 'error') tool.error = { message: 'ACP tool failed or was denied.' };
+    if (u.status === 'failed' && !this.denied.has(u.toolCallId)) this.signal('tool_failed');
     this.emit({ type: 'tool_end', toolName: tool.name, stepIndex: tool.stepIndex, error: tool.error, parameters: tool.parameters });
   }
 
@@ -75,9 +89,11 @@ export class TurnEvents {
       r.status = 'denied';
       r.error = 'An action was denied. Review changes and request a scoped follow-up if needed.';
     } else if (stopReason === 'cancelled') {
+      this.signal('provider_cancelled');
       r.status = 'cancelled';
       r.error = 'The ACP server cancelled the turn.';
     } else if (r.deniedActions.length || stopReason === 'refusal') {
+      if (stopReason === 'refusal') this.signal('provider_refused');
       r.status = progress ? 'partial' : 'denied';
       r.error = 'An action was denied. Review changes and request a scoped follow-up if needed.';
     } else if (stopReason !== 'end_turn' || r.toolCalls.some(t => t.status !== 'done')) {
@@ -91,11 +107,13 @@ export class TurnEvents {
   finish(start: number): HarnessRunResult {
     const r = this.result;
     r.durationSeconds = (Date.now() - start) / 1000;
+    if (r.status === 'auth_required') this.signal('access_required');
+    if (this.signals.size) r.signals = [...this.signals];
     this.emit({
       type: 'result', status: r.status, conversationId: r.conversationId, response: r.response,
       ...(r.model && { model: r.model }), ...(r.effort && { effort: r.effort }),
       error: r.error, durationSeconds: r.durationSeconds, numTurns: r.numTurns, usage: r.usage,
-      deniedActions: r.deniedActions.map(({ action }) => ({ action })),
+      deniedActions: r.deniedActions.map(({ action, reason }) => ({ action, ...(reason && { reason }) })),
     });
     return r;
   }

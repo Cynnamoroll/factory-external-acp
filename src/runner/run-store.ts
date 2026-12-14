@@ -13,6 +13,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isSafeEffort, isSafeModelId, normalizeModelSelection } from '../adapters/types.js';
+import {
+  isPermissionDenialReason, permissionDiagnosticsOf, runSignalsOf,
+  type PermissionDiagnostic, type RunSignal,
+} from '../acp/diagnostics.js';
 import type {
   HarnessDeniedAction,
   HarnessEvent,
@@ -55,6 +59,8 @@ export interface RunRecord {
   usage?: HarnessTokenUsage;
   toolCalls: HarnessToolCall[];
   deniedActions?: HarnessDeniedAction[];
+  permissionDiagnostics?: PermissionDiagnostic[];
+  runSignals?: RunSignal[];
   warnings?: string[];
   gitAudit?: GitPostRunAudit;
   response?: string;
@@ -139,6 +145,17 @@ function parseRecord(raw: string, target?: Lookup): RunRecord | null {
       (record.requestedModel !== undefined && !isSafeModelId(record.requestedModel)) ||
       (record.requestedEffort !== undefined && !isSafeEffort(record.requestedEffort))) {
     throw new Error('Invalid local model or effort.');
+  }
+  const diagnostics = permissionDiagnosticsOf(record.permissionDiagnostics);
+  const signals = runSignalsOf(record.runSignals);
+  if (diagnostics) record.permissionDiagnostics = diagnostics;
+  else delete record.permissionDiagnostics;
+  if (signals) record.runSignals = signals;
+  else delete record.runSignals;
+  if (Array.isArray(record.deniedActions)) {
+    for (const action of record.deniedActions) {
+      if (!isPermissionDenialReason(action.reason)) delete action.reason;
+    }
   }
   // Older records fell back to the request when no model was confirmed.
   if (!record.initialSettings && record.model && !record.requestedModel && !record.requestedEffort && !record.effort) {

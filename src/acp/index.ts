@@ -8,6 +8,7 @@ import {
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult } from '../adapters/types.js';
 import { codexEnv, connectCodex } from '../codex/index.js';
+import type { PermissionDenialReason } from './diagnostics.js';
 import { TurnEvents } from './events.js';
 import { decidePermission } from './permissions.js';
 import { configure, launchArgs, matchesSettings, TurnError } from './settings.js';
@@ -141,17 +142,18 @@ async function execute(
         return { outcome: { outcome: 'cancelled' } };
       }
       if (adapter.id === 'codex') {
-        events.deny(params.toolCall.toolCallId, params.toolCall.kind);
+        events.deny(params.toolCall.toolCallId, params.toolCall.kind, undefined, 'no_escalation');
         return { outcome: { outcome: 'cancelled' } };
       }
       let blockedLabel: string | undefined;
+      let reason: PermissionDenialReason | undefined;
       const reply = await decidePermission(params, options, decisions.signal, seen, label => {
         blockedLabel = label;
-      }, adapter.id);
+      }, adapter.id, code => { reason ??= code; });
       const selected = reply.outcome;
       if (live && !signal.aborted && (selected.outcome !== 'selected' ||
           !params.options.some(x => x.kind === 'allow_once' && x.optionId === selected.optionId))) {
-        events.deny(params.toolCall.toolCallId, params.toolCall.kind, blockedLabel);
+        events.deny(params.toolCall.toolCallId, params.toolCall.kind, blockedLabel, reason);
       }
       return reply;
     });
