@@ -10,6 +10,7 @@ import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult 
 import { codexEnv, connectCodex } from '../codex/index.js';
 import type { PermissionDenialReason } from './diagnostics.js';
 import { TurnEvents } from './events.js';
+import { checkPreviewFields } from './antigravity-input.js';
 import { decidePermission, inspectFileContent } from './permissions.js';
 import { configure, launchArgs, matchesSettings, TurnError } from './settings.js';
 
@@ -190,9 +191,13 @@ async function execute(
   child.stderr.resume();
   let spawnError: Error | undefined;
   child.once('error', error => { spawnError = error; });
+  const nativeStream = () => {
+    const stream = ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout));
+    return adapter.id === 'antigravity' ? checkPreviewFields(stream) : stream;
+  };
   const connection = adapter.id === 'codex'
     ? connectCodex(app, child, options.cwd, env.PATH!, onDrift)
-    : app.connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+    : app.connect(nativeStream());
   const { agent } = connection;
   let closeAcknowledged = false;
   let cleanupSignal: NodeJS.Signals | undefined;

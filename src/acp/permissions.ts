@@ -5,7 +5,7 @@ import type {
   RequestPermissionRequest, RequestPermissionResponse, ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessPermissionRequest, HarnessRunOptions } from '../adapters/types.js';
-import { editIdentity, nativeEdit, nativeInput } from './antigravity-input.js';
+import { editIdentity, nativeEdit, nativeInput, validReplacementPreview } from './antigravity-input.js';
 import type { FileContentEvidence, PermissionDenialReason } from './diagnostics.js';
 
 const sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
@@ -333,7 +333,10 @@ export async function decidePermission(
   }
   const native = provider === 'antigravity' && params._meta == null;
   const edit = native ? nativeEdit(toolCall) : undefined;
-  const call = edit ? { ...toolCall, rawInput: { TargetFile: edit.path }, content: edit.create ? [] : toolCall.content }
+  if (edit && !edit.create && !validReplacementPreview(toolCall, edit.path)) {
+    return deny('request_unrecognized', true, 'file_content');
+  }
+  const call = edit ? { ...toolCall, rawInput: { TargetFile: edit.path }, content: [] }
     : native ? { ...toolCall, rawInput: nativeInput(toolCall) } : toolCall;
   const request = provider === 'grok'
     ? grokExecute(params, options.cwd)

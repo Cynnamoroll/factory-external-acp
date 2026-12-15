@@ -37,6 +37,10 @@ const sessionId = 'PRIVATE_SESSION_' + scenario;
 const path = process.cwd() + '/PRIVATE_FILE';
 const toolCall = { kind: 'edit', title: 'PRIVATE_TITLE', toolCallId: 'PRIVATE_ID', rawInput: { path },
   locations: [{ path, line: 1 }], content: [{ type: 'diff', path, oldText: 'PRIVATE_OLD', newText: 'PRIVATE_NEW' }] };
+if (scenario === 'valid' || scenario === 'unknown') {
+  toolCall.rawInput = { Path: path, Target: 'PRIVATE_OLD', Replacement: 'PRIVATE_NEW' };
+  if (scenario === 'unknown') toolCall.content[0].extra = true;
+}
 if (scenario === 'shape') toolCall.rawInput = { path, content: 'PRIVATE_TEXT' };
 if (scenario === 'location') {
   toolCall.locations = [{ path, line: -1 }];
@@ -65,12 +69,12 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   };
   const run = async (scenario: string) => {
     await writeFile(join(cwd, 'scenario'), scenario);
-    return call('harness_run', { provider: 'antigravity', cwd, prompt: 'PRIVATE_PROMPT', waitSeconds: 10 });
+    return call('harness_run', { provider: 'antigravity', cwd, prompt: 'PRIVATE_PROMPT', interactive: false, waitSeconds: 10 });
   };
   const terminal = await run('diff');
   assert.equal(terminal.status, 'denied');
   assert.deepEqual(terminal.diagnosis, {
-    version: '0.5.2', provider: 'antigravity', issue: 'file_content', next: 'preserve_denial',
+    version: '0.5.3', provider: 'antigravity', issue: 'file_content', next: 'preserve_denial',
     audit: 'checked', permissions: ['request_unrecognized'], signals: [],
     file: { gate: 'file_content', preview: 'same_target_diff', target: 'single', location: 'matching',
       metadata: false, output: false, directory: false },
@@ -95,6 +99,13 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     assert.equal(record.includes(diagnosisKey), false);
     assert.doesNotMatch(record, /PRIVATE_(?:OLD|NEW|TITLE|FILE|PROMPT)|same_target_diff|nativeHandoff/);
   }
+  await writeFile(join(cwd, 'PRIVATE_FILE'), 'PRIVATE_OLD');
+  const valid = await run('valid');
+  assert.equal(valid.status, 'denied');
+  assert.deepEqual(valid.deniedActions.map((action: { reason: string }) => action.reason), ['review_disabled']);
+  const unknown = await run('unknown');
+  assert.equal(unknown.diagnosis.issue, 'file_content');
+  assert.equal(unknown.diagnosis.file.preview, 'same_target_diff');
   for (const [scenario, issue] of Object.entries({
     shape: 'file_shape', location: 'file_location', protocol: 'protocol_version', missing: 'session_missing',
   })) {

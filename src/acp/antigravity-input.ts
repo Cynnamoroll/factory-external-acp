@@ -1,4 +1,4 @@
-import type { ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
+import type { Stream, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
 import { lstatSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
@@ -15,6 +15,40 @@ function integer(value: unknown, min = 0): value is number {
 
 function text(value: unknown): value is string {
   return typeof value === 'string' && !/(?![\r\n\t])[\p{Cc}\p{Cs}]/u.test(value);
+}
+
+const diffKeys = ['type', 'path', 'oldText', 'newText', '_meta'];
+const invalidPreviews = new WeakSet<object>();
+
+// The SDK strips unknown diff keys before dispatch, but preserves the opaque
+// rawInput object. Remember only a rejection, without retaining the message.
+export function checkPreviewFields(stream: Stream): Stream {
+  return { ...stream, readable: stream.readable.pipeThrough(new TransformStream({
+    transform(message, controller) {
+      if ('method' in message && message.method === 'session/request_permission') {
+        const call = (message.params as { toolCall?: ToolCallUpdate } | undefined)?.toolCall;
+        const raw = call?.rawInput;
+        if (call?.kind === 'edit' && raw && typeof raw === 'object' && 'Replacement' in raw &&
+            'Path' in raw && typeof raw.Path === 'string' && !validReplacementPreview(call, raw.Path)) {
+          invalidPreviews.add(raw);
+        }
+      }
+      controller.enqueue(message);
+    },
+  })) };
+}
+
+export function validReplacementPreview(call: ToolCallUpdate, path: string): boolean {
+  if (invalidPreviews.has(call.rawInput as object)) return false;
+  const { content } = call;
+  if (content == null) return true;
+  if (!Array.isArray(content)) return false;
+  if (!content.length) return true;
+  const [diff] = content;
+  // Preview text may include surrounding context, not just the replaced snippet.
+  return call._meta == null && call.rawOutput == null && content.length === 1 &&
+    fields(diff, diffKeys) && diff.type === 'diff' &&
+    diff.path === path && diff._meta == null && text(diff.oldText) && text(diff.newText);
 }
 
 export function nativeEdit(call: ToolCallUpdate) {

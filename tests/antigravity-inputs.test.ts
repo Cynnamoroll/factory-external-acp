@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { link, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import type { ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessPermissionRequest } from '../src/adapters/types.js';
-import { decidePermission } from '../src/acp/permissions.js';
+import { decidePermission, inspectFileContent } from '../src/acp/permissions.js';
 
 async function fixture(t: TestContext) {
   const cwd = await mkdtemp(join(tmpdir(), 'fbe-native-'));
@@ -40,8 +40,58 @@ async function fixture(t: TestContext) {
       assert.doesNotMatch(JSON.stringify(reviews), /PRIVATE|before|opaque/);
     }
   };
-  return { path, check };
+  return { cwd, path, check };
 }
+
+it('reviews a replacement with a same-file snippet or full-file preview only once', async t => {
+  const { path, check } = await fixture(t);
+  const raw = { Path: path, Target: 'before', Replacement: 'PRIVATE' };
+  const diff = { type: 'diff' as const, path, oldText: 'before', newText: 'PRIVATE' };
+  const locations = [{ path, line: 1 }];
+  await check('edit', raw, true, { locations, content: [diff] });
+  const full = { ...diff, oldText: 'prefix\nbefore\nsuffix', newText: 'prefix\nPRIVATE\nsuffix', _meta: null };
+  await check('edit', raw, true, { locations, content: [full] });
+  await check('edit', raw, false, { locations, content: [diff], rawOutput: {} });
+  await check('edit', raw, false, { locations, content: [diff], _meta: {} });
+  await check('edit', raw, false, { locations: [{ path: 'other' }], content: [diff] });
+  await check('edit', raw, false, { content: [diff] }, 'other');
+  await check('edit', raw, false, { locations, content: [diff] }, 'antigravity', async () => {
+    await rename(path, `${path}.original`);
+    await writeFile(path, 'before');
+  });
+});
+
+it('distinguishes a reviewer denial from malformed replacement previews', async t => {
+  const { cwd, path } = await fixture(t);
+  const diff = { type: 'diff', path, oldText: 'before', newText: 'PRIVATE' };
+  const run = async (content: unknown[], expected: 'review' | 'multiple' | 'other' | 'other_diff' | 'same_target_diff') => {
+    const toolCall: ToolCallUpdate = { toolCallId: 'operation', kind: 'edit', locations: [{ path }],
+      rawInput: { Path: path, Target: 'before', Replacement: 'PRIVATE' }, content: content as ToolCallUpdate['content'] };
+    let reviews = 0;
+    const failures: string[][] = [];
+    const result = await decidePermission({ sessionId: 'fixture', toolCall, options: [
+      { kind: 'allow_once', optionId: 'yes', name: 'Once' }, { kind: 'reject_once', optionId: 'no', name: 'No' },
+    ] }, { cwd, prompt: '', onPermission: async () => { reviews++; return 'deny'; } },
+    new AbortController().signal, new Set(), undefined, 'antigravity',
+    (reason, gate) => failures.push([reason, gate ?? '']));
+    assert.deepEqual(result.outcome, { outcome: 'selected', optionId: 'no' });
+    assert.equal(reviews, expected === 'review' ? 1 : 0);
+    assert.deepEqual(failures, [expected === 'review' ? ['review_not_approved', ''] : ['request_unrecognized', 'file_content']]);
+    if (expected !== 'review') {
+      const evidence = inspectFileContent(toolCall, cwd);
+      assert.equal(evidence?.preview, expected);
+      assert.equal(evidence?.metadata, !!(content[0] as typeof diff & { _meta?: unknown })._meta);
+      assert.doesNotMatch(JSON.stringify(evidence), /PRIVATE|before|notes\.txt/);
+    }
+  };
+  await run([diff], 'review');
+  await run([diff, diff], 'multiple');
+  await run([{ type: 'terminal', terminalId: 'other' }], 'other');
+  await run([{ ...diff, path: 'another.txt' }], 'other_diff');
+  for (const extra of [{ _meta: {} }, { unknown: true }, { oldText: '\0' }, { newText: '\u001b' },
+    { newText: [] }, { oldText: '\ud800' }, { newText: '\udc00' }]) await run([{ ...diff, ...extra }], 'same_target_diff');
+  for (const oldText of [null, undefined, 42, {}]) await run([{ ...diff, oldText }], 'other_diff');
+});
 
 const shell = { CommandLine: 'pwd', WaitMsBeforeAsync: 10000, toolSummary: 'PRIVATE summary' };
 

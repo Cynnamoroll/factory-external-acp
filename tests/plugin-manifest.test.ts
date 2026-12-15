@@ -52,7 +52,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
 
     const pluginManifest = await readJson('plugin/.factory-plugin/plugin.json');
     assert.equal(pluginManifest.name, 'factory-byok-extended');
-    assert.equal(pluginManifest.version, '0.5.2');
+    assert.equal(pluginManifest.version, '0.5.3');
     assert.equal((await readJson('package.json')).version, pluginManifest.version);
     assert.equal(marketplace.version, pluginManifest.version);
     assert.equal(plugins[0]!.version, pluginManifest.version);

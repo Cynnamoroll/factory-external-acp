@@ -11975,6 +11975,29 @@ function integer2(value, min = 0) {
 function text(value) {
   return typeof value === "string" && !/(?![\r\n\t])[\p{Cc}\p{Cs}]/u.test(value);
 }
+function checkPreviewFields(stream) {
+  return { ...stream, readable: stream.readable.pipeThrough(new TransformStream({
+    transform(message, controller) {
+      if ("method" in message && message.method === "session/request_permission") {
+        const call = message.params?.toolCall;
+        const raw = call?.rawInput;
+        if (call?.kind === "edit" && raw && typeof raw === "object" && "Replacement" in raw && "Path" in raw && typeof raw.Path === "string" && !validReplacementPreview(call, raw.Path)) {
+          invalidPreviews.add(raw);
+        }
+      }
+      controller.enqueue(message);
+    }
+  })) };
+}
+function validReplacementPreview(call, path2) {
+  if (invalidPreviews.has(call.rawInput)) return false;
+  const { content } = call;
+  if (content == null) return true;
+  if (!Array.isArray(content)) return false;
+  if (!content.length) return true;
+  const [diff] = content;
+  return call._meta == null && call.rawOutput == null && content.length === 1 && fields(diff, diffKeys) && diff.type === "diff" && diff.path === path2 && diff._meta == null && text(diff.oldText) && text(diff.newText);
+}
 function nativeEdit(call) {
   const raw = call.rawInput;
   if (call.kind !== "edit" || !fields(raw, ["Path", "Target", "Replacement", "Content", "Overwrite"]) || typeof raw.Path !== "string" || !raw.Path.trim()) return;
@@ -12018,9 +12041,12 @@ function nativeInput(call) {
   }
   return raw;
 }
+var diffKeys, invalidPreviews;
 var init_antigravity_input = __esm({
   "src/acp/antigravity-input.ts"() {
     "use strict";
+    diffKeys = ["type", "path", "oldText", "newText", "_meta"];
+    invalidPreviews = /* @__PURE__ */ new WeakSet();
   }
 });
 
@@ -12296,7 +12322,10 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
   }
   const native = provider === "antigravity" && params._meta == null;
   const edit = native ? nativeEdit(toolCall) : void 0;
-  const call = edit ? { ...toolCall, rawInput: { TargetFile: edit.path }, content: edit.create ? [] : toolCall.content } : native ? { ...toolCall, rawInput: nativeInput(toolCall) } : toolCall;
+  if (edit && !edit.create && !validReplacementPreview(toolCall, edit.path)) {
+    return deny("request_unrecognized", true, "file_content");
+  }
+  const call = edit ? { ...toolCall, rawInput: { TargetFile: edit.path }, content: [] } : native ? { ...toolCall, rawInput: nativeInput(toolCall) } : toolCall;
   const request = provider === "grok" ? grokExecute(params, options.cwd) : describeAction(sessionId, options.cwd, call);
   if (!request) return deny("request_unrecognized");
   if (typeof request === "string") return deny("request_unrecognized", true, request);
@@ -17141,7 +17170,7 @@ var init_rpc = __esm({
       }
       async initialize(capabilities) {
         const result = await this.request("initialize", {
-          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.2" },
+          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.3" },
           capabilities
         });
         identifier(result.userAgent);
@@ -17918,7 +17947,11 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
   child.once("error", (error2) => {
     spawnError = error2;
   });
-  const connection = adapter.id === "codex" ? connectCodex(app, child, options.cwd, env.PATH, onDrift) : app.connect(ndJsonStream2(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+  const nativeStream = () => {
+    const stream = ndJsonStream2(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout));
+    return adapter.id === "antigravity" ? checkPreviewFields(stream) : stream;
+  };
+  const connection = adapter.id === "codex" ? connectCodex(app, child, options.cwd, env.PATH, onDrift) : app.connect(nativeStream());
   const { agent } = connection;
   let closeAcknowledged = false;
   let cleanupSignal;
@@ -18071,6 +18104,7 @@ var init_acp3 = __esm({
     init_acp2();
     init_codex();
     init_events();
+    init_antigravity_input();
     init_permissions();
     init_settings();
     init_permissions();
@@ -32487,7 +32521,7 @@ var TerminalDiagnoses = class {
 
 // src/mcp/server.ts
 var MCP_SERVER_NAME = "factory-byok-extended";
-var MCP_SERVER_VERSION = "0.5.2";
+var MCP_SERVER_VERSION = "0.5.3";
 function jsonContent(payload, isError = false) {
   return {
     content: [
