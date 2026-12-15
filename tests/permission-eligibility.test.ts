@@ -159,6 +159,59 @@ it('normalizes private metadata without changing replay keys or masking operatio
   assert.equal(requests.length, 1);
 });
 
+for (const source of ['direct', 'SDK']) {
+  it(`reviews a single matching file location with optional ACP line metadata once (${source})`, async t => {
+    const { cwd, params } = await fixture(t);
+    // The SDK doesn't export its v1 permission parser from the package entry point.
+    const { zRequestPermissionRequest } = await import(new URL(
+      './schema/zod.gen.js', import.meta.resolve('@agentclientprotocol/sdk/unstable'),
+    ).href);
+    const path = join(cwd, 'keep.txt');
+    const raw = { TargetFile: path, Cwd: cwd };
+    const location = { path, line: 42 };
+    const check = async (kind: 'read' | 'edit', locations: unknown[], reason: PermissionDenialReason,
+      rawInput: unknown = raw) => {
+      const input = params(rawInput);
+      Object.assign(input.toolCall, { kind, locations });
+      const request = source === 'SDK' ? zRequestPermissionRequest.parse(input) : input;
+      const reviews: HarnessPermissionRequest[] = [];
+      const reasons: PermissionDenialReason[] = [];
+      const seen = new Set<string>();
+      const decide = () => decidePermission(request, { cwd, prompt: '', onPermission: async action => {
+        reviews.push(action);
+        return 'deny';
+      } }, new AbortController().signal, seen, undefined, 'antigravity', r => reasons.push(r));
+      const rejection = { outcome: { outcome: 'selected', optionId: 'reject' } };
+      assert.deepEqual(await decide(), rejection);
+      assert.deepEqual(reasons, [reason]);
+      if (reason === 'review_not_approved') {
+        assert.deepEqual(await decide(), rejection);
+        assert.deepEqual(reasons, [reason, 'request_repeated']);
+        assert.equal(reviews.length, 1);
+        assert.equal(reviews[0]!.kind, kind);
+        assert.deepEqual(reviews[0]!.paths, [path]);
+        assert.equal(reviews[0]!.command, undefined);
+      } else assert.deepEqual(reviews, []);
+    };
+    for (const kind of ['read', 'edit'] as const) {
+      for (const item of [{ path }, { path, line: null }, { path, line: 1 }, location, { path, line: 4294967295 }]) {
+        await check(kind, [item], 'review_not_approved');
+      }
+      for (const line of [undefined, 0, -1, 1.5, 4294967296, '42']) {
+        await check(kind, [{ path, line }], 'request_unrecognized');
+      }
+      await check(kind, [{ ...location, _meta: {} }], 'request_unrecognized');
+      // The SDK strips unknown location keys before the permission callback.
+      if (source === 'direct') await check(kind, [{ ...location, extra: true }], 'request_unrecognized');
+      await check(kind, [{ path: 'keep.txt', line: 1 }], 'request_unrecognized');
+      await check(kind, [location, location], 'request_unrecognized');
+      await check(kind, [location], 'request_unrecognized', {});
+      await check(kind, [location], 'request_unrecognized', { ...raw, depth: 1 });
+      await check(kind, [{ path: '../outside', line: 1 }], 'request_ineligible', { path: '../outside' });
+    }
+  });
+}
+
 it('rejects incomplete or ambiguous native file operations before review', async t => {
   const { cwd, params } = await fixture(t);
   const offered: string[] = [];

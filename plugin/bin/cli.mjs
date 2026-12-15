@@ -9284,6 +9284,11 @@ function isEligiblePermission(request) {
   if (kind === "execute") return paths.length === 0 && typeof command === "string" && safeCommand(cwd, command);
   return (kind === "edit" || kind === "read") && paths.length > 0 && command === void 0;
 }
+function matchesFileLocation(location, target) {
+  if (!onlyFields(location, ["path", "line"]) || location.path !== target) return false;
+  const { line } = location;
+  return !Object.hasOwn(location, "line") || line === null || typeof line === "number" && Number.isInteger(line) && line >= 1 && line <= 4294967295;
+}
 function describeAction(sessionId, cwd, call) {
   const raw = call.rawInput;
   if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) return;
@@ -9295,7 +9300,7 @@ function describeAction(sessionId, cwd, call) {
     const targets = fileFields.filter((field) => field in raw);
     if (targets.length !== 1) return;
     const target = raw[targets[0]];
-    if (typeof target !== "string" || !target.trim() || (call.locations?.length ?? 0) > 1 || call.locations?.some((location) => !onlyFields(location, ["path"]) || location.path !== target)) return;
+    if (typeof target !== "string" || !target.trim() || (call.locations?.length ?? 0) > 1 || call.locations?.some((location) => !matchesFileLocation(location, target))) return;
   }
   const actionFields = ["CommandLine", "command", "command_line", "Cwd", "cwd", ...fileFields];
   if (call.kind === "execute" && !onlyFields(raw, [
