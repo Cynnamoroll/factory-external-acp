@@ -40,7 +40,7 @@ import { Turn } from './turn.js';
 import { TerminalDiagnoses } from './diagnosis.js';
 
 export const MCP_SERVER_NAME = 'factory-byok-extended';
-export const MCP_SERVER_VERSION = '0.5.1';
+export const MCP_SERVER_VERSION = '0.5.2';
 
 export interface HarnessMcpServerDependencies {
   registry?: HarnessRegistry;

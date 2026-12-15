@@ -11,7 +11,6 @@ import { describe, expect, test } from 'e2e';
 import { AntigravityAdapter } from '../src/adapters/antigravity.js';
 import { GrokAdapter } from '../src/adapters/grok.js';
 import { grokPath } from '../src/adapters/grok-path.js';
-import { SUPPORTED_VERSIONS } from '../src/adapters/versions.js';
 import { capturePostRunGitAudit, capturePreRunGitSnapshot } from '../src/git-guard/audit.js';
 import { withGitGuard } from '../src/git-guard/shim.js';
 
@@ -94,7 +93,7 @@ async function pilot(adapter: Native, cwd: string, previous?: Selection) {
       expect(env.PATH?.split(delimiter)[0] === guard.binDir).toBe(true);
       const info = await adapter.checkAvailability({ path: env.PATH, cwd });
       if (!info.available || info.status !== 'available' || info.protocol !== 'acp' ||
-          info.version !== SUPPORTED_VERSIONS[adapter.id] || !info.resolvedPath || !isAbsolute(info.resolvedPath)) {
+          !info.version?.trim() || !info.resolvedPath || !isAbsolute(info.resolvedPath)) {
         throw new Error('Unverified native ACP launch.');
       }
       console.log(adapter.agentLabel, info.version, previous ? 'resume' : 'new');

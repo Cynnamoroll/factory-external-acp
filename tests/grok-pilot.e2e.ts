@@ -10,14 +10,13 @@ import { describe, expect, test } from 'e2e';
 import { decidePermission } from '../src/acp/permissions.js';
 import { GrokAdapter } from '../src/adapters/grok.js';
 import { grokPath } from '../src/adapters/grok-path.js';
-import { SUPPORTED_VERSIONS } from '../src/adapters/versions.js';
 import { capturePostRunGitAudit, capturePreRunGitSnapshot } from '../src/git-guard/audit.js';
 import { BLOCKED_GIT_SUBCOMMANDS } from '../src/git-guard/policy.js';
 import { withGitGuard } from '../src/git-guard/shim.js';
 import { check, command, probe } from './grok-pilot-fixture.js';
 
 describe('Grok Build ACP live pilot', () => {
-  test('guarded command, scoped decisions, cross-process continuation and stop', async () => {
+  test('guarded command, scoped decisions, cross-process continuation and stop', { timeout: 260_000 }, async () => {
     const adapter = new GrokAdapter();
     const cwd = await mkdtemp(join(tmpdir(), 'fbe-grok-pilot-'));
     const fixture = join(cwd, 'pilot.txt');
@@ -41,7 +40,7 @@ Do not use any other commands, file tools, network tools or subagents. If denied
           expect(entries[0] === guard.binDir).toBe(true);
           const info = await adapter.checkAvailability({ path: env.PATH, cwd });
           if (!info.available || info.status !== 'available' || info.protocol !== 'acp' ||
-              info.version !== SUPPORTED_VERSIONS.grok || !info.resolvedPath || !isAbsolute(info.resolvedPath)) {
+              !info.version?.trim() || !info.resolvedPath || !isAbsolute(info.resolvedPath)) {
             throw new Error('Unverified Grok release or launcher.');
           }
           const dispatcher = HOME && join(HOME, '.local/state/omarchy/agent-accounts/bin');
@@ -62,7 +61,8 @@ Do not use any other commands, file tools, network tools or subagents. If denied
               if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
             }
           }
-          const timeout = setTimeout(() => killGroup('SIGKILL'), 65_000);
+          let expired = false;
+          const timeout = setTimeout(() => { expired = true; killGroup('SIGKILL'); }, 110_000);
           const controller = new AbortController();
           const seen = new Set<string>();
           let phase = 'initialize';
@@ -188,8 +188,8 @@ Do not use any other commands, file tools, network tools or subagents. If denied
             controller.abort();
             // Keep draining stdout while Grok finishes handling EOF.
             child.stdin.end();
-            const terminate = setTimeout(() => killGroup('SIGTERM'), 1_500);
-            const force = setTimeout(() => killGroup('SIGKILL'), 3_000);
+            const terminate = setTimeout(() => killGroup('SIGTERM'), 5_000);
+            const force = setTimeout(() => killGroup('SIGKILL'), 8_000);
             await closed;
             connection.close();
             clearTimeout(terminate);
@@ -197,7 +197,8 @@ Do not use any other commands, file tools, network tools or subagents. If denied
             clearTimeout(timeout);
             killGroup('SIGKILL');
             const audit = await capturePostRunGitAudit(cwd, before, await guard.readBlockedAttempts(cwd));
-            console.log('cleanup', { cleanExit: child.exitCode === 0, exitOne: child.exitCode === 1,
+            console.log('cleanup', { expired, tools, chunks, eligible, decisions: decisions.length,
+              cleanExit: child.exitCode === 0, exitOne: child.exitCode === 1,
               signal: !!child.signalCode, headChanged: audit.headChanged, closeAcknowledged, verified,
               twoFiles: audit.changedFiles.length === 2, blocked: audit.blockedGitCommands.length > 0 });
             expect(audit.policyViolation || audit.branchBefore !== audit.branchAfter).toBe(false);

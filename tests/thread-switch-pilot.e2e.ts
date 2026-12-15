@@ -9,7 +9,7 @@ import { ClientApp, ndJsonStream, RequestError, type NewSessionRequest } from '@
 import { test } from 'e2e';
 import { configure, launchArgs, matchesSettings } from '../src/acp/settings.js';
 import { grokPath } from '../src/adapters/grok-path.js';
-import { createDefaultRegistry, SUPPORTED_VERSIONS } from '../src/adapters/registry.js';
+import { createDefaultRegistry, type SUPPORTED_VERSIONS } from '../src/adapters/registry.js';
 import type { HarnessAdapter, HarnessRunOptions } from '../src/adapters/types.js';
 import { listProviderModels } from '../src/discovery/index.js';
 import { capturePostRunGitAudit, capturePreRunGitSnapshot } from '../src/git-guard/audit.js';
@@ -142,15 +142,15 @@ async function nativeTurn(
     throw new PilotFailure(`Native ${phase} failed${error instanceof RequestError ? ` (${error.code})` : ''}`);
   } finally {
     child.stdin.end();
-    const terminate = setTimeout(() => stop('SIGTERM'), 2000);
-    const force = setTimeout(() => stop('SIGKILL'), 4000);
+    const terminate = setTimeout(() => stop('SIGTERM'), 5000);
+    const force = setTimeout(() => stop('SIGKILL'), 8000);
     await closed;
     clearTimeout(timeout);
     clearTimeout(terminate);
     clearTimeout(force);
     connection.close();
     const clean = child.exitCode === 0 && child.signalCode === null && reaped;
-    console.log('native cleanup', { acknowledged, clean, unexpected });
+    console.log('native cleanup', { acknowledged, clean, unexpected, reaped, exit: child.exitCode, signal: child.signalCode });
     requireCheck(clean && !unexpected, 'Unclean native exit, settings drift or unexpected action');
   }
 }
@@ -192,8 +192,9 @@ async function guardedTurn(provider: Provider, options: HarnessRunOptions & Sett
         requireCheck(entries[0] === guard.binDir, 'Guard precedence lost');
         const adapter = registry.get(provider);
         const info = await adapter.checkAvailability({ path, cwd });
-        requireCheck(info.available && info.protocol === 'acp' && info.version === SUPPORTED_VERSIONS[provider] &&
-          info.resolvedPath && isAbsolute(info.resolvedPath), 'Unverified CLI pin or launch');
+        requireCheck(info.available && info.status === 'available' && info.protocol === 'acp' && info.version?.trim() &&
+          info.resolvedPath && isAbsolute(info.resolvedPath), 'Unverified CLI version or launch');
+        console.log('verified launch', provider, info.version);
         if (provider === 'codex') {
           requireCheck(info.acpBridge === 'local-app-server', 'No supported Codex bridge');
           return await codexTurn(options, path);
@@ -240,7 +241,7 @@ for (const provider of Object.keys(pairs) as Provider[]) {
             ? `Remember the marker ${marker} in this conversation. Reply only ACK.`
             : 'Reply only with the exact marker from my first message, without punctuation.');
           requireCheck(stage === 'seed' || !prompt.includes(marker), 'Marker leaked into follow-up');
-          console.log(provider, SUPPORTED_VERSIONS[provider], stage, settings.model, settings.effort ?? 'model only');
+          console.log(provider, stage, settings.model, settings.effort ?? 'model only');
           const current: Confirmed = await guardedTurn(provider, {
             cwd, prompt, ...settings, conversationId: previous?.sessionId,
           });

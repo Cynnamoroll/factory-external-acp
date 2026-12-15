@@ -70,7 +70,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const terminal = await run('diff');
   assert.equal(terminal.status, 'denied');
   assert.deepEqual(terminal.diagnosis, {
-    version: '0.5.1', provider: 'antigravity', issue: 'file_content', next: 'preserve_denial',
+    version: '0.5.2', provider: 'antigravity', issue: 'file_content', next: 'preserve_denial',
     audit: 'checked', permissions: ['request_unrecognized'], signals: [],
     file: { gate: 'file_content', preview: 'same_target_diff', target: 'single', location: 'matching',
       metadata: false, output: false, directory: false },
@@ -163,6 +163,12 @@ test('preview evidence handles conflicting scope without opening the destination
     get newText(): string { throw new Error('PRIVATE_TEXT'); } };
   const call = { toolCallId: 'PRIVATE', rawInput: { path }, content: [item] };
   assert.equal(inspect(call)?.preview, 'same_target_diff');
+  const write = { ...call, locations: [{ path }], rawInput: { Path: path, Overwrite: true,
+    get Content(): string { throw new Error('PRIVATE_TEXT'); } } };
+  const evidence = inspectFileContent(write, '/fixture', 'file_shape');
+  assert.equal(evidence?.target, 'single');
+  assert.equal(evidence?.location, 'matching');
+  assert.equal(inspect({ ...call, rawInput: { Path: path, path } })?.target, 'invalid');
   assert.equal(inspect({ ...call, content: [item, item] })?.preview, 'multiple');
   for (const rawInput of [{}, { path: '/outside' }, { path: '.env' }, { path, file_path: path }]) {
     assert.equal(inspect({ ...call, rawInput })?.target, 'invalid');

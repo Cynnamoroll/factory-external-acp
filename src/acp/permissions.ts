@@ -5,6 +5,7 @@ import type {
   RequestPermissionRequest, RequestPermissionResponse, ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessPermissionRequest, HarnessRunOptions } from '../adapters/types.js';
+import { editIdentity, nativeEdit, nativeInput } from './antigravity-input.js';
 import type { FileContentEvidence, PermissionDenialReason } from './diagnostics.js';
 
 const sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
@@ -166,8 +167,11 @@ export function inspectFileContent(
 ): FileContentEvidence | undefined {
   try {
     const raw = call.rawInput as Record<string, unknown>;
-    const targets = fileFields.filter(field => Object.hasOwn(raw, field));
-    const simpleShape = gate !== 'file_shape' || (targets.length === 1 && Object.keys(raw).length === 2 &&
+    const targets = [...fileFields, 'Path'].filter(field => Object.hasOwn(raw, field));
+    const writeShape = targets[0] === 'Path' && Object.hasOwn(raw, 'Content') &&
+      Object.keys(raw).every(key => ['Path', 'Content', 'Overwrite'].includes(key));
+    const simpleShape = gate !== 'file_shape' || writeShape ||
+      (targets.length === 1 && Object.keys(raw).length === 2 &&
       Object.hasOwn(raw, 'content') && typeof raw.content === 'string');
     const value = targets.length === 1 ? raw[targets[0]!] : undefined;
     const { content, locations } = call;
@@ -327,12 +331,18 @@ export async function decidePermission(
   if ((toolCall.kind === 'read' || toolCall.kind === 'edit') && params._meta != null) {
     return deny('request_unrecognized');
   }
+  const native = provider === 'antigravity' && params._meta == null;
+  const edit = native ? nativeEdit(toolCall) : undefined;
+  const call = edit ? { ...toolCall, rawInput: { TargetFile: edit.path }, content: edit.create ? [] : toolCall.content }
+    : native ? { ...toolCall, rawInput: nativeInput(toolCall) } : toolCall;
   const request = provider === 'grok'
     ? grokExecute(params, options.cwd)
-    : describeAction(sessionId, options.cwd, toolCall);
+    : describeAction(sessionId, options.cwd, call);
   if (!request) return deny('request_unrecognized');
   if (typeof request === 'string') return deny('request_unrecognized', true, request);
   if (!isEligiblePermission(request)) return deny('request_ineligible');
+  const identity = edit && editIdentity(options.cwd, edit);
+  if (edit && !identity) return deny('request_ineligible');
   if (!options.onPermission && request.kind === 'execute' &&
       !request.paths.length && isSafeDeniedLabel(request.command)) {
     onBlocked?.(request.command);
@@ -356,6 +366,9 @@ export async function decidePermission(
       if (signal.aborted) return deny('request_cancelled');
       if (isPermissionExpiry(decision)) return deny('review_expired');
       if (answer === 'allow_once' && !decision.aborted) {
+        if (edit && (!safePath(options.cwd, edit.path) || editIdentity(options.cwd, edit) !== identity)) {
+          return deny('request_ineligible');
+        }
         return { outcome: { outcome: 'selected', optionId: allow.optionId } };
       }
       return deny('review_not_approved');

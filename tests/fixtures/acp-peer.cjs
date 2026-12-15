@@ -36,6 +36,7 @@ if (binary === 'droid') {
   const saved = join(root, `doc-${doc.id}`);
   if (existsSync(saved)) Object.assign(doc, JSON.parse(readFileSync(saved, 'utf8')));
   if (action === 'write') {
+    if (existsSync(join(root, 'unlink-wrapper'))) record('write-after-unlink');
     if (existsSync(join(root, 'sync-failure'))) {
       console.error(JSON.stringify({ status: 503, code: 'SYNTHETIC_PRIVATE_SYNC_DETAIL' }));
       process.exit(1);

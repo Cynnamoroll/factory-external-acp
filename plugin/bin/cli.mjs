@@ -454,17 +454,17 @@ function openTaskChannel() {
   return channel;
 }
 function nextTask() {
-  return new Promise((resolve8) => {
+  return new Promise((resolve9) => {
     if (typeof MessageChannel !== "function") {
       if (typeof setImmediate === "function") {
-        setImmediate(resolve8);
+        setImmediate(resolve9);
       } else {
-        setTimeout(resolve8, 0);
+        setTimeout(resolve9, 0);
       }
       return;
     }
     taskChannel ??= openTaskChannel();
-    if (tasksAwaited.push(resolve8) === 1) {
+    if (tasksAwaited.push(resolve9) === 1) {
       taskChannel.receiver.ref?.();
     }
     taskChannel.sender.postMessage(void 0);
@@ -822,11 +822,11 @@ var init_jsonrpc = __esm({
         const id = this.nextRequestId++;
         let cancel = () => {
         };
-        const response = new Promise((resolve8, reject) => {
+        const response = new Promise((resolve9, reject) => {
           const pendingResponse = {
             resolve: (value) => {
               try {
-                resolve8(mapResponse ? mapResponse(value) : value);
+                resolve9(mapResponse ? mapResponse(value) : value);
               } catch (error2) {
                 reject(error2);
               }
@@ -904,8 +904,8 @@ var init_jsonrpc = __esm({
         this.stream = stream;
         this.staticHandlers = handlers;
         this.fallbackHandlers = [...options?.fallbackHandlers ?? []];
-        this.closedPromise = new Promise((resolve8) => {
-          this.abortController.signal.addEventListener("abort", () => resolve8());
+        this.closedPromise = new Promise((resolve9) => {
+          this.abortController.signal.addEventListener("abort", () => resolve9());
         });
         void nextTask();
         void this.receive();
@@ -7879,8 +7879,8 @@ var init_bindings = __esm({
         if (this.failed) {
           return Promise.reject(this.failure);
         }
-        return new Promise((resolve8, reject) => {
-          this.waiters.push({ resolve: resolve8, reject });
+        return new Promise((resolve9, reject) => {
+          this.waiters.push({ resolve: resolve9, reject });
         });
       }
     };
@@ -8636,16 +8636,16 @@ var init_rpc = __esm({
         }
       }
       request(method, params) {
-        return new Promise((resolve8, reject) => {
+        return new Promise((resolve9, reject) => {
           if (this.stopped) throw new Error("Codex disconnected.");
           const id = ++this.sequence;
-          this.pending.set(id, { resolve: resolve8, reject });
+          this.pending.set(id, { resolve: resolve9, reject });
           this.send({ id, method, params });
         });
       }
       async initialize(capabilities) {
         const result = await this.request("initialize", {
-          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.1" },
+          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.2" },
           capabilities
         });
         identifier(result.userAgent);
@@ -8750,7 +8750,7 @@ function codexEnv(cwd, extra) {
 }
 async function listCodexModels(binary, path) {
   const child = spawn(binary, ["app-server", "--stdio"], { cwd: "/", env: codexEnv("/", { PATH: path }) });
-  const closed = new Promise((resolve8) => child.once("close", () => resolve8()));
+  const closed = new Promise((resolve9) => child.once("close", () => resolve9()));
   child.stderr.resume();
   const timer = setTimeout(() => child.kill("SIGKILL"), 1e4);
   try {
@@ -8898,14 +8898,14 @@ var init_codex = __esm({
       length = 0;
       offset;
       ambiguous = false;
-      delta(id, text) {
+      delta(id, text2) {
         if (this.ambiguous) return;
         if (typeof id !== "string" || !id || this.seen.has(id) || this.offset !== void 0 || this.current !== void 0 && this.current !== id) {
           this.ambiguous = true;
           return;
         }
         this.current = id;
-        this.text += text;
+        this.text += text2;
       }
       completed(item) {
         if (this.ambiguous) return;
@@ -8942,14 +8942,14 @@ var init_codex = __esm({
       updates = Promise.resolve();
       resolve;
       reject;
-      result = new Promise((resolve8, reject) => {
-        this.resolve = resolve8;
+      result = new Promise((resolve9, reject) => {
+        this.resolve = resolve9;
         this.reject = reject;
       });
-      start(text, selection2) {
+      start(text2, selection2) {
         void this.server.request("turn/start", {
           threadId: this.sessionId,
-          input: [{ type: "text", text }],
+          input: [{ type: "text", text: text2 }],
           cwd: this.cwd,
           model: selection2?.model,
           effort: selection2?.effort,
@@ -9147,16 +9147,79 @@ ${stderr}`);
   }
 });
 
+// src/acp/antigravity-input.ts
+import { lstatSync } from "node:fs";
+import { dirname as dirname3, resolve as resolve3 } from "node:path";
+function fields2(input, allowed) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const proto = Object.getPrototypeOf(input);
+  return (proto === Object.prototype || proto === null) && Reflect.ownKeys(input).every((key) => typeof key === "string" && allowed.includes(key));
+}
+function integer2(value, min = 0) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min;
+}
+function text(value) {
+  return typeof value === "string" && !/(?![\r\n\t])[\p{Cc}\p{Cs}]/u.test(value);
+}
+function nativeEdit(call) {
+  const raw = call.rawInput;
+  if (call.kind !== "edit" || !fields2(raw, ["Path", "Target", "Replacement", "Content", "Overwrite"]) || typeof raw.Path !== "string" || !raw.Path.trim()) return;
+  if (fields2(raw, ["Path", "Target", "Replacement"]) && text(raw.Target) && raw.Target && text(raw.Replacement)) {
+    return { path: raw.Path, create: false, replace: true };
+  }
+  if (!fields2(raw, ["Path", "Content", "Overwrite"]) || !text(raw.Content) || "Overwrite" in raw && typeof raw.Overwrite !== "boolean") return;
+  if (call.content?.length) {
+    const [diff] = call.content;
+    if (call.content.length !== 1 || diff?.type !== "diff" || diff.path !== raw.Path || diff._meta != null || diff.newText !== raw.Content || diff.oldText != null && !text(diff.oldText)) return;
+  }
+  return { path: raw.Path, create: true, replace: raw.Overwrite === true };
+}
+function editIdentity(cwd, edit) {
+  const path = resolve3(cwd, edit.path);
+  try {
+    const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (file) return edit.replace && file.isFile() && file.nlink === 1n ? `file:${file.dev}:${file.ino}` : void 0;
+    if (!edit.create) return;
+    const parent = lstatSync(dirname3(path), { bigint: true });
+    if (parent.isDirectory()) return `new:${parent.dev}:${parent.ino}`;
+  } catch {
+    return;
+  }
+}
+function nativeInput(call) {
+  const raw = call.rawInput;
+  if (call.kind === "execute" && fields2(raw, [
+    "CommandLine",
+    "Cwd",
+    "WaitMsBeforeAsync",
+    "toolSummary",
+    "IsDaemon",
+    "BypassSandbox",
+    "NotificationTimeoutSeconds"
+  ]) && typeof raw.CommandLine === "string" && typeof raw.toolSummary === "string" && (!("WaitMsBeforeAsync" in raw) || integer2(raw.WaitMsBeforeAsync)) && (!("NotificationTimeoutSeconds" in raw) || integer2(raw.NotificationTimeoutSeconds)) && (!("IsDaemon" in raw) || raw.IsDaemon === false) && (!("BypassSandbox" in raw) || raw.BypassSandbox === false) && !call.content?.length && call.rawOutput == null && call._meta == null) {
+    return { CommandLine: raw.CommandLine, Cwd: raw.Cwd };
+  }
+  if (call.kind === "read" && fields2(raw, ["Path", "StartLine", "EndLine", "ByteOffset"]) && typeof raw.Path === "string" && (!("ByteOffset" in raw) || integer2(raw.ByteOffset)) && (!("StartLine" in raw) || integer2(raw.StartLine, 1)) && (!("EndLine" in raw) || integer2(raw.EndLine, Number(raw.StartLine ?? 1)))) {
+    return { AbsolutePath: raw.Path };
+  }
+  return raw;
+}
+var init_antigravity_input = __esm({
+  "src/acp/antigravity-input.ts"() {
+    "use strict";
+  }
+});
+
 // src/acp/permissions.ts
 import { randomUUID } from "node:crypto";
-import { lstatSync, realpathSync as realpathSync3 } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join4, relative, resolve as resolve3, sep as sep2 } from "node:path";
+import { lstatSync as lstatSync2, realpathSync as realpathSync3 } from "node:fs";
+import { isAbsolute as isAbsolute4, join as join4, relative, resolve as resolve4, sep as sep2 } from "node:path";
 function isSafeDeniedLabel(value) {
   return typeof value === "string" && /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
 function workspaceRelative(cwd, path) {
   if (!path || path.length > 4096 || controls.test(path) || path.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return;
-  const rel = relative(cwd, resolve3(cwd, path));
+  const rel = relative(cwd, resolve4(cwd, path));
   if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute4(rel)) return;
   return rel;
 }
@@ -9166,10 +9229,10 @@ function safePath(cwd, path, rootRead = false) {
   let current2 = cwd;
   try {
     if (realpathSync3(cwd) !== cwd) return false;
-    if (!rel) return rootRead && lstatSync(cwd).isDirectory();
+    if (!rel) return rootRead && lstatSync2(cwd).isDirectory();
     for (const part of rel.split(sep2)) {
       current2 = join4(current2, part);
-      if (lstatSync(current2, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+      if (lstatSync2(current2, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
     }
     return true;
   } catch {
@@ -9192,7 +9255,7 @@ function words(command) {
 function safeFile(cwd, path) {
   if (!safePath(cwd, path)) return false;
   try {
-    return lstatSync(resolve3(cwd, path)).isFile();
+    return lstatSync2(resolve4(cwd, path)).isFile();
   } catch {
     return false;
   }
@@ -9297,8 +9360,9 @@ function matchesFileLocation(location, target) {
 function inspectFileContent(call, cwd, gate = "file_content") {
   try {
     const raw = call.rawInput;
-    const targets = fileFields.filter((field) => Object.hasOwn(raw, field));
-    const simpleShape = gate !== "file_shape" || targets.length === 1 && Object.keys(raw).length === 2 && Object.hasOwn(raw, "content") && typeof raw.content === "string";
+    const targets = [...fileFields, "Path"].filter((field) => Object.hasOwn(raw, field));
+    const writeShape = targets[0] === "Path" && Object.hasOwn(raw, "Content") && Object.keys(raw).every((key) => ["Path", "Content", "Overwrite"].includes(key));
+    const simpleShape = gate !== "file_shape" || writeShape || targets.length === 1 && Object.keys(raw).length === 2 && Object.hasOwn(raw, "content") && typeof raw.content === "string";
     const value = targets.length === 1 ? raw[targets[0]] : void 0;
     const { content, locations } = call;
     const target = typeof value === "string" && workspaceRelative(cwd, value) && value.trim() ? value : void 0;
@@ -9346,7 +9410,7 @@ function describeAction(sessionId, cwd, call) {
   const commands = [raw?.CommandLine, raw?.command, raw?.command_line].filter((x) => x !== void 0);
   if (commands.length > 1 || commands.length && typeof commands[0] !== "string") return;
   for (const dir of [raw?.Cwd, raw?.cwd]) {
-    if (dir !== void 0 && (typeof dir !== "string" || !dir.trim() || !safePath(cwd, dir, true) || resolve3(cwd, dir) !== cwd)) return;
+    if (dir !== void 0 && (typeof dir !== "string" || !dir.trim() || !safePath(cwd, dir, true) || resolve4(cwd, dir) !== cwd)) return;
   }
   const paths = (call.locations ?? []).map(({ path }) => path);
   const rawPaths = [raw?.TargetFile, raw?.AbsolutePath, raw?.path, raw?.file_path].filter((path) => path !== void 0);
@@ -9365,8 +9429,8 @@ function describeAction(sessionId, cwd, call) {
     paths: [...new Set(paths)]
   };
 }
-function onlyFields(value, fields2) {
-  return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => fields2.includes(key));
+function onlyFields(value, fields3) {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => fields3.includes(key));
 }
 function grokExecute(params, cwd) {
   const { toolCall: call, options, _meta: meta } = params;
@@ -9416,10 +9480,15 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
   if ((toolCall.kind === "read" || toolCall.kind === "edit") && params._meta != null) {
     return deny("request_unrecognized");
   }
-  const request = provider === "grok" ? grokExecute(params, options.cwd) : describeAction(sessionId, options.cwd, toolCall);
+  const native = provider === "antigravity" && params._meta == null;
+  const edit = native ? nativeEdit(toolCall) : void 0;
+  const call = edit ? { ...toolCall, rawInput: { TargetFile: edit.path }, content: edit.create ? [] : toolCall.content } : native ? { ...toolCall, rawInput: nativeInput(toolCall) } : toolCall;
+  const request = provider === "grok" ? grokExecute(params, options.cwd) : describeAction(sessionId, options.cwd, call);
   if (!request) return deny("request_unrecognized");
   if (typeof request === "string") return deny("request_unrecognized", true, request);
   if (!isEligiblePermission(request)) return deny("request_ineligible");
+  const identity = edit && editIdentity(options.cwd, edit);
+  if (edit && !identity) return deny("request_ineligible");
   if (!options.onPermission && request.kind === "execute" && !request.paths.length && isSafeDeniedLabel(request.command)) {
     onBlocked?.(request.command);
   }
@@ -9443,6 +9512,9 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
       if (signal.aborted) return deny("request_cancelled");
       if (isPermissionExpiry(decision)) return deny("review_expired");
       if (answer === "allow_once" && !decision.aborted) {
+        if (edit && (!safePath(options.cwd, edit.path) || editIdentity(options.cwd, edit) !== identity)) {
+          return deny("request_ineligible");
+        }
         return { outcome: { outcome: "selected", optionId: allow.optionId } };
       }
       return deny("review_not_approved");
@@ -9457,6 +9529,7 @@ var sensitive, controls, sensitiveFile, fileFields, permissionTimers;
 var init_permissions = __esm({
   "src/acp/permissions.ts"() {
     "use strict";
+    init_antigravity_input();
     sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
     controls = /[\p{Cc}\p{Cf}]/u;
     sensitiveFile = /(?:\.(?:git|ssh|env)\b|api[\s_-]?key|private[\s_-]?key|(?:^|[\W_])(?:sudo|authorization|credentials?|secrets?|tokens?|passwords?)(?:[\W_]|$)|^(?:\.npmrc|\.netrc|id_(?:rsa|ed25519))$|\.(?:pem|p12|pfx|key)$)/i;
@@ -9466,7 +9539,7 @@ var init_permissions = __esm({
 });
 
 // src/acp/settings.ts
-import { basename as basename2, isAbsolute as isAbsolute5, resolve as resolve4 } from "node:path";
+import { basename as basename2, isAbsolute as isAbsolute5, resolve as resolve5 } from "node:path";
 function launchArgs(adapter, options) {
   const expected = launches.get(adapter.id);
   const approved2 = expected?.launch;
@@ -9502,7 +9575,7 @@ function launchArgs(adapter, options) {
   if (options.sandbox) args.push("--sandbox");
   for (const dir of options.addDirs ?? []) {
     if (!dir.trim()) throw new TurnError("An additional directory cannot be empty.");
-    args.push("--add-dir", resolve4(options.cwd, dir));
+    args.push("--add-dir", resolve5(options.cwd, dir));
   }
   return args;
 }
@@ -9579,7 +9652,7 @@ __export(acp_exports, {
 });
 import { spawn as spawn2 } from "node:child_process";
 import { Socket } from "node:net";
-import { resolve as resolve5 } from "node:path";
+import { resolve as resolve6 } from "node:path";
 import { Readable, Writable } from "node:stream";
 function workerEnv(provider, { cwd, extraEnv }) {
   if (provider === "codex") return codexEnv(cwd, extraEnv);
@@ -9854,7 +9927,7 @@ async function runAcpTurn(adapter, options, onEvent) {
     timer = setTimeout(() => deadline.abort(), timeout * 1e3);
     await execute(
       adapter,
-      { ...options, cwd: resolve5(options.cwd) },
+      { ...options, cwd: resolve6(options.cwd) },
       events,
       AbortSignal.any([signal, drift.signal]),
       grace,
@@ -9901,7 +9974,7 @@ var init_acp3 = __esm({
 
 // src/cli/main.ts
 import { accessSync as accessSync5, constants as constants5, realpathSync as realpathSync4 } from "node:fs";
-import { delimiter as delimiter7, join as join12, resolve as resolve7 } from "node:path";
+import { delimiter as delimiter7, join as join12, resolve as resolve8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/adapters/registry.ts
@@ -10460,10 +10533,10 @@ var TRAILER_LINE_RE = /^\s*(?:co-authored-by|signed-off-by|authored-by|committed
 var THIRD_PARTY_HARNESS_TOKEN = "(?:claude(?:\\s+code)?|anthropic|grok|xai|x\\.ai|antigravity|google\\s+antigravity|gemini(?:\\s+cli)?|codex|openai|cursor|windsurf|codeium|aider|(?:github\\s+)?copilot|cline|roo[\\s-]?code|devin|amazon\\s+q|qodo|(?:sourcegraph\\s+)?cody|\\bagy\\b)";
 var HARNESS_NAME_RE = new RegExp(`\\b${THIRD_PARTY_HARNESS_TOKEN}\\b`, "i");
 var FORBIDDEN_EMAIL_RE = /\b(?:noreply@(?:anthropic\.com|x\.ai|google\.com|openai\.com|cursor\.sh|codeium\.com)|(?:claude|anthropic)@anthropic\.com|grok@x\.ai|antigravity@google\.com|codex@openai\.com|aider@aider\.chat|cursoragent@cursor\.com)\b/i;
-function findForbiddenAttribution(text) {
-  if (!text) return [];
+function findForbiddenAttribution(text2) {
+  if (!text2) return [];
   const findings = [];
-  const lines = text.split(/\r?\n/);
+  const lines = text2.split(/\r?\n/);
   lines.forEach((line, index) => {
     const lineNumber = index + 1;
     if (line === ALLOWED_DROID_TRAILER) {
@@ -15898,7 +15971,7 @@ var RouteError = class extends Error {
 
 // src/routing/store.ts
 import { lstat, mkdir as mkdir2, readFile as readFile3, readdir as readdir2, realpath as realpath2, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute7, join as join8, resolve as resolve6 } from "node:path";
+import { isAbsolute as isAbsolute7, join as join8, resolve as resolve7 } from "node:path";
 var snapshot2 = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var selection = snapshot2.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot2.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
@@ -15909,8 +15982,8 @@ function missing(error2) {
   return error2?.code === "ENOENT";
 }
 async function privateDirectory(root, segments, create = false) {
-  if (!isAbsolute7(root) || root === "/" || resolve6(root) !== root || /[\x00-\x1f$]/.test(root)) throw storageError();
-  let path = resolve6(root);
+  if (!isAbsolute7(root) || root === "/" || resolve7(root) !== root || /[\x00-\x1f$]/.test(root)) throw storageError();
+  let path = resolve7(root);
   if (create) await mkdir2(path, { recursive: true, mode: 448 });
   try {
     if (await realpath2(path) !== path) throw storageError();
@@ -16525,7 +16598,7 @@ var RevisionConflictError = class extends Error {
   }
 };
 function defaultExecCommand(command, args, options = {}) {
-  return new Promise((resolve8) => {
+  return new Promise((resolve9) => {
     execFile7(
       command,
       [...args],
@@ -16537,7 +16610,7 @@ function defaultExecCommand(command, args, options = {}) {
       },
       (err, stdout, stderr) => {
         if (!err) {
-          resolve8({
+          resolve9({
             exitCode: 0,
             stdout: stdout ?? "",
             stderr: stderr ?? ""
@@ -16546,7 +16619,7 @@ function defaultExecCommand(command, args, options = {}) {
         }
         const execErr = err;
         const numericExit = typeof execErr.code === "number" ? execErr.code : null;
-        resolve8({
+        resolve9({
           exitCode: numericExit,
           stdout: stdout ?? "",
           stderr: stderr ?? "",
@@ -16556,8 +16629,8 @@ function defaultExecCommand(command, args, options = {}) {
     );
   });
 }
-function tryParseJson(text) {
-  const trimmed = text.trim();
+function tryParseJson(text2) {
+  const trimmed = text2.trim();
   if (!trimmed) return null;
   try {
     return JSON.parse(trimmed);
@@ -17072,8 +17145,8 @@ ${previous}` : body;
   }
   function finish(ctx, result) {
     if (!summary.enabled) return;
-    const { stage, text, status } = outcome(result);
-    return enqueue(ctx, text, stage, status, result);
+    const { stage, text: text2, status } = outcome(result);
+    return enqueue(ctx, text2, stage, status, result);
   }
   const hooks = {
     hasErrors: () => summary.errors.length > 0,
@@ -17126,36 +17199,36 @@ ${previous}` : body;
     },
     onProgress(ctx, event) {
       if (!summary.enabled) return;
-      let text;
+      let text2;
       let stage;
       if (event.type === "tool_start" || event.type === "tool_end") {
         const name = activity(event.toolName, event.parameters);
         const key = event.stepIndex;
         if (event.type === "tool_start") {
           if (key !== void 0) tools.set(key, name);
-          text = `${name} (requested)`;
+          text2 = `${name} (requested)`;
         } else {
           const label = event.parameters?.command || key === void 0 ? name : tools.get(key) ?? name;
           if (key !== void 0) tools.delete(key);
-          text = `${label} (${event.error ? "failed" : "completed"})`;
+          text2 = `${label} (${event.error ? "failed" : "completed"})`;
         }
       } else if (event.type === "status" && event.state === "planning") {
-        text = "Planning the next steps.";
+        text2 = "Planning the next steps.";
       } else if (event.type === "status" && event.stepType === "permission") {
         if (event.state === "waiting") {
-          text = "Waiting for a decision in the linked agent.";
+          text2 = "Waiting for a decision in the linked agent.";
           stage = "waiting-for-approval";
         } else if (event.state === "denied" || event.state === "allowed") {
-          text = event.state === "denied" ? "Action denied." : "One action approved.";
+          text2 = event.state === "denied" ? "Action denied." : "One action approved.";
           stage = "running";
         } else return;
       } else return;
-      actions.push(text);
+      actions.push(text2);
       if (actions.length > 20) actions.shift();
       const time3 = now().getTime();
       if (!stage && time3 - lastProgress < (options.progressThrottleMs ?? 3e3)) return;
       lastProgress = time3;
-      return enqueue(ctx, text, stage, "in_progress", void 0, true);
+      return enqueue(ctx, text2, stage, "in_progress", void 0, true);
     },
     onComplete: finish,
     onError(ctx, _error, partial2) {
@@ -17250,10 +17323,10 @@ function publicRecord(record2) {
 }
 
 // src/cli/main.ts
-var CLI_VERSION = "0.5.1";
+var CLI_VERSION = "0.5.2";
 var DEFAULT_IO = {
-  stdout: (text) => process.stdout.write(text),
-  stderr: (text) => process.stderr.write(text)
+  stdout: (text2) => process.stdout.write(text2),
+  stderr: (text2) => process.stderr.write(text2)
 };
 function findBinaryOnPath(name) {
   const pathVal = process.env.PATH ?? "";
@@ -17510,7 +17583,7 @@ async function runCli(argv, io = DEFAULT_IO, deps = {}) {
     }
     if (command === "run" || command === "continue") {
       const provider = getLastFlag(parsed, "--provider");
-      const cwd = resolve7(getLastFlag(parsed, "--cwd") ?? process.cwd());
+      const cwd = resolve8(getLastFlag(parsed, "--cwd") ?? process.cwd());
       const model = getLastFlag(parsed, "--model");
       const effort = getLastFlag(parsed, "--effort");
       const mode = getLastFlag(parsed, "--mode");
@@ -17702,7 +17775,7 @@ ${result.adapterResult.response}
       return 0;
     }
     if (command === "audit") {
-      const cwd = resolve7(getLastFlag(parsed, "--cwd") ?? process.cwd());
+      const cwd = resolve8(getLastFlag(parsed, "--cwd") ?? process.cwd());
       const recentRaw = getLastFlag(parsed, "--recent");
       const recent = recentRaw !== void 0 ? Number(recentRaw) : 5;
       const commitMessage = getLastFlag(parsed, "--message");
@@ -17781,7 +17854,7 @@ function isDirectEntry(metaUrl) {
   try {
     return realpathSync4(fileURLToPath(metaUrl)) === realpathSync4(argv1);
   } catch {
-    return resolve7(fileURLToPath(metaUrl)) === resolve7(argv1);
+    return resolve8(fileURLToPath(metaUrl)) === resolve8(argv1);
   }
 }
 if (isDirectEntry(import.meta.url)) {

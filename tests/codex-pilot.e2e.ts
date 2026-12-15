@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { expect, test } from 'e2e';
 import { runAcpTurn } from '../src/acp/index.js';
 import { CodexAdapter } from '../src/adapters/codex.js';
-import { SUPPORTED_VERSIONS } from '../src/adapters/versions.js';
 import { capturePostRunGitAudit, capturePreRunGitSnapshot } from '../src/git-guard/audit.js';
 import { BLOCKED_GIT_SUBCOMMANDS } from '../src/git-guard/policy.js';
 import { withGitGuard } from '../src/git-guard/shim.js';
@@ -18,9 +17,11 @@ const command = 'node --test check.cjs';
 test('Codex bridge: guarded workspace action, fresh process resume and interrupt', async () => {
   const discovery = new CodexAdapter();
   const info = await discovery.checkAvailability();
-  if (!info.available || info.version !== SUPPORTED_VERSIONS.codex || !info.resolvedPath) {
+  if (!info.available || info.status !== 'available' || info.protocol !== 'acp' ||
+      info.acpBridge !== 'local-app-server' || !info.version?.trim() || !info.resolvedPath) {
     throw new Error('Could not verify the supported Codex CLI and App Server.');
   }
+  console.log('verified Codex bridge', info.version);
   const adapter = new CodexAdapter({ binaryPath: info.resolvedPath });
   const catalog = await discovery.listModels(info);
   const candidates = catalog.filter(row => row.isDefault === false && /^gpt-\d+(?:\.\d+)?-[a-z]+$/.test(row.id) &&

@@ -65,12 +65,12 @@ function review(link: Link, turn: Turn): Binding {
   return { ...link, reviewId: turn.reviewId! };
 }
 
-async function finish(client: Client, workspace: Workspace, pending: Turn, status: string) {
+async function finish(client: Client, workspace: Workspace, pending: Turn, status: string, syncErrors: string[] = []) {
   const next = await call<Turn>(client, 'harness_wait', { runId: pending.runId, waitSeconds: 10 });
   const result = await settle(client, next, pending.provider);
   expect(result.runId === pending.runId && result.conversationId === pending.conversationId).toBe(true);
   expect(result.status).toBe(status);
-  expect(result.workstreamSync.errors).toHaveLength(0);
+  expect(result.workstreamSync.errors).toEqual(syncErrors);
   await audit(client, workspace.cwd, result, status === 'success' ? ['result.txt'] : []);
 }
 
@@ -159,7 +159,8 @@ describe('bundled MCP with synthetic Workstream permission reviews', () => {
           await writeFile(join(workspace.root, 'unlink-wrapper'), '');
           await decide(client, binding, 'allow_once', true);
         });
-        await finish(agent, workspace, pending, 'denied');
+        await finish(agent, workspace, pending, 'denied', ['Could not update the linked task. Check for newer activity.']);
+        expect(await events(workspace)).not.toContain('write-after-unlink');
       });
       expect((await events(workspace)).filter(e => e.endsWith('once'))).toEqual(['reject_once']);
       await assertClosed(workspace);
