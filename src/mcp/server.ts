@@ -37,6 +37,7 @@ import { handoffSchema, routeRequest, RouteError } from '../routing/schema.js';
 import { ThreadSwitches } from '../routing/switch.js';
 import { prepareDelegation, publicAudit, publicRecord, runWarnings } from './delegation.js';
 import { Turn } from './turn.js';
+import { TerminalDiagnoses } from './diagnosis.js';
 
 export const MCP_SERVER_NAME = 'factory-byok-extended';
 export const MCP_SERVER_VERSION = '0.5.1';
@@ -192,6 +193,7 @@ export function createHarnessMcpServer(
   const router = new Router(registry, probe, spaceOptions);
   const switches = new ThreadSwitches(runStore, registry, probe, spaceOptions);
   const approvals = new ApprovalPolicy(spaceOptions);
+  const diagnoses = new TerminalDiagnoses(MCP_SERVER_VERSION);
   const lifetime = new AbortController();
 
   const server = new McpServer({
@@ -211,6 +213,7 @@ export function createHarnessMcpServer(
     lifetime.abort();
     for (const { turn } of turns.values()) turn.cancel();
     turns.clear();
+    diagnoses.clear();
   };
 
   async function wait(runId: string, seconds: number, signal: AbortSignal) {
@@ -244,6 +247,7 @@ export function createHarnessMcpServer(
       }
       lifetime.signal.throwIfAborted();
       signal.throwIfAborted();
+      const offer = policy.offer;
       const turn = new Turn<Reply>({
         ...target,
         ...policy,
@@ -287,12 +291,21 @@ export function createHarnessMcpServer(
             runStore,
             switches: scope && previousBinding ? switches.hooks(scope, args, ingress) : undefined,
             taskSync: sync?.hooks,
+            requireExistingLink: !!scope,
             runIdGenerator: () => turn.runId,
           });
           const failed = ['error', 'auth_required', 'timeout', 'policy_violation'].includes(result.status);
+          const terminal = diagnoses.finish(turn.runId, result);
+          const synced = summary();
+          const handoff = scope && offer && synced.enabled && synced.taskVersion && !synced.errors.length
+            ? await diagnoses.handoff(result, scope, synced.taskVersion,
+              AbortSignal.any([lifetime.signal, turn.controller.signal]), offer)
+            : {};
           return jsonContent({
-            ...buildRunResponsePayload(result, summary(), agentLabel, turn.canDecide),
+            ...buildRunResponsePayload(result, synced, agentLabel, turn.canDecide),
             ...turn.permissionSummary(result.record.permissionDiagnostics),
+            ...terminal,
+            ...handoff,
           }, failed);
         } catch (err) {
           const workstreamSync = summary();
@@ -305,6 +318,7 @@ export function createHarnessMcpServer(
             runSignals: runSignalsOf([...turn.runSignals, ...(workstreamSync.errors.length ? ['sync_failed'] : [])]),
             ...turn.permissionSummary(),
             warnings: runWarnings(target.provider),
+            ...diagnoses.finish(turn.runId),
           }, true);
         }
       }
@@ -405,7 +419,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_permissions', {
     title: 'Review Workstream ACP Permissions',
-    description: 'Verified orchestrator only. Show the Workstream reviewer or set it on explicit human instruction. Inspect a linked wrapper’s exact live action before deciding once. Check scope and impact; never approve by message or grant blanket access. A submitted decision does not prove execution.',
+    description: 'Verified orchestrator only. Show the reviewer or set it on explicit instruction. Inspect a live action before deciding once. Diagnose only redeems a separate terminal reference, never approves or publishes.',
     inputSchema: permissionRequest,
   }, async (args, extra) => {
     try {
@@ -482,6 +496,16 @@ export function createHarnessMcpServer(
       }, true);
     }
     return wait(args.runId, args.waitSeconds, extra.signal);
+  });
+
+  server.registerTool('harness_diagnose', {
+    title: 'Inspect a Terminal ACP Issue',
+    description: 'Return fixed diagnostic codes for this connection’s exact terminal run and private diagnosisKey. No history, retries or publication.',
+    inputSchema: z.object({ runId: runIdSchema, diagnosisKey: z.string().uuid() }).strict(),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ runId, diagnosisKey }) => {
+    const diagnosis = diagnoses.lookup(runId, diagnosisKey);
+    return diagnosis ? jsonContent({ diagnosis }) : jsonContent({ error: 'diagnosis_unavailable' }, true);
   });
 
   server.registerTool(

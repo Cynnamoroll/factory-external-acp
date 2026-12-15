@@ -574,6 +574,28 @@ describe('Droid PreToolUse hook', () => {
 });
 
 describe('Pre/post HEAD violation detection & Droid commit readiness audit', () => {
+  it('does not mistake two unavailable reference scans for a verified audit', async () => {
+    const repo = await createTempGitRepo();
+    const original = process.env.PATH;
+    try {
+      await writeFile(join(repo.dir, 'git'), '#!/bin/sh\nif [ "$1" = for-each-ref ]; then exit 1; fi\nexec /usr/bin/git "$@"\n',
+        { mode: 0o700 });
+      process.env.PATH = repo.dir;
+      const before = await capturePreRunGitSnapshot(repo.dir);
+      const after = await capturePostRunGitAudit(repo.dir, before);
+      assert.equal(before.refsBefore, null);
+      assert.equal(after.isGitRepo, true);
+      assert.equal(after.refsVerified, false);
+      process.env.PATH = original;
+      const complete = await capturePreRunGitSnapshot(repo.dir);
+      assert.equal((await capturePostRunGitAudit(repo.dir, complete)).refsVerified, true);
+      assert.equal((await capturePostRunGitAudit(repo.dir, { ...complete, branchBefore: null })).refsVerified, false);
+    } finally {
+      process.env.PATH = original;
+      await repo.cleanup();
+    }
+  });
+
   it('detects a branch switch even on an unborn branch', async () => {
     const repo = await createTempGitRepo();
     try {

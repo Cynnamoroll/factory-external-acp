@@ -110,7 +110,7 @@ it('runs the Codex bridge across MCP and CLI processes and refuses escalation wi
 });
 
 describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_modules)', () => {
-  it('runs bundled plugin/bin/mcp-server.mjs from /tmp with no node_modules and serves all 12 tools', async () => {
+  it('runs bundled plugin/bin/mcp-server.mjs from /tmp with no node_modules and serves all 13 tools', async () => {
     const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-mcp-'));
     const dataDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-data-'));
     const tempRepo = await createTempGitRepo();
@@ -148,6 +148,7 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
         'harness_cancel',
         'harness_continue',
         'harness_decide',
+        'harness_diagnose',
         'harness_list',
         'harness_models',
         'harness_permissions',

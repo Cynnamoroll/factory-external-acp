@@ -11,6 +11,7 @@ const operation = z.discriminatedUnion('action', [
   z.object({ action: z.literal('show'), ...owner }).strict(),
   z.object({ action: z.literal('set'), ...owner, mode: z.enum(['human', 'orchestrator']) }).strict(),
   z.object({ action: z.literal('inspect'), ...review }).strict(),
+  z.object({ action: z.literal('diagnose'), ...linked, diagnosisRef: z.string().uuid() }).strict(),
   z.object({ action: z.literal('decide'), ...review, decision: z.enum(['allow_once', 'deny']) }).strict(),
 ]);
 

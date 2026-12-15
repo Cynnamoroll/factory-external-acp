@@ -38,6 +38,7 @@ export interface GitPostRunAudit {
   dirtyBefore: boolean;
   headChanged: boolean;
   refsChanged?: boolean;
+  refsVerified?: boolean;
   policyViolation: boolean;
   changedFiles: string[];
   diffStat: string;
@@ -315,6 +316,11 @@ export async function capturePostRunGitAudit(
     dirtyBefore: before.dirtyBefore,
     headChanged,
     refsChanged,
+    // Two failed reads also compare equal. Only accept a missing HEAD on
+    // a named, unborn branch when both successful scans found no refs.
+    refsVerified: !!before.branchBefore && !!branchAfter && !!before.refsBefore && !!refsAfter &&
+      (!!before.headBefore && !!headAfter || (!before.headBefore && !headAfter && before.refsBefore === refsAfter &&
+        refsAfter === createHash('sha256').digest('hex'))),
     policyViolation,
     changedFiles: parsedStatus.changedFiles,
     diffStat,

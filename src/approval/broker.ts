@@ -7,6 +7,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { HarnessPermissionDecision } from '../adapters/types.js';
 import { bindingId } from '../routing/schema.js';
+import type { WrapperScope } from '../routing/index.js';
+import { investigation, type Investigation } from '../acp/diagnostics.js';
 
 export interface ReviewBinding {
   workstreamSpaceId: string;
@@ -39,11 +41,12 @@ export interface ReviewAction {
 const unavailable = () => new Error('Review unavailable, expired or not inspected by this owner.');
 const uuid = z.string().uuid();
 
-function reviewPath(root: string, ref: ReviewBinding) {
+function reviewPath(root: string, ref: ReviewBinding, diagnostic = false) {
   const ids = [ref.workstreamSpaceId, ref.orchestratorSessionId, ref.workstreamTaskId, ref.agentSessionId];
   if (!isAbsolute(root) || root === '/' || resolve(root) !== root || /[\x00-\x1f$]/.test(root) ||
       ref.orchestratorSessionId === ref.agentSessionId || !ids.every(id => bindingId.safeParse(id).success) ||
       !uuid.safeParse(ref.reviewId).success) throw unavailable();
+  if (diagnostic) ids.unshift('terminal-diagnosis');
   const key = createHash('sha256').update(JSON.stringify([...ids, ref.reviewId])).digest('hex');
   return join(root, 'reviews', key);
 }
@@ -152,6 +155,85 @@ export async function publishReview(
     if (peer && !peer.writableEnded) peer.destroy();
     if (fd !== undefined) closeSync(fd);
     if (directory) rmdirSync(directory);
+  }
+}
+
+// A separate one-shot channel. No approval receipt, decision or action is
+// accepted on this socket. Its opaque name is not sufficient caller proof.
+export async function offerDiagnosis(
+  root: string, scope: WrapperScope, proof: Investigation, signal: AbortSignal, current: () => Promise<boolean>,
+): Promise<string | undefined> {
+  const ref = randomUUID();
+  const directory = reviewPath(root, { ...scope, reviewId: ref }, true);
+  const snapshot = investigation.parse(proof);
+  if (signal.aborted || !await current() || signal.aborted) return;
+  const channel = privateDirectory(root, directory, true);
+  const endpoint = join(channel.prefix, randomUUID());
+  const expires = Date.now() + 120_000;
+  const server = createServer();
+  return new Promise(resolve => {
+    let peer: Socket | undefined;
+    let done = false;
+    const close = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', close);
+      if (server.listening) server.close();
+      if (!peer?.writableEnded) peer?.destroy();
+      closeSync(channel.fd);
+      try { rmdirSync(directory); } catch { /* Never remove unexpected files. */ }
+      resolve(undefined);
+    };
+    const timer = setTimeout(close, 120_000).unref();
+    signal.addEventListener('abort', close, { once: true });
+    server.once('error', close);
+    server.maxConnections = 1;
+    server.once('connection', socket => {
+      peer = socket;
+      server.close();
+      socket.on('error', close);
+      void current().then(ok => {
+        if (ok && !done && !signal.aborted && Date.now() < expires) {
+          socket.end(`${JSON.stringify(snapshot)}\n`);
+          socket.destroySoon();
+        }
+      }).catch(close).finally(close);
+    });
+    server.listen(endpoint, () => {
+      try {
+        chmodSync(endpoint, 0o600);
+        server.unref();
+        resolve(ref);
+      } catch { close(); }
+    });
+  });
+}
+
+export async function redeemDiagnosis(
+  root: string, scope: WrapperScope, ref: string, signal: AbortSignal,
+): Promise<Investigation> {
+  signal.throwIfAborted();
+  const channel = privateDirectory(root, reviewPath(root, { ...scope, reviewId: ref }, true), false);
+  let peer: Socket | undefined;
+  const close = () => { peer?.destroy(); };
+  try {
+    const names = readdirSync(channel.prefix);
+    if (names.length !== 1) throw unavailable();
+    const endpoint = join(channel.prefix, uuid.parse(names[0]));
+    const info = lstatSync(endpoint);
+    if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 0o077) throw unavailable();
+    peer = createConnection(endpoint);
+    peer.on('error', close);
+    peer.setTimeout(5000, close);
+    signal.addEventListener('abort', close, { once: true });
+    const proof = investigation.parse(JSON.parse(await frame(peer, 512)));
+    signal.throwIfAborted();
+    return proof;
+  } finally {
+    signal.removeEventListener('abort', close);
+    close();
+    closeSync(channel.fd);
   }
 }
 

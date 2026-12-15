@@ -1,5 +1,25 @@
 import { z } from 'zod';
 
+export const adapterIssue = z.enum(['protocol_version', 'session_missing']);
+export const investigation = z.object({
+  issue: z.enum(['file_content', 'file_shape', 'file_location', ...adapterIssue.options]),
+  input: z.enum(['explicit', 'unsupported', 'session']),
+  provider: z.enum(['antigravity', 'grok']),
+  audit: z.literal('checked'),
+}).strict();
+export type Investigation = z.infer<typeof investigation>;
+
+export const fileContentEvidence = z.object({
+  gate: z.enum(['file_content', 'file_shape', 'file_location']),
+  target: z.enum(['single', 'invalid']),
+  location: z.enum(['absent', 'matching', 'unsupported_line', 'conflicting']),
+  preview: z.enum(['same_target_diff', 'other_diff', 'other', 'multiple', 'absent']),
+  output: z.boolean(),
+  metadata: z.boolean(),
+  directory: z.boolean(),
+}).strict();
+export type FileContentEvidence = z.infer<typeof fileContentEvidence>;
+
 // Fixed, content-free codes only. Never add request text, paths, IDs or
 // verifier messages here; every code may appear in polling, final and saved status.
 

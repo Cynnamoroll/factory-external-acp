@@ -5,7 +5,7 @@ import type {
   RequestPermissionRequest, RequestPermissionResponse, ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessPermissionRequest, HarnessRunOptions } from '../adapters/types.js';
-import type { PermissionDenialReason } from './diagnostics.js';
+import type { FileContentEvidence, PermissionDenialReason } from './diagnostics.js';
 
 const sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
 const controls = /[\p{Cc}\p{Cf}]/u;
@@ -18,11 +18,17 @@ export function isSafeDeniedLabel(value: unknown): value is string {
     /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
 
-function safePath(cwd: string, path: string, rootRead = false): boolean {
+function workspaceRelative(cwd: string, path: string): string | undefined {
   if (!path || path.length > 4096 || controls.test(path) ||
-      path.split(/[\\/]/).some(p => p === '..' || sensitiveFile.test(p))) return false;
+      path.split(/[\\/]/).some(p => p === '..' || sensitiveFile.test(p))) return;
   const rel = relative(cwd, resolve(cwd, path));
-  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return;
+  return rel;
+}
+
+function safePath(cwd: string, path: string, rootRead = false): boolean {
+  const rel = workspaceRelative(cwd, path);
+  if (rel === undefined) return false;
   let current = cwd;
   try {
     if (realpathSync(cwd) !== cwd) return false;
@@ -152,21 +158,57 @@ function matchesFileLocation(location: unknown, target: string): boolean {
     (typeof line === 'number' && Number.isInteger(line) && line >= 1 && line <= 4294967295);
 }
 
-function describeAction(sessionId: string, cwd: string, call: ToolCallUpdate): HarnessPermissionRequest | undefined {
+const fileFields = ['TargetFile', 'AbsolutePath', 'path', 'file_path'];
+
+// Only after a denial. Never follow references, read the file or interpret either text.
+export function inspectFileContent(
+  call: ToolCallUpdate, cwd: string, gate: FileContentEvidence['gate'] = 'file_content',
+): FileContentEvidence | undefined {
+  try {
+    const raw = call.rawInput as Record<string, unknown>;
+    const targets = fileFields.filter(field => Object.hasOwn(raw, field));
+    const simpleShape = gate !== 'file_shape' || (targets.length === 1 && Object.keys(raw).length === 2 &&
+      Object.hasOwn(raw, 'content') && typeof raw.content === 'string');
+    const value = targets.length === 1 ? raw[targets[0]!] : undefined;
+    const { content, locations } = call;
+    const target = typeof value === 'string' && workspaceRelative(cwd, value) && value.trim() ? value : undefined;
+    if (!content?.length && gate === 'file_content') return;
+    const item = content?.length === 1 ? content[0] : undefined;
+    const location = locations?.length === 1 ? locations[0] : undefined;
+    const matching = target && location && onlyFields(location, ['path', 'line']) && location.path === target;
+    return {
+      gate,
+      target: target && simpleShape ? 'single' : 'invalid',
+      location: !locations?.length ? 'absent' : !matching ? 'conflicting'
+        : matchesFileLocation(location, target) ? 'matching' : location.line === undefined ? 'unsupported_line' : 'conflicting',
+      preview: !content?.length ? 'absent' : !item ? 'multiple' : item.type !== 'diff' ? 'other'
+        : target && item.path === target && isAbsolute(target) && typeof item.oldText === 'string'
+          ? 'same_target_diff' : 'other_diff',
+      output: call.rawOutput != null,
+      metadata: call._meta != null || item?._meta != null,
+      directory: 'Cwd' in raw || 'cwd' in raw,
+    };
+  } catch {
+    return;
+  }
+}
+
+function describeAction(sessionId: string, cwd: string, call: ToolCallUpdate): HarnessPermissionRequest | FileContentEvidence['gate'] | undefined {
   const raw = call.rawInput as Record<string, unknown> | undefined;
   if (raw != null && (typeof raw !== 'object' || Array.isArray(raw))) return;
   if (![sessionId, call.toolCallId].every(value =>
     typeof value === 'string' && value.trim() && value.length <= 512 && !controls.test(value))) return;
   if (call.title != null && (typeof call.title !== 'string' || call.title.length > 512 || controls.test(call.title))) return;
-  const fileFields = ['TargetFile', 'AbsolutePath', 'path', 'file_path'];
   if (call.kind === 'read' || call.kind === 'edit') {
-    if (!onlyFields(raw, [...fileFields, 'Cwd', 'cwd']) || ('Cwd' in raw && 'cwd' in raw) ||
-        call.content?.length || call.rawOutput != null || call._meta != null) return;
+    if (!onlyFields(raw, [...fileFields, 'Cwd', 'cwd'])) return raw ? 'file_shape' : undefined;
+    if ('Cwd' in raw && 'cwd' in raw) return;
+    if (call.content?.length) return 'file_content';
+    if (call.rawOutput != null || call._meta != null) return;
     const targets = fileFields.filter(field => field in raw);
     if (targets.length !== 1) return;
     const target = raw[targets[0]!];
-    if (typeof target !== 'string' || !target.trim() || (call.locations?.length ?? 0) > 1 ||
-        call.locations?.some(location => !matchesFileLocation(location, target))) return;
+    if (typeof target !== 'string' || !target.trim() || (call.locations?.length ?? 0) > 1) return;
+    if (call.locations?.some(location => !matchesFileLocation(location, target))) return 'file_location';
   }
   const actionFields = ['CommandLine', 'command', 'command_line', 'Cwd', 'cwd', ...fileFields];
   if (call.kind === 'execute' && !onlyFields(raw, [
@@ -253,14 +295,18 @@ export async function decidePermission(
   seen: Set<string>,
   onBlocked?: (label: string) => void,
   provider?: string,
-  onDenied?: (reason: PermissionDenialReason) => void,
+  onDenied?: (reason: PermissionDenialReason, check?: FileContentEvidence['gate']) => void,
 ): Promise<RequestPermissionResponse> {
   const cancelled = { outcome: { outcome: 'cancelled' } } as const;
   const { options: choices, toolCall, sessionId } = params;
   const allow = choices.find(x => x.kind === 'allow_once');
   const reject = choices.find(x => x.kind === 'reject_once');
-  const deny = (reason: PermissionDenialReason, validOptions = true): RequestPermissionResponse => {
-    try { onDenied?.(signal.aborted ? 'request_cancelled' : reason); } catch {
+  const deny = (reason: PermissionDenialReason, validOptions = true, check?: FileContentEvidence['gate']): RequestPermissionResponse => {
+    try {
+      if (signal.aborted) onDenied?.('request_cancelled');
+      else if (check && provider === 'antigravity' && toolCall.kind === 'edit') onDenied?.(reason, check);
+      else onDenied?.(reason);
+    } catch {
       // Diagnostic delivery cannot change a denial or report it twice.
     }
     return signal.aborted || !validOptions || !reject
@@ -285,6 +331,7 @@ export async function decidePermission(
     ? grokExecute(params, options.cwd)
     : describeAction(sessionId, options.cwd, toolCall);
   if (!request) return deny('request_unrecognized');
+  if (typeof request === 'string') return deny('request_unrecognized', true, request);
   if (!isEligiblePermission(request)) return deny('request_ineligible');
   if (!options.onPermission && request.kind === 'execute' &&
       !request.paths.length && isSafeDeniedLabel(request.command)) {

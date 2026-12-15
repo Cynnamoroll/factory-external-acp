@@ -108,7 +108,7 @@ export async function withServer<T>(workspace: Workspace, test: (client: Client)
 export async function checkToolCatalog(client: Client) {
   const { tools } = await client.listTools();
   expect(tools.map(t => t.name).sort()).toEqual([
-    'harness_audit_git', 'harness_cancel', 'harness_continue', 'harness_decide',
+    'harness_audit_git', 'harness_cancel', 'harness_continue', 'harness_decide', 'harness_diagnose',
     'harness_list', 'harness_models', 'harness_permissions', 'harness_route', 'harness_run', 'harness_status',
     'harness_switch', 'harness_wait',
   ]);

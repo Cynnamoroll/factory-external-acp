@@ -9154,10 +9154,15 @@ import { isAbsolute as isAbsolute4, join as join4, relative, resolve as resolve3
 function isSafeDeniedLabel(value) {
   return typeof value === "string" && /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
-function safePath(cwd, path, rootRead = false) {
-  if (!path || path.length > 4096 || controls.test(path) || path.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return false;
+function workspaceRelative(cwd, path) {
+  if (!path || path.length > 4096 || controls.test(path) || path.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return;
   const rel = relative(cwd, resolve3(cwd, path));
-  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute4(rel)) return false;
+  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute4(rel)) return;
+  return rel;
+}
+function safePath(cwd, path, rootRead = false) {
+  const rel = workspaceRelative(cwd, path);
+  if (rel === void 0) return false;
   let current2 = cwd;
   try {
     if (realpathSync3(cwd) !== cwd) return false;
@@ -9289,18 +9294,46 @@ function matchesFileLocation(location, target) {
   const { line } = location;
   return !Object.hasOwn(location, "line") || line === null || typeof line === "number" && Number.isInteger(line) && line >= 1 && line <= 4294967295;
 }
+function inspectFileContent(call, cwd, gate = "file_content") {
+  try {
+    const raw = call.rawInput;
+    const targets = fileFields.filter((field) => Object.hasOwn(raw, field));
+    const simpleShape = gate !== "file_shape" || targets.length === 1 && Object.keys(raw).length === 2 && Object.hasOwn(raw, "content") && typeof raw.content === "string";
+    const value = targets.length === 1 ? raw[targets[0]] : void 0;
+    const { content, locations } = call;
+    const target = typeof value === "string" && workspaceRelative(cwd, value) && value.trim() ? value : void 0;
+    if (!content?.length && gate === "file_content") return;
+    const item = content?.length === 1 ? content[0] : void 0;
+    const location = locations?.length === 1 ? locations[0] : void 0;
+    const matching = target && location && onlyFields(location, ["path", "line"]) && location.path === target;
+    return {
+      gate,
+      target: target && simpleShape ? "single" : "invalid",
+      location: !locations?.length ? "absent" : !matching ? "conflicting" : matchesFileLocation(location, target) ? "matching" : location.line === void 0 ? "unsupported_line" : "conflicting",
+      preview: !content?.length ? "absent" : !item ? "multiple" : item.type !== "diff" ? "other" : target && item.path === target && isAbsolute4(target) && typeof item.oldText === "string" ? "same_target_diff" : "other_diff",
+      output: call.rawOutput != null,
+      metadata: call._meta != null || item?._meta != null,
+      directory: "Cwd" in raw || "cwd" in raw
+    };
+  } catch {
+    return;
+  }
+}
 function describeAction(sessionId, cwd, call) {
   const raw = call.rawInput;
   if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) return;
   if (![sessionId, call.toolCallId].every((value) => typeof value === "string" && value.trim() && value.length <= 512 && !controls.test(value))) return;
   if (call.title != null && (typeof call.title !== "string" || call.title.length > 512 || controls.test(call.title))) return;
-  const fileFields = ["TargetFile", "AbsolutePath", "path", "file_path"];
   if (call.kind === "read" || call.kind === "edit") {
-    if (!onlyFields(raw, [...fileFields, "Cwd", "cwd"]) || "Cwd" in raw && "cwd" in raw || call.content?.length || call.rawOutput != null || call._meta != null) return;
+    if (!onlyFields(raw, [...fileFields, "Cwd", "cwd"])) return raw ? "file_shape" : void 0;
+    if ("Cwd" in raw && "cwd" in raw) return;
+    if (call.content?.length) return "file_content";
+    if (call.rawOutput != null || call._meta != null) return;
     const targets = fileFields.filter((field) => field in raw);
     if (targets.length !== 1) return;
     const target = raw[targets[0]];
-    if (typeof target !== "string" || !target.trim() || (call.locations?.length ?? 0) > 1 || call.locations?.some((location) => !matchesFileLocation(location, target))) return;
+    if (typeof target !== "string" || !target.trim() || (call.locations?.length ?? 0) > 1) return;
+    if (call.locations?.some((location) => !matchesFileLocation(location, target))) return "file_location";
   }
   const actionFields = ["CommandLine", "command", "command_line", "Cwd", "cwd", ...fileFields];
   if (call.kind === "execute" && !onlyFields(raw, [
@@ -9366,9 +9399,11 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
   const { options: choices, toolCall, sessionId } = params;
   const allow = choices.find((x) => x.kind === "allow_once");
   const reject = choices.find((x) => x.kind === "reject_once");
-  const deny = (reason, validOptions = true) => {
+  const deny = (reason, validOptions = true, check2) => {
     try {
-      onDenied?.(signal.aborted ? "request_cancelled" : reason);
+      if (signal.aborted) onDenied?.("request_cancelled");
+      else if (check2 && provider === "antigravity" && toolCall.kind === "edit") onDenied?.(reason, check2);
+      else onDenied?.(reason);
     } catch {
     }
     return signal.aborted || !validOptions || !reject ? cancelled : { outcome: { outcome: "selected", optionId: reject.optionId } };
@@ -9383,6 +9418,7 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
   }
   const request = provider === "grok" ? grokExecute(params, options.cwd) : describeAction(sessionId, options.cwd, toolCall);
   if (!request) return deny("request_unrecognized");
+  if (typeof request === "string") return deny("request_unrecognized", true, request);
   if (!isEligiblePermission(request)) return deny("request_ineligible");
   if (!options.onPermission && request.kind === "execute" && !request.paths.length && isSafeDeniedLabel(request.command)) {
     onBlocked?.(request.command);
@@ -9417,13 +9453,14 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
     }
   }
 }
-var sensitive, controls, sensitiveFile, permissionTimers;
+var sensitive, controls, sensitiveFile, fileFields, permissionTimers;
 var init_permissions = __esm({
   "src/acp/permissions.ts"() {
     "use strict";
     sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
     controls = /[\p{Cc}\p{Cf}]/u;
     sensitiveFile = /(?:\.(?:git|ssh|env)\b|api[\s_-]?key|private[\s_-]?key|(?:^|[\W_])(?:sudo|authorization|credentials?|secrets?|tokens?|passwords?)(?:[\W_]|$)|^(?:\.npmrc|\.netrc|id_(?:rsa|ed25519))$|\.(?:pem|p12|pfx|key)$)/i;
+    fileFields = ["TargetFile", "AbsolutePath", "path", "file_path"];
     permissionTimers = /* @__PURE__ */ new WeakMap();
   }
 });
@@ -9590,7 +9627,10 @@ async function shutdown(child, closed, grace) {
 }
 async function session(agent, options, events, signal) {
   const init = await agent.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-  if (init.protocolVersion !== 1) throw new TurnError("The harness did not negotiate ACP v1.");
+  if (init.protocolVersion !== 1) {
+    events.result.adapterIssue = "protocol_version";
+    throw new TurnError("The harness did not negotiate ACP v1.");
+  }
   if (events.result.provider === "grok" && init.authMethods?.length) {
     if (!init.authMethods.some((method) => method.id === "cached_token")) throw RequestError.authRequired();
     signal.throwIfAborted();
@@ -9618,7 +9658,10 @@ async function session(agent, options, events, signal) {
     }
     config2 = restored.configOptions ?? [];
   }
-  if (!sessionId?.trim()) throw new TurnError("The ACP server returned no session ID.");
+  if (!sessionId?.trim()) {
+    events.result.adapterIssue = "session_missing";
+    throw new TurnError("The ACP server returned no session ID.");
+  }
   events.result.conversationId = sessionId;
   return { sessionId, config: config2, canClose: !!caps?.sessionCapabilities?.close };
 }
@@ -9651,8 +9694,9 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
     let reason;
     const reply = await decidePermission(params, options, decisions.signal, seen, (label) => {
       blockedLabel = label;
-    }, adapter.id, (code) => {
+    }, adapter.id, (code, check2) => {
       reason ??= code;
+      if (check2) result.fileContent = inspectFileContent(params.toolCall, options.cwd, check2);
     });
     const selected = reply.outcome;
     if (live && !signal.aborted && (selected.outcome !== "selected" || !params.options.some((x) => x.kind === "allow_once" && x.optionId === selected.optionId))) {
@@ -11236,6 +11280,9 @@ async function capturePostRunGitAudit(cwd, before, blockedGitCommands = []) {
     dirtyBefore: before.dirtyBefore,
     headChanged,
     refsChanged,
+    // Two failed reads also compare equal. Only accept a missing HEAD on
+    // a named, unborn branch when both successful scans found no refs.
+    refsVerified: !!before.branchBefore && !!branchAfter && !!before.refsBefore && !!refsAfter && (!!before.headBefore && !!headAfter || !before.headBefore && !headAfter && before.refsBefore === refsAfter && refsAfter === createHash2("sha256").digest("hex")),
     policyViolation,
     changedFiles: parsedStatus.changedFiles,
     diffStat,
@@ -15363,6 +15410,22 @@ var coerce = {
 var NEVER2 = INVALID;
 
 // src/acp/diagnostics.ts
+var adapterIssue = external_exports.enum(["protocol_version", "session_missing"]);
+var investigation = external_exports.object({
+  issue: external_exports.enum(["file_content", "file_shape", "file_location", ...adapterIssue.options]),
+  input: external_exports.enum(["explicit", "unsupported", "session"]),
+  provider: external_exports.enum(["antigravity", "grok"]),
+  audit: external_exports.literal("checked")
+}).strict();
+var fileContentEvidence = external_exports.object({
+  gate: external_exports.enum(["file_content", "file_shape", "file_location"]),
+  target: external_exports.enum(["single", "invalid"]),
+  location: external_exports.enum(["absent", "matching", "unsupported_line", "conflicting"]),
+  preview: external_exports.enum(["same_target_diff", "other_diff", "other", "multiple", "absent"]),
+  output: external_exports.boolean(),
+  metadata: external_exports.boolean(),
+  directory: external_exports.boolean()
+}).strict();
 var PERMISSION_DENIAL_REASONS = [
   // ACP client, before the permission policy sees the request.
   "no_escalation",
@@ -16151,7 +16214,7 @@ async function runTurn(request, deps, agentLabel, continuation) {
     agentLabel,
     mode,
     logPath,
-    requireExistingLink: !!continuation?.selection,
+    requireExistingLink: deps.requireExistingLink || !!continuation?.selection,
     requestedModel: model,
     requestedEffort: effort,
     prompt: request.prompt,

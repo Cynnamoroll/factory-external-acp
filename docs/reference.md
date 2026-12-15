@@ -78,11 +78,22 @@ A supplementary `PreToolUse` check verifies the declared session on routing and 
 | `harness_list`, `harness_models` | Discover providers, each `agentLabel` and supported models. |
 | `harness_route` | Manage the Workstream default and bind new handoffs. |
 | `harness_switch` | Check, queue or clear a linked thread’s next-turn selection. |
-| `harness_permissions` | Choose a reviewer, inspect one request or submit its decision. |
+| `harness_permissions` | Choose a reviewer, inspect one request, submit its decision or redeem a separate diagnostic reference. |
 | `harness_run`, `harness_continue` | Start work or resume the same thread. |
 | `harness_wait`, `harness_status` | Wait for progress or check an interrupted run. |
+| `harness_diagnose` | Read only this connection's terminal proof with the run ID and private diagnosis key. |
 | `harness_decide`, `harness_cancel` | Apply a human decision or stop the live turn. |
 | `harness_audit_git` | Check repository and commit readiness. |
+
+## Terminal diagnosis
+
+Terminal MCP issues automatically include a `diagnosis` with fixed observations and a next step. No network report is sent. `harness_diagnose` accepts only `runId` and `diagnosisKey` from that reply, not a prompt, path, or log. The key is not saved. Lookup ends on disconnect, after five minutes, or eviction (64 entries). A run that never started or lost its server may have no proof.
+
+An unrecognized edit can report `file_content` and structural checks. A matching diff path does **not** prove a redundant preview, safe destination or bug. The SDK may discard malformed data. File contents and filesystem safety aren't checked by diagnostics. Permission decisions never change.
+
+Some edit schema, location, preview and ACP handshake failures can produce a `nativeHandoff` on a verified linked turn with positive audit evidence. A separate one-use reference expires in two minutes or on disconnect. Only the Workstream owner can redeem it through the existing permission hook and private local IPC. The original server rechecks the task version, link, reviewer, cancellation and retained proof. Neither a message nor a lookup key grants access. This assumes a trusted OS account.
+
+The [native workflow](../plugin/skills/external-harness/maintenance.md) requires separate explicit authorization, independent public reproduction and review. An installed native guard reserves one local attempt per issue and public base, even on failure. It writes only private empty directories. The wrapper and owner act through the skill, not a daemon. MCP never executes repairs, publishes, or retries. Other issues get diagnosis only.
 
 ## Development
 

@@ -320,7 +320,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'A message is never consent', 'at most 120 seconds', 'single-use proof', 'same OS user');
     const table = reference!.split('| MCP tools | Role |')[1]!.split('\n\n')[0]!;
     assert.deepEqual(table.match(/harness_\w+/g)?.sort(), [
-      'harness_audit_git', 'harness_cancel', 'harness_continue', 'harness_decide', 'harness_list',
+      'harness_audit_git', 'harness_cancel', 'harness_continue', 'harness_decide', 'harness_diagnose', 'harness_list',
       'harness_models', 'harness_permissions', 'harness_route', 'harness_run', 'harness_status', 'harness_switch', 'harness_wait',
     ]);
     assertMentions(parseFrontmatter(skill!).description, 'ACP permission review');
