@@ -241,6 +241,7 @@ export async function call<T>(
 }
 
 export interface Turn {
+  cwd: string;
   runId: string;
   provider: Provider;
   status: string;

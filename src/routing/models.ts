@@ -46,22 +46,36 @@ export function matchModels(catalogs: Array<{ provider: string; agentLabel: stri
   model: string, effort?: string): Route[] {
   const choices = new Map<string, Route>();
   let best = 0;
+  let conflicting = false;
   for (const catalog of catalogs) {
+    const names = new Map<string, string>();
+    const conflicts = new Set<string>();
+    for (const row of catalog.models) {
+      if (row.provider !== catalog.provider || !isSafeModelId(row.id)) continue;
+      const name = normalize(row.displayName);
+      // Native catalogs can repeat equivalent labels. Codex must map each
+      // visible ID to exactly one wire model before opening a thread.
+      if (names.has(row.id) && (row.provider === 'codex' || names.get(row.id) !== name)) conflicts.add(row.id);
+      names.set(row.id, name);
+    }
     for (const row of catalog.models) {
       if (row.provider !== catalog.provider || !isSafeModelId(row.id)) continue;
       const candidate = match(row, model, effort);
       if (!candidate || candidate.rank < best) continue;
       if (candidate.rank > best) {
         best = candidate.rank;
+        conflicting = false;
         choices.clear();
       }
       if (!candidate.supported) continue;
+      if (conflicts.has(row.id)) conflicting = true;
       const route = routeSchema.parse({
         provider: catalog.provider, agentLabel: catalog.agentLabel, model: candidate.model, effort: candidate.effort,
       });
       choices.set(JSON.stringify(route), route);
     }
   }
+  if (conflicting) throw new RouteError('Cannot verify conflicting entries for the requested model.');
   if (!choices.size) throw new RouteError(best ? 'The requested effort is not supported for this model.' :
     'No available harness advertises this model. Specify an exact model and provider.');
   return [...choices.values()];

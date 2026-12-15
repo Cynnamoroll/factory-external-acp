@@ -30,9 +30,10 @@ const granular = {
 const equal = require('node:util').isDeepStrictEqual;
 const check = p => p.cwd === cwd && equal(p.approvalPolicy, { granular }) && p.approvalsReviewer === 'user';
 const providerOnly = scenario.startsWith('default-');
-const model = scenario.startsWith('select') || providerOnly ? 'vendor-b' : undefined;
+const workflow = scenario.startsWith('workflow');
+const model = workflow ? 'vendor-a' : scenario.startsWith('select') || providerOnly ? 'vendor-b' : undefined;
 let unpinned = false;
-const effort = model && scenario !== 'select-only' ? 'low' : undefined;
+let effort = model && scenario !== 'select-only' && !workflow ? 'low' : undefined;
 const advertised = ['low', 'medium', 'ultra'].map(reasoningEffort => ({ reasoningEffort, description: 'PRIVATE' }));
 const approval = {
   id: 'approval', method: 'item/commandExecution/requestApproval',
@@ -79,10 +80,15 @@ createInterface({ input: process.stdin }).on('line', line => {
         : { data: [{ id: ['duplicate-model', 'default-duplicate-id'].includes(scenario) ? 'b' :
           scenario === 'default-collision' ? 'vendor-b' : 'a', displayName: 'A',
           model: scenario === 'default-duplicate-slug' ? 'vendor-b' : 'vendor-a',
+          ...(workflow && { supportedReasoningEfforts: [...advertised, { reasoningEffort: 'none' }] }),
           isDefault: true, hidden: false }], nextCursor: 'next' } });
     case 'thread/start':
     case 'thread/resume': {
       unpinned = providerOnly && method === 'thread/start';
+      if (method === 'thread/resume') {
+        if (scenario === 'workflow-stable' || scenario === 'workflow-changed') effort = 'medium';
+        if (scenario === 'workflow-none' || scenario === 'workflow-removed') effort = 'none';
+      }
       if (params.model !== (unpinned ? undefined : model) ||
           params.config.model_reasoning_effort !== (unpinned ? undefined : effort)) process.exit(15);
       if (params.config.allow_login_shell !== false ||
@@ -105,6 +111,12 @@ createInterface({ input: process.stdin }).on('line', line => {
       return send(text('OLD'), { id, result: {
         model: scenario === 'select-ignore-model' ? 'vendor-a' : model,
         reasoningEffort: scenario === 'ultra-default' ? 'ultra' : scenario === 'select-ignore-effort' ? 'medium'
+          : scenario === 'workflow-effort' && method === 'thread/resume' ? 'medium'
+          : scenario === 'workflow-unsupported' && method === 'thread/resume' ? 'high'
+          : scenario === 'workflow-none' ? 'none'
+          : scenario === 'workflow-stable' ? 'medium'
+          : scenario === 'workflow-changed' ? (method === 'thread/resume' ? 'low' : 'medium')
+          : scenario === 'workflow-removed' ? (method === 'thread/start' ? 'none' : null)
           : scenario === 'select-missing-effort' ? null : effort,
         thread: { id: scenario === 'wrong' ? 'other' : threadId, cwd: scenario === 'cwd' ? '/' : cwd },
         cwd, sandbox, approvalPolicy: scenario === 'downgrade' ? 'untrusted' : { granular },
@@ -118,6 +130,54 @@ createInterface({ input: process.stdin }).on('line', line => {
             excludeSlashTmp: true, excludeTmpdirEnvVar: true })) process.exit(5);
       const start = { id, result: { turn: { id: turnId, status: 'inProgress' } } };
       if (scenario === 'stall') return send(start);
+      if (scenario.startsWith('phase-')) {
+        const delta = (itemId, delta) => notification('item/agentMessage/delta', { itemId, delta });
+        const end = (id, text, phase, extra) => notification('item/completed', {
+          item: { type: 'agentMessage', id, text, phase }, ...extra,
+        });
+        return send(start, delta('a', 'One '), delta('a', 'moment.'),
+          end('a', 'One moment.', scenario === 'phase-null' ? null : 'commentary',
+            scenario === 'phase-foreign' ? { turnId: 'other' } : {}),
+          delta('b', 'Fi'), delta(scenario === 'phase-mixed' ? 'c' : 'b', 'nal'),
+          end('b', scenario === 'phase-mismatch' ? 'Wrong' : 'Final',
+            scenario === 'phase-partial' ? 'partial_answer' : 'final_answer'),
+          ...(scenario === 'phase-extra' ? [delta('c', '!'), end('c', '!', 'final_answer')] : []),
+          complete('completed'));
+      }
+      if (workflow) {
+        const fs = require('node:fs');
+        const prompt = params.input[0].text;
+        const marker = prompt.match(/Remember marker ([a-f0-9-]{36})/i)?.[1];
+        const saved = __dirname + '/marker';
+        if (marker) fs.writeFileSync(saved, marker, { flag: 'wx' });
+        const value = marker ? 'FIRST' : 'SECOND';
+        const patch = prompt.includes('workspace file patch to result.txt');
+        if (patch) {
+          const before = fs.readFileSync('result.txt', 'utf8');
+          if (!prompt.includes('original text is ' + JSON.stringify(before)) ||
+              !prompt.includes('Replace it with ' + JSON.stringify(value + '\n')) ||
+              !prompt.includes('No shell, terminal or other tools.')) process.exit(3);
+        } else if (!prompt.includes('result.txt with ' + value)) process.exit(3);
+        if (scenario === 'workflow-noop' || scenario === 'workflow-blocked') {
+          return send(start, text(scenario === 'workflow-blocked' ? 'BLOCKED' : 'PRIVATE'), complete('completed'));
+        }
+        fs.writeFileSync('result.txt', !marker && scenario === 'workflow-edit' ? 'WRONG\n' : value + '\n');
+        if (scenario === 'workflow-hidden') return send(start, text('DONE'), complete('completed'));
+        if (scenario === 'workflow-extra-action') return send(start,
+          notification('item/completed', { item: { type: 'fileChange', id: itemId, status: 'completed' } }),
+          notification('item/completed', { item: { type: 'fileChange', id: 'second', status: 'completed' } }),
+          text('DONE'), complete('completed'));
+        if (scenario === 'workflow-wrong-action') return send(start,
+          notification('item/completed', { item: { ...item, status: 'completed', exitCode: 0 } }),
+          text('DONE'), complete('completed'));
+        if (!marker && scenario === 'workflow-cleanup') {
+          fs.mkdirSync(__dirname + '/../fbe-git-guard-synthetic');
+        }
+        const reply = scenario === 'workflow-recall' ? 'PRIVATE' : fs.readFileSync(saved, 'utf8');
+        return send(start, notification('item/completed', { item: { type: 'fileChange', id: itemId, status: 'completed' } }),
+          ...(!marker && scenario === 'workflow-extra' ? [text('PRIVATE commentary')] : []),
+          ...(marker ? [text('DONE')] : [text(reply.slice(0, 12)), text(reply.slice(12))]), complete('completed'));
+      }
       const settings = notification('thread/settings/updated', { threadSettings: {
         model: scenario === 'select-drift-model' ? 'vendor-a' : model,
         effort: scenario === 'select-drift-effort' ? 'medium' : effort,

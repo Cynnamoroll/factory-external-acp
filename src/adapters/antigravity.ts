@@ -56,7 +56,7 @@ export class AntigravityAdapter implements HarnessAdapter {
     } catch (err) {
       const { stderr, stdout } = err as { stderr?: string; stdout?: string };
       if (/authentication|not authenticated|log in|sign in/i.test(`${stderr} ${stdout}`)) {
-        throw new Error('Antigravity CLI requires authentication. Run `agy` interactively to sign in.');
+        throw new Error('Antigravity CLI requires an authorized local account.');
       }
       throw new Error('Unable to list models with `agy models`.');
     }

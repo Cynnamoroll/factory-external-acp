@@ -732,6 +732,25 @@ describe('Workstream task sync hooks', () => {
     assert.doesNotMatch(log + JSON.stringify(task), /private/);
   });
 
+  it('reports missing authorization without asking anyone to sign in on the linked task', async t => {
+    const { request, registry, success, deps } = await workspace(t);
+    for (const provider of ['antigravity', 'grok', 'codex']) {
+      const mock = createMockDroidSpaceRunner({ attachedSpaceId: 'space' });
+      const sync = createWorkstreamTaskSync({
+        createTask: true, spaceOptions: { execCommand: mock.execCommand, env: {} },
+      });
+      registry.run = async () => ({ ...success, provider, status: 'auth_required', authRequired: true,
+        error: 'PRIVATE login instructions' });
+      await executeHarnessRun({ ...request, provider }, { ...deps, taskSync: sync.hooks });
+      const { taskPath, runLogPath } = sync.getSummary();
+      const task = mock.docs.get(taskPath!)!.body;
+      const activity = mock.docs.get(runLogPath!)!.body;
+      assert.equal(JSON.parse(task).stage, `${provider}-authentication-required`);
+      assert.doesNotMatch(task + activity, /PRIVATE|sign[ -]?in\b|log[ -]?in\b/i);
+      assert.match(activity, /Requires an authorized local account/);
+    }
+  });
+
   for (const [status, stage] of [
     ['cancelled', 'stopped'], ['denied', 'denied'], ['timeout', 'timeout'], ['error', 'error'],
   ] as const) {

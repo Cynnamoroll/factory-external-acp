@@ -806,6 +806,20 @@ it('revalidates the exact High ID even when the saved base name is advertised by
   assert.deepEqual(queries, Array(4).fill('antigravity'));
 });
 
+it('does not save or hand off conflicting entries for the same advertised model ID', async t => {
+  const { route, models } = await fixture(t);
+  assert.deepEqual((await route('set', { model: 'neon high' })).route, neon);
+  models[0]!.models.push({ provider: 'antigravity', id: 'gemini-4-neon-high', displayName: 'Carbon Low' });
+  const bound = await route('resolve', { workstreamTaskId: task });
+  assert.equal(bound.status, 'error');
+  assert.equal(bound.handoff, undefined);
+  const catalog = models.find(row => row.provider === 'codex')!;
+  const first = catalog.models[0]!;
+  catalog.models.push({ ...first, displayName: 'Conflicting choice' });
+  assert.equal((await route('set', { provider: 'codex', model: first.id })).status, 'error');
+  assert.deepEqual((await route('show')).route, neon);
+});
+
 it('never substitutes another advertised High model or overwrites a preference on failure', async t => {
   const { registry, models, available, route, queries, request, call, calls } = await fixture(t);
   models[1]!.models.push({ provider: 'grok', id: 'neon-high', displayName: 'Neon High' });

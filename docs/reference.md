@@ -37,7 +37,7 @@ An empty Git guard log means “no attempts logged”, not “no attempts”. Ve
 
 ## When work is blocked
 
-Prefer native workspace read/edit tools within an authorized coding task, and explicit supported project checks. Grok read/edit permission callbacks remain ineligible. Recognition only makes an operation reviewable; it never grants permission. Tests and other project scripts can execute code.
+Within an authorized coding task, prefer Antigravity’s native workspace reads and edits, and explicit supported project checks. Grok read/edit permission callbacks remain ineligible even interactively. Only verified foreground commands can be reviewed for Grok. Non-interactive workers deny all requests, so an edit that requires permission cannot proceed. Actions a provider allows without asking are not Factory approvals. Tests and other project scripts can execute code.
 
 Antigravity file review requires one explicit workspace target. A root listing is a read only. Extra scope such as depth, a destination, conflicting locations or unknown instructions blocks review. A label or location hint cannot replace the target. Sensitive names remain blocked even inside quoted paths.
 

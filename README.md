@@ -25,7 +25,7 @@ Start a fresh Droid session. Use `/harness` to see available harnesses and `/har
 If these models are available, tell the orchestrator:
 
 1. “Use neon high for all subagents.”
-2. “Use Grok 4.7 for this task only. Fix the parser’s empty-input bug.”
+2. “Use Grok 4.7 for this task only. Fix the parser’s empty-input bug if permitted. Stop if blocked.”
 3. “Switch the parser agent to Grok 4.6 on its next turn.”
 4. “Have that same agent test whitespace-only input too.”
 
@@ -40,6 +40,8 @@ Use `/harness-stop` to request a stop. Check for partial edits. Stopping isn’t
 Use a trusted workspace. Provider rules can allow edits or commands without asking Factory.
 The orchestrator reviews eligible permission requests by default. To decide yourself, say before delegating:
 **“Ask me about ACP requests in this Workstream.”**
+
+**Grok edits can be blocked.** Factory denies Grok requests for native reads or edits, even in interactive sessions. Only verified foreground commands can be reviewed. Non-interactive workers cannot approve any request. If Grok requires permission to edit, the worker cannot make that edit. An action Grok allows without asking is different from a Factory approval.
 
 **Codex is for personal local use only.** It can run workspace commands without prompting. There’s no escalation: blocked actions can’t be approved.
 

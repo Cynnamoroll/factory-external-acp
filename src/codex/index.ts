@@ -54,7 +54,48 @@ function commandText(value: unknown) {
   return /^(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh -c '([^']+)'$/.exec(value)?.[1] ?? value;
 }
 
+// App Server deltas have an itemId, but only the completed agentMessage
+// establishes the phase. Never infer a final answer from the last chunk.
+class AnswerBoundary {
+  private seen = new Set<string>();
+  private current?: string;
+  private text = '';
+  private length = 0;
+  private offset?: number;
+  private ambiguous = false;
+
+  delta(id: unknown, text: string) {
+    if (this.ambiguous) return;
+    if (typeof id !== 'string' || !id || this.seen.has(id) || this.offset !== undefined ||
+        (this.current !== undefined && this.current !== id)) {
+      this.ambiguous = true;
+      return;
+    }
+    this.current = id;
+    this.text += text;
+  }
+
+  completed(item: Fields) {
+    if (this.ambiguous) return;
+    if (!this.current || item.id !== this.current || !this.text || item.text !== this.text ||
+        item.delivery != null || (item.phase !== 'commentary' && item.phase !== 'final_answer')) {
+      this.ambiguous = true;
+      return;
+    }
+    if (item.phase === 'final_answer') this.offset = this.length;
+    this.length += this.text.length;
+    this.seen.add(this.current);
+    this.current = undefined;
+    this.text = '';
+  }
+
+  metadata() {
+    if (!this.ambiguous && this.offset) return { 'factory/codexFinal': { offset: this.offset, length: this.length } };
+  }
+}
+
 class Turn {
+  private answer = new AnswerBoundary();
   private id?: string;
   private cancelled = false;
   private finished = false;
@@ -124,16 +165,19 @@ class Turn {
       this.finished = true;
       void this.updates.then(() => {
         if (turn.status !== 'completed' && turn.status !== 'interrupted') return this.fail();
-        this.resolve({ stopReason: turn.status === 'completed' ? 'end_turn' : 'cancelled' });
+        this.resolve(turn.status === 'completed'
+          ? { stopReason: 'end_turn', _meta: this.answer.metadata() } : { stopReason: 'cancelled' });
       });
       return;
     }
     if (params.turnId !== this.id || this.cancelled) return;
     if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
+      this.answer.delta(params.itemId, params.delta);
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: params.delta } });
     }
     if (method !== 'item/started' && method !== 'item/completed') return;
     const item = fields(params.item);
+    if (method === 'item/completed' && item.type === 'agentMessage') this.answer.completed(item);
     const kind = item.type === 'commandExecution' ? 'execute' : item.type === 'fileChange' ? 'edit' : 'other';
     // A completed turn can still contain unsuccessful tools. Forward only
     // their failure state, not MCP names, arguments, results or diagnostics.
@@ -180,6 +224,7 @@ export function connectCodex(
   const server = new AppServer(child);
   let sessionId: string | undefined;
   let selection: CodexSelection | undefined;
+  const supported = (value: unknown) => isSafeEffort(value) && (!selection || selection.supportedEfforts?.includes(value));
   let model: string | undefined;
   let effort: string | undefined;
   let drifted = false;
@@ -192,7 +237,7 @@ export function connectCodex(
       if ((method === 'model/rerouted' && turn?.owns(params.turnId)) ||
           (settings && (!confirmed(settings, fields(settings.sandboxPolicy ?? {}), cwd) ||
             (model !== undefined && settings.model !== model) ||
-            (settings.effort != null && !isSafeEffort(settings.effort)) ||
+            (settings.effort != null && !supported(settings.effort)) ||
             (effort !== undefined && settings.effort !== effort)))) {
         drifted = true;
         turn?.interrupt();
@@ -242,7 +287,7 @@ export function connectCodex(
     }
     model = reply.model == null ? undefined : identifier(reply.model);
     effort = reply.reasoningEffort == null ? undefined : identifier(reply.reasoningEffort);
-    if ((model !== undefined && !isSafeModelId(model)) || (effort !== undefined && !isSafeEffort(effort)) ||
+    if ((model !== undefined && !isSafeModelId(model)) || (effort !== undefined && !supported(effort)) ||
         (selection && (model !== selection.model || (selection.effort !== undefined && effort !== selection.effort)))) {
       throw new Error('Codex did not confirm the requested selection.');
     }

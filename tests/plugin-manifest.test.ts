@@ -185,6 +185,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'Use neon high for all subagents', 'Use Grok 4.7 for this task only',
       'Switch the parser agent to Grok 4.6 on its next turn', 'same agent', 'doesn’t interrupt',
       'Ask me about ACP requests in this Workstream', 'trusted workspace', 'without asking Factory',
+      'Grok edits can be blocked', 'Non-interactive workers cannot approve any request',
       'personal local use only', 'no escalation', 'blocked actions can’t be approved');
     assert.doesNotMatch(readme, /harness_\w+|pnpm test|^\|/m);
     for (const path of ['docs/reference.md', 'docs/tos-safety.md', 'docs/adding-adapters.md']) {

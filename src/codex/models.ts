@@ -11,6 +11,7 @@ export interface CodexSelection {
   id: string;
   model: string;
   effort?: string;
+  supportedEfforts?: string[];
 }
 
 function catalogEntry(item: Record<string, unknown>): CatalogEntry {
@@ -60,7 +61,7 @@ export async function requestedSelection(server: AppServer, options: InitialSess
       (effort && !row.info.supportedEfforts?.includes(effort.value))) {
     throw new Error('Codex selection not advertised.');
   }
-  return { id: row.info.id, model: row.slug, effort: effort?.value };
+  return { id: row.info.id, model: row.slug, effort: effort?.value, supportedEfforts: row.info.supportedEfforts };
 }
 
 export async function visibleModelId(server: AppServer, slug: string) {

@@ -89,7 +89,7 @@ var init_events = __esm({
         if (u.status === "failed" && !this.denied.has(u.toolCallId)) this.signal("tool_failed");
         this.emit({ type: "tool_end", toolName: tool.name, stepIndex: tool.stepIndex, error: tool.error, parameters: tool.parameters });
       }
-      complete({ stopReason, usage }) {
+      complete({ stopReason, usage, _meta }) {
         const r = this.result;
         r.numTurns = 1;
         if (usage) {
@@ -119,6 +119,10 @@ var init_events = __esm({
           r.error = "The ACP turn or a tool did not complete. Review partial work.";
         } else {
           r.status = "success";
+          const boundary = _meta?.["factory/codexFinal"];
+          if (r.provider === "codex" && boundary?.length === r.response.length && typeof boundary.offset === "number" && Number.isSafeInteger(boundary.offset) && boundary.offset > 0 && boundary.offset < r.response.length) {
+            r.response = r.response.slice(boundary.offset);
+          }
         }
       }
       finish(start) {
@@ -370,7 +374,7 @@ var init_antigravity = __esm({
         } catch (err) {
           const { stderr, stdout } = err;
           if (/authentication|not authenticated|log in|sign in/i.test(`${stderr} ${stdout}`)) {
-            throw new Error("Antigravity CLI requires authentication. Run `agy` interactively to sign in.");
+            throw new Error("Antigravity CLI requires an authorized local account.");
           }
           throw new Error("Unable to list models with `agy models`.");
         }
@@ -8695,7 +8699,7 @@ async function requestedSelection(server, options = []) {
   if (matches.length !== 1 || !row || !isSafeModelId(row.slug) || effort && !row.info.supportedEfforts?.includes(effort.value)) {
     throw new Error("Codex selection not advertised.");
   }
-  return { id: row.info.id, model: row.slug, effort: effort?.value };
+  return { id: row.info.id, model: row.slug, effort: effort?.value, supportedEfforts: row.info.supportedEfforts };
 }
 async function visibleModelId(server, slug) {
   const entries = await catalog(server);
@@ -8769,6 +8773,7 @@ function connectCodex(app, child, cwd, path, onDrift) {
   const server = new AppServer(child);
   let sessionId;
   let selection2;
+  const supported = (value) => isSafeEffort(value) && (!selection2 || selection2.supportedEfforts?.includes(value));
   let model;
   let effort;
   let drifted = false;
@@ -8776,7 +8781,7 @@ function connectCodex(app, child, cwd, path, onDrift) {
   server.onNotification = (method, params) => {
     if (sessionId && params.threadId === sessionId && !drifted) {
       const settings = method === "thread/settings/updated" ? fields(params.threadSettings ?? {}) : void 0;
-      if (method === "model/rerouted" && turn?.owns(params.turnId) || settings && (!confirmed(settings, fields(settings.sandboxPolicy ?? {}), cwd) || model !== void 0 && settings.model !== model || settings.effort != null && !isSafeEffort(settings.effort) || effort !== void 0 && settings.effort !== effort)) {
+      if (method === "model/rerouted" && turn?.owns(params.turnId) || settings && (!confirmed(settings, fields(settings.sandboxPolicy ?? {}), cwd) || model !== void 0 && settings.model !== model || settings.effort != null && !supported(settings.effort) || effort !== void 0 && settings.effort !== effort)) {
         drifted = true;
         turn?.interrupt();
         onDrift();
@@ -8831,7 +8836,7 @@ function connectCodex(app, child, cwd, path, onDrift) {
     }
     model = reply.model == null ? void 0 : identifier(reply.model);
     effort = reply.reasoningEffort == null ? void 0 : identifier(reply.reasoningEffort);
-    if (model !== void 0 && !isSafeModelId(model) || effort !== void 0 && !isSafeEffort(effort) || selection2 && (model !== selection2.model || selection2.effort !== void 0 && effort !== selection2.effort)) {
+    if (model !== void 0 && !isSafeModelId(model) || effort !== void 0 && !supported(effort) || selection2 && (model !== selection2.model || selection2.effort !== void 0 && effort !== selection2.effort)) {
       throw new Error("Codex did not confirm the requested selection.");
     }
     sessionId = identifier(thread.id);
@@ -8866,7 +8871,7 @@ function connectCodex(app, child, cwd, path, onDrift) {
   });
   return app.connect(bridge);
 }
-var approvals, Turn;
+var approvals, AnswerBoundary, Turn;
 var init_codex = __esm({
   "src/codex/index.ts"() {
     "use strict";
@@ -8886,6 +8891,38 @@ var init_codex = __esm({
       },
       approvalsReviewer: "user"
     };
+    AnswerBoundary = class {
+      seen = /* @__PURE__ */ new Set();
+      current;
+      text = "";
+      length = 0;
+      offset;
+      ambiguous = false;
+      delta(id, text) {
+        if (this.ambiguous) return;
+        if (typeof id !== "string" || !id || this.seen.has(id) || this.offset !== void 0 || this.current !== void 0 && this.current !== id) {
+          this.ambiguous = true;
+          return;
+        }
+        this.current = id;
+        this.text += text;
+      }
+      completed(item) {
+        if (this.ambiguous) return;
+        if (!this.current || item.id !== this.current || !this.text || item.text !== this.text || item.delivery != null || item.phase !== "commentary" && item.phase !== "final_answer") {
+          this.ambiguous = true;
+          return;
+        }
+        if (item.phase === "final_answer") this.offset = this.length;
+        this.length += this.text.length;
+        this.seen.add(this.current);
+        this.current = void 0;
+        this.text = "";
+      }
+      metadata() {
+        if (!this.ambiguous && this.offset) return { "factory/codexFinal": { offset: this.offset, length: this.length } };
+      }
+    };
     Turn = class {
       constructor(server, client, sessionId, cwd) {
         this.server = server;
@@ -8897,6 +8934,7 @@ var init_codex = __esm({
       client;
       sessionId;
       cwd;
+      answer = new AnswerBoundary();
       id;
       cancelled = false;
       finished = false;
@@ -8959,16 +8997,18 @@ var init_codex = __esm({
           this.finished = true;
           void this.updates.then(() => {
             if (turn.status !== "completed" && turn.status !== "interrupted") return this.fail();
-            this.resolve({ stopReason: turn.status === "completed" ? "end_turn" : "cancelled" });
+            this.resolve(turn.status === "completed" ? { stopReason: "end_turn", _meta: this.answer.metadata() } : { stopReason: "cancelled" });
           });
           return;
         }
         if (params.turnId !== this.id || this.cancelled) return;
         if (method === "item/agentMessage/delta" && typeof params.delta === "string") {
+          this.answer.delta(params.itemId, params.delta);
           this.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: params.delta } });
         }
         if (method !== "item/started" && method !== "item/completed") return;
         const item = fields(params.item);
+        if (method === "item/completed" && item.type === "agentMessage") this.answer.completed(item);
         const kind = item.type === "commandExecution" ? "execute" : item.type === "fileChange" ? "edit" : "other";
         if (kind === "other") {
           if (method !== "item/completed") return;
@@ -16796,7 +16836,7 @@ function outcome(result) {
     case "policy_violation":
       return { stage: "policy-violation", text: "Stop: Git policy violation. Inspect the repository before continuing." };
     case "auth_required":
-      return { stage: "authentication-required", text: "Sign in through the official CLI before retrying." };
+      return { stage: "authentication-required", text: "Requires an authorized local account. Ask the user to check the selected CLI before retrying." };
     case "timeout":
       return { stage: "timeout", text: "Timed out. Review partial work before retrying." };
     default:

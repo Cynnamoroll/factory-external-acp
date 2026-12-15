@@ -9,6 +9,7 @@ import { SUPPORTED_VERSIONS } from '../src/adapters/versions.js';
 import { executeHarnessRun, RunStore } from '../src/runner/index.js';
 import { assertCodexLifecycle } from './codex-pilot-lifecycle.js';
 import { writeCodexPeer } from './fixtures/codex-peer.js';
+import { TurnEvents } from '../src/acp/events.js';
 
 async function fixture(t: TestContext, scenario: string) {
   const cwd = await mkdtemp(join(tmpdir(), 'fbe-mock-codex-'));
@@ -26,6 +27,23 @@ async function fixture(t: TestContext, scenario: string) {
 }
 
 describe('local Codex ACP bridge', () => {
+  it('preserves streams but separates only a complete unambiguous Codex final answer', async t => {
+    for (const mode of ['valid', 'null', 'mixed', 'foreign', 'partial', 'mismatch', 'extra']) {
+      const { run, events } = await fixture(t, 'phase-' + mode);
+      const result = await run({ conversationId: 'thread-1' });
+      const stream = 'One moment.Final' + (mode === 'extra' ? '!' : '');
+      assert.equal(result.status, 'success');
+      assert.equal(events.flatMap(e => e.type === 'text_delta' ? [e.text] : []).join(''), stream);
+      assert.equal(result.response, mode === 'valid' ? 'Final' : stream, mode);
+    }
+    for (const provider of ['antigravity', 'grok']) {
+      const events = new TurnEvents(provider);
+      events.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'One moment.Final' } });
+      events.complete({ stopReason: 'end_turn', _meta: { 'factory/codexFinal': { offset: 11, length: 16 } } });
+      assert.equal(events.result.response, 'One moment.Final');
+    }
+  });
+
   it('runs new and continued bridge turns on a newer client with the same verified policy', async t => {
     const { run, adapter, trace } = await fixture(t, 'select');
     const source = await readFile(adapter.binary, 'utf8');
@@ -234,6 +252,15 @@ describe('local Codex ACP bridge', () => {
     const { run, trace } = await fixture(t, 'ultra-default');
     assert.equal((await run()).status, 'error');
     assert.ok(!(await trace()).includes('turn/start'));
+  });
+
+  it('refuses a newly reported unadvertised default before sending the resumed prompt', async t => {
+    const { run, trace } = await fixture(t, 'workflow-unsupported');
+    const result = await run({ model: 'a', conversationId: 'thread-1' });
+    assert.equal(result.status, 'error');
+    const calls = await trace();
+    assert.ok(calls.includes('thread/resume'));
+    assert.ok(!calls.includes('turn/start'));
   });
 
   it('pins a provider-only thread by its visible ID on a fresh runner follow-up', async t => {

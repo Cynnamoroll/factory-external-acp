@@ -204,7 +204,7 @@ function outcome(result?: RunnerExecutionResult): { stage: string; text: string;
     case 'policy_violation':
       return { stage: 'policy-violation', text: 'Stop: Git policy violation. Inspect the repository before continuing.' };
     case 'auth_required':
-      return { stage: 'authentication-required', text: 'Sign in through the official CLI before retrying.' };
+      return { stage: 'authentication-required', text: 'Requires an authorized local account. Ask the user to check the selected CLI before retrying.' };
     case 'timeout':
       return { stage: 'timeout', text: 'Timed out. Review partial work before retrying.' };
     default:

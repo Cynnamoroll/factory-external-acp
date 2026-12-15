@@ -133,6 +133,6 @@ case "$*" in
 esac
 `, { mode: 0o755 });
     await assert.rejects(new AntigravityAdapter({ binaryPath }).listModels(), (err: Error) =>
-      /sign in/.test(err.message) && !/PRIVATE/.test(err.message));
+      /authorized local account/.test(err.message) && !/PRIVATE|sign in|interactively/.test(err.message));
   });
 });

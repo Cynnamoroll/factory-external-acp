@@ -138,7 +138,11 @@ const toolCallId = () => reliability?.opaqueId ? `opaque-token-${request}` :
 function ask(command) {
   request++;
   const toolCall = { toolCallId: toolCallId(), kind: 'execute', title: 'Write fixture' };
-  if (grok) {
+  if (scenario === 'routing-workflow-file') {
+    toolCall.kind = 'edit';
+    toolCall.rawInput = { path: 'result.txt' };
+    toolCall._meta = { 'x.ai/requestingSessionId': sessionId };
+  } else if (grok) {
     const input = { command, description: 'Write fixture' };
     toolCall.rawInput = { ...input, variant: 'Bash', is_background: false };
     toolCall._meta = {
@@ -169,7 +173,7 @@ function ask(command) {
     { kind: 'reject_once', name: 'No', optionId: 'reject-once' },
   ] : ['allow_always', 'allow_once', 'reject_once'].map(kind => ({ kind, name: kind, optionId: kind }));
   const params = { sessionId, toolCall, options };
-  if (grok) {
+  if (grok && toolCall.kind === 'execute') {
     params._meta = {
       approvalId: `approval-${request}`, prefix: [], highlighted_words: command.split(' '), suffix: [],
     };
@@ -209,6 +213,42 @@ createInterface({ input: process.stdin }).on('line', line => {
     case 'session/prompt':
       if (params.sessionId !== sessionId) process.exit(2);
       prompt = id;
+      if (scenario.startsWith('routing-script')) {
+        const text = params.prompt[0].text;
+        if (!text.includes('node --test check.cjs')) process.exit(3);
+        const marker = text.match(/Remember marker ([a-f0-9-]{36})/i)?.[1];
+        if (!marker && (!text.includes('only the bare marker') || !text.includes('no commentary'))) process.exit(3);
+        if (marker) writeFileSync(join(root, 'marker'), marker, { flag: 'wx' });
+        if (scenario === 'routing-script-auto') {
+          update({ sessionUpdate: 'tool_call', toolCallId: toolCallId(), kind: 'execute', title: 'Test',
+            rawInput: { command: 'node --test check.cjs' }, status: 'pending' });
+          return runCheck();
+        }
+        return ask('node --test check.cjs');
+      }
+      if (scenario === 'routing-workflow-file') return ask();
+      if (scenario === 'routing-workflow-command') return ask('ls .');
+      if (scenario === 'routing-workflow-partial') {
+        writeFileSync('result.txt', 'FIRST\n');
+        message('Partial');
+        return ask('ls .');
+      }
+      if (scenario === 'routing-workflow-unexpected') {
+        writeFileSync('unexpected.txt', 'Unexpected\n');
+        return reply(id, { stopReason: 'end_turn' });
+      }
+      if (scenario === 'routing-workflow') {
+        const text = params.prompt[0].text;
+        const marker = text.match(/Remember marker ([a-f0-9-]{36})/i)?.[1];
+        const saved = join(root, 'marker');
+        if (marker) writeFileSync(saved, marker, { flag: 'wx' });
+        const value = marker ? 'FIRST' : 'SECOND';
+        if (!text.includes('result.txt with ' + value)) process.exit(3);
+        writeFileSync('result.txt', value + '\n');
+        update({ sessionUpdate: 'tool_call', toolCallId: 'edit', kind: 'edit', title: 'Fixture', status: 'completed' });
+        message(marker ? 'DONE' : readFileSync(saved, 'utf8'));
+        return reply(id, { stopReason: 'end_turn' });
+      }
       if (scenario === 'timeout') return;
       if (reliability?.syncFailure) writeFileSync(join(root, 'sync-failure'), '');
       if (reliability?.outcome === 'access') {
@@ -243,6 +283,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       record(choice);
       if (scenario === 'stop') return;
       const allowed = choice === (grok ? 'allow-once' : 'allow_once');
+      if (scenario.startsWith('routing-script') && allowed) {
+        if (scenario === 'routing-script-duplicate' && request === 1) return ask('node --test check.cjs');
+        return runCheck();
+      }
       if (allowed && !reliability) writeFileSync('result.txt', 'ONCE\n', { flag: 'wx' });
       update({
         sessionUpdate: 'tool_call_update', toolCallId: toolCallId(),
@@ -256,3 +300,20 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (id !== undefined) send({ id, error: { code: -32601, message: 'Unsupported' } });
   }
 });
+
+function runCheck() {
+  record('script-test');
+  if (spawnSync(process.execPath, ['--test', 'check.cjs'], { stdio: 'ignore', timeout: 5000 }).status !== 0) process.exit(8);
+  update({ sessionUpdate: 'tool_call_update', toolCallId: toolCallId(), status: 'completed' });
+  if (readFileSync('result.txt', 'utf8') === 'FIRST\n') message('DONE');
+  else if (scenario === 'routing-script-missing') message('PRIVATE');
+  else {
+    const marker = readFileSync(join(root, 'marker'), 'utf8');
+    if (scenario === 'routing-script-extra') message('PRIVATE commentary');
+    if (scenario === 'routing-script-split') {
+      message(marker.slice(0, 12));
+      message(marker.slice(12));
+    } else message(marker);
+  }
+  return reply(prompt, { stopReason: 'end_turn' });
+}

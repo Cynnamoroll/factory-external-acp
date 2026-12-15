@@ -72,7 +72,7 @@ export class TurnEvents {
     this.emit({ type: 'tool_end', toolName: tool.name, stepIndex: tool.stepIndex, error: tool.error, parameters: tool.parameters });
   }
 
-  complete({ stopReason, usage }: PromptResponse) {
+  complete({ stopReason, usage, _meta }: PromptResponse) {
     const r = this.result;
     r.numTurns = 1;
     if (usage) {
@@ -101,6 +101,12 @@ export class TurnEvents {
       r.error = 'The ACP turn or a tool did not complete. Review partial work.';
     } else {
       r.status = 'success';
+      const boundary = _meta?.['factory/codexFinal'] as { offset?: unknown; length?: unknown } | undefined;
+      if (r.provider === 'codex' && boundary?.length === r.response.length &&
+          typeof boundary.offset === 'number' && Number.isSafeInteger(boundary.offset) &&
+          boundary.offset > 0 && boundary.offset < r.response.length) {
+        r.response = r.response.slice(boundary.offset);
+      }
     }
   }
 
