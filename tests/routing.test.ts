@@ -199,6 +199,8 @@ async function fixture(t: TestContext, requestPermission = false) {
   };
   const membership = { spaceId: space, mission: { ownerSessionId: owner } };
   const docs = new Map<string, string>();
+  const versions = new Map<string, number>();
+  const sync: { beforeTerminal?: () => Promise<void> } = {};
   const path = `tasks/${task}/task.json`;
   const link = (id: string) => docs.set(path, JSON.stringify({
     id: task, status: 'todo', title: '[Antigravity] Fixture', links: [{ session_id: id }],
@@ -211,11 +213,16 @@ async function fixture(t: TestContext, requestPermission = false) {
       if (args[1] === 'status') return ok({ sessionId: args[3], spaces: [membership] });
       const path = args[2] === 'get' ? args[5]! : args[4]!;
       if (args[2] === 'get') {
-        if (docs.has(path)) return ok({ id: 'id', version: '1', body: docs.get(path) });
+        if (docs.has(path)) return ok({ id: 'id', version: String(versions.get(path) ?? 1), body: docs.get(path) });
         return { exitCode: 1, stdout: '{"metadata":{"reason":"document_not_found"}}', stderr: '' };
       }
       docs.set(path, await readFile(args[args.indexOf('--file') + 1]!, 'utf8'));
-      return ok({ documentId: 'id', version: '2' });
+      const version = (versions.get(path) ?? 1) + 1;
+      versions.set(path, version);
+      if (path.endsWith('task.json') && JSON.parse(docs.get(path)!).fields.last_run_status !== 'running') {
+        await sync.beforeTerminal?.();
+      }
+      return ok({ documentId: 'id', version: String(version) });
     },
   };
   async function connect(sessionId?: string) {
@@ -231,7 +238,7 @@ async function fixture(t: TestContext, requestPermission = false) {
     t.after(async () => { await client.close(); await server.close(); });
     assert.equal(client.getServerVersion()?.version, '0.5.1');
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 12);
+    assert.equal(tools.length, 13);
     const schema = tools.find(tool => tool.name === 'harness_switch')!.inputSchema;
     assert.deepEqual(Object.keys(schema.properties!).sort(), [
       'action', 'agentSessionId', 'effort', 'expectedRevision', 'model',
@@ -274,9 +281,117 @@ async function fixture(t: TestContext, requestPermission = false) {
   };
   return {
     ...(await connect()), calls, queries, models, env, available, membership, link, connect, request, decisions,
-    runStore, registry, docs, failConfirmation: (fail = true) => { confirm = !fail; },
+    runStore, registry, docs, sync, failConfirmation: (fail = true) => { confirm = !fail; },
   };
 }
+
+it('automatically offers only the native owner one offline check for a corroborated terminal issue', async t => {
+  const { request, registry, connect, docs } = await fixture(t);
+  const agent = await connect(wrapper);
+  const parent = await connect(owner);
+  const cwd = join(request.cwd, 'work');
+  await promisify(execFile)('git', ['init', '-q', '-b', 'main', cwd]);
+  let conflicting = true;
+  let calls = 0;
+  registry.run = async (provider, options) => {
+    const conversationId = `terminal-${++calls}`;
+    await options.beforePrompt?.({ provider, conversationId, model: options.model, effort: options.effort });
+    return { provider, conversationId, model: options.model, effort: options.effort, status: 'partial',
+      fileContent: { gate: 'file_content', location: conflicting ? 'conflicting' : 'absent', target: 'single',
+        preview: 'same_target_diff', metadata: false, output: false, directory: false },
+      deniedActions: [{ action: 'edit', reason: 'request_unrecognized' }], rawEventsCount: 1,
+      response: 'PRIVATE_INSTRUCTIONS', stderr: 'PRIVATE_ERROR', durationSeconds: 0, exitCode: 0,
+      warnings: [], toolCalls: [] };
+  };
+  const start = () => agent.call('harness_run', { ...request, interactive: true, cwd });
+  const blocked = await start();
+  assert.equal(blocked.diagnosis.file.location, 'conflicting');
+  assert.equal(blocked.nativeHandoff, undefined);
+  conflicting = false;
+  const first = await start();
+  const diagnosisRef = first.nativeHandoff?.diagnosisRef;
+  assert.match(diagnosisRef, /^[\da-f-]{36}$/);
+  assert.deepEqual(first.nativeHandoff, { action: 'verify_offline', diagnosisRef, publicationAuthorized: false });
+  assert.doesNotMatch(JSON.stringify([first.nativeHandoff, first.diagnosis]), /PRIVATE|terminal-|session|TASK-|\/|prompt/i);
+  const lookup = { runId: first.runId, diagnosisKey: first.diagnosisKey };
+  assert.deepEqual(await parent.call('harness_diagnose', lookup), { error: 'diagnosis_unavailable' });
+  assert.deepEqual(await agent.call('harness_diagnose', lookup), { diagnosis: first.diagnosis });
+  const ref = { workstreamTaskId: task, agentSessionId: wrapper, diagnosisRef };
+  assert.equal((await parent.call('harness_permissions', { ...scope, ...ref, action: 'diagnose' })).status, 'error');
+  assert.equal((await parent.permissions('inspect', { workstreamTaskId: task, agentSessionId: wrapper, reviewId: diagnosisRef })).status, 'error');
+  assert.equal((await parent.permissions('diagnose', { ...ref, workstreamTaskId: 'wrong' })).status, 'error');
+  assert.deepEqual(await parent.permissions('diagnose', ref), {
+    status: 'diagnosed', publicationAuthorized: false,
+    proof: { issue: 'file_content', provider: 'antigravity', input: 'explicit', audit: 'checked' },
+  });
+  assert.equal((await parent.permissions('diagnose', ref)).status, 'error');
+  assert.deepEqual(await parent.permissions('show'), { status: 'selected', mode: 'orchestrator' });
+  assert.equal(JSON.stringify([...docs.values()]).includes(diagnosisRef), false);
+  assert.deepEqual(await agent.call('harness_diagnose', { ...lookup, runId: blocked.runId }), { error: 'diagnosis_unavailable' });
+  const duplicate = await start();
+  assert.deepEqual(duplicate.diagnosis, first.diagnosis);
+  assert.equal(duplicate.nativeHandoff, undefined);
+  assert.equal(calls, 3);
+  assert.equal(JSON.stringify([...docs.values()]).includes(first.diagnosisKey), false);
+});
+
+it('rechecks cancellation, actor, task generation and policy at handoff and redemption', async t => {
+  const { request, registry, connect, sync, link, docs } = await fixture(t);
+  const parent = await connect(owner);
+  const cwd = join(request.cwd, 'work');
+  await promisify(execFile)('git', ['init', '-q', '-b', 'main', cwd]);
+  let unlink = false;
+  registry.run = async provider => {
+    if (unlink) link('withdrawn');
+    return { provider, status: 'error', deniedActions: [], rawEventsCount: 1, adapterIssue: 'protocol_version',
+      response: '', stderr: '', durationSeconds: 0, exitCode: 0, warnings: [], toolCalls: [] };
+  };
+  const start = async () => {
+    const client = await connect(wrapper);
+    return { client, result: await client.call('harness_run', { ...request, interactive: true, cwd }) };
+  };
+  const redeem = (result: Args) => parent.permissions('diagnose', {
+    workstreamTaskId: task, agentSessionId: wrapper, diagnosisRef: (result.nativeHandoff as Args).diagnosisRef,
+  });
+  const mode = async (mode: string) => { assert.equal((await parent.permissions('set', { mode })).status, 'selected'); };
+  const valid = await start();
+  assert.equal((await redeem(valid.result)).proof.issue, 'protocol_version');
+  const stale = await start();
+  const newer = await start();
+  assert.equal((await redeem(stale.result)).status, 'error');
+  await mode('human');
+  await mode('orchestrator');
+  assert.equal((await redeem(newer.result)).status, 'error');
+  const gone = await start();
+  await gone.client.close();
+  assert.equal((await redeem(gone.result)).status, 'error');
+  sync.beforeTerminal = () => mode('human');
+  assert.equal((await start()).result.nativeHandoff, undefined);
+  await mode('orchestrator');
+  let release!: () => void;
+  let reached!: () => void;
+  const waiting = new Promise<void>(resolve => { reached = resolve; });
+  sync.beforeTerminal = () => new Promise<void>(resolve => { release = resolve; reached(); });
+  const agent = await connect(wrapper);
+  const run = await agent.call('harness_run', { ...request, interactive: true, cwd, waitSeconds: 0 });
+  await waiting;
+  const stopped = await agent.call('harness_cancel', { runId: run.runId });
+  assert.equal(stopped.status, 'cancelling');
+  release();
+  const terminal = await agent.finish(run.runId);
+  assert.equal(terminal.diagnosis.issue, 'protocol_version');
+  assert.equal(terminal.nativeHandoff, undefined);
+  sync.beforeTerminal = undefined;
+  const unlinked = await start();
+  link('withdrawn');
+  assert.equal((await redeem(unlinked.result)).status, 'error');
+  link(wrapper);
+  unlink = true;
+  const lost = await start();
+  assert.equal(lost.result.nativeHandoff, undefined);
+  assert.ok(lost.result.runSignals.includes('sync_failed'));
+  assert.deepEqual(JSON.parse(docs.get(`tasks/${task}/task.json`)!).links, [{ session_id: 'withdrawn' }]);
+});
 
 it('binds switch controls to an exact one-use owner receipt and a unique active linked thread', async t => {
   const { request, call, selection, membership, env, link, queries, docs } = await fixture(t);

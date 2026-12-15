@@ -5,15 +5,17 @@ import { bindingId, RouteError } from '../routing/schema.js';
 import { approvalMode, RouteStore } from '../routing/store.js';
 import type { SpaceClientOptions } from '../workstream/index.js';
 import { consumePermissionActor } from './actor.js';
-import { decideReview, inspectReview, publishReview } from './broker.js';
+import { decideReview, inspectReview, offerDiagnosis, publishReview, redeemDiagnosis } from './broker.js';
+import type { Investigation } from '../acp/diagnostics.js';
 
 export const permissionRequest = z.object({
-  action: z.enum(['show', 'set', 'inspect', 'decide']),
+  action: z.enum(['show', 'set', 'inspect', 'decide', 'diagnose']),
+  diagnosisRef: z.string().uuid().optional().describe('One-use diagnostic reference only, never a review ID.'),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
   mode: approvalMode.optional().describe('Set only, on a direct human instruction.'),
   workstreamTaskId: bindingId.optional(),
-  agentSessionId: bindingId.optional().describe('Real linked wrapper for inspect and decide.'),
+  agentSessionId: bindingId.optional().describe('Real linked wrapper for inspect, decide or diagnose.'),
   reviewId: z.string().uuid().optional().describe('Live review reference from that wrapper.'),
   decision: z.enum(['allow_once', 'deny']).optional().describe('Decide only, after inspecting this exact action.'),
 }).strict();
@@ -43,9 +45,16 @@ export class ApprovalPolicy {
     }
     const { mode } = await store.permissions();
     if (action === 'show') return { status: 'selected', mode };
-    if (mode !== 'orchestrator' || !workstreamTaskId || !agentSessionId || !reviewId) {
+    if (mode !== 'orchestrator' || !workstreamTaskId || !agentSessionId) {
       throw new RouteError('No orchestrator review is available for this request.');
     }
+    if (action === 'diagnose' && input.diagnosisRef) {
+      const scope = { workstreamSpaceId, orchestratorSessionId, workstreamTaskId, agentSessionId };
+      await verifyWrapper(this.options, scope);
+      const proof = await redeemDiagnosis(root, scope, input.diagnosisRef, AbortSignal.any([signal, lifetime]));
+      return { status: 'diagnosed', proof, publicationAuthorized: false };
+    }
+    if (!reviewId) throw new RouteError('A live review reference is required.');
     const binding = { workstreamSpaceId, orchestratorSessionId, workstreamTaskId, agentSessionId, reviewId };
     await verifyWrapper(this.options, binding);
     lifetime.throwIfAborted();
@@ -64,9 +73,9 @@ export class ApprovalPolicy {
     const root = this.root;
     const store = new RouteStore(root, scope.orchestratorSessionId, scope.workstreamSpaceId);
     const policy = await store.permissions();
-    const current = async () => {
+    const current = async (version?: string) => {
       try {
-        await verifyWrapper(this.options, scope);
+        await verifyWrapper(this.options, scope, version);
       } catch (error) {
         if (error instanceof WrapperMismatch) return false;
         throw error;
@@ -90,6 +99,8 @@ export class ApprovalPolicy {
         { provider, cwd, kind, command, paths, expiresAt }, signal, onReady, report);
       return decision === 'allow_once' && await linked() && !signal.aborted ? 'allow_once' : 'deny';
     };
-    return { review };
+    const offer = (proof: Investigation, version: string, signal: AbortSignal, live: () => boolean) =>
+      offerDiagnosis(root, scope, proof, signal, async () => live() && await current(version) && live());
+    return { review, offer };
   }
 }

@@ -93,6 +93,7 @@ export interface RunnerDependencies {
   registry?: HarnessRegistry;
   runStore?: RunStore;
   taskSync?: TaskSyncHooks;
+  requireExistingLink?: boolean;
   gitGuardOptions?: GitGuardOptions;
   runIdGenerator?: () => string;
   switches?: SwitchHooks;
@@ -230,7 +231,7 @@ async function runTurn(
   const startedMs = Date.now();
   const ctx: TaskSyncContext = {
     runId, provider, cwd, agentLabel, mode, logPath,
-    requireExistingLink: !!continuation?.selection,
+    requireExistingLink: deps.requireExistingLink || !!continuation?.selection,
     requestedModel: model, requestedEffort: effort,
     prompt: request.prompt,
     taskId: request.taskId,

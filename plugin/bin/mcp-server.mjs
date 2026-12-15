@@ -11968,10 +11968,15 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 function isSafeDeniedLabel(value) {
   return typeof value === "string" && /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
-function safePath(cwd, path2, rootRead = false) {
-  if (!path2 || path2.length > 4096 || controls.test(path2) || path2.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return false;
+function workspaceRelative(cwd, path2) {
+  if (!path2 || path2.length > 4096 || controls.test(path2) || path2.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return;
   const rel = relative(cwd, resolve(cwd, path2));
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return;
+  return rel;
+}
+function safePath(cwd, path2, rootRead = false) {
+  const rel = workspaceRelative(cwd, path2);
+  if (rel === void 0) return false;
   let current2 = cwd;
   try {
     if (realpathSync(cwd) !== cwd) return false;
@@ -12103,18 +12108,46 @@ function matchesFileLocation(location, target) {
   const { line } = location;
   return !Object.hasOwn(location, "line") || line === null || typeof line === "number" && Number.isInteger(line) && line >= 1 && line <= 4294967295;
 }
+function inspectFileContent(call, cwd, gate = "file_content") {
+  try {
+    const raw = call.rawInput;
+    const targets = fileFields.filter((field) => Object.hasOwn(raw, field));
+    const simpleShape = gate !== "file_shape" || targets.length === 1 && Object.keys(raw).length === 2 && Object.hasOwn(raw, "content") && typeof raw.content === "string";
+    const value = targets.length === 1 ? raw[targets[0]] : void 0;
+    const { content, locations } = call;
+    const target = typeof value === "string" && workspaceRelative(cwd, value) && value.trim() ? value : void 0;
+    if (!content?.length && gate === "file_content") return;
+    const item = content?.length === 1 ? content[0] : void 0;
+    const location = locations?.length === 1 ? locations[0] : void 0;
+    const matching = target && location && onlyFields(location, ["path", "line"]) && location.path === target;
+    return {
+      gate,
+      target: target && simpleShape ? "single" : "invalid",
+      location: !locations?.length ? "absent" : !matching ? "conflicting" : matchesFileLocation(location, target) ? "matching" : location.line === void 0 ? "unsupported_line" : "conflicting",
+      preview: !content?.length ? "absent" : !item ? "multiple" : item.type !== "diff" ? "other" : target && item.path === target && isAbsolute(target) && typeof item.oldText === "string" ? "same_target_diff" : "other_diff",
+      output: call.rawOutput != null,
+      metadata: call._meta != null || item?._meta != null,
+      directory: "Cwd" in raw || "cwd" in raw
+    };
+  } catch {
+    return;
+  }
+}
 function describeAction(sessionId, cwd, call) {
   const raw = call.rawInput;
   if (raw != null && (typeof raw !== "object" || Array.isArray(raw))) return;
   if (![sessionId, call.toolCallId].every((value) => typeof value === "string" && value.trim() && value.length <= 512 && !controls.test(value))) return;
   if (call.title != null && (typeof call.title !== "string" || call.title.length > 512 || controls.test(call.title))) return;
-  const fileFields = ["TargetFile", "AbsolutePath", "path", "file_path"];
   if (call.kind === "read" || call.kind === "edit") {
-    if (!onlyFields(raw, [...fileFields, "Cwd", "cwd"]) || "Cwd" in raw && "cwd" in raw || call.content?.length || call.rawOutput != null || call._meta != null) return;
+    if (!onlyFields(raw, [...fileFields, "Cwd", "cwd"])) return raw ? "file_shape" : void 0;
+    if ("Cwd" in raw && "cwd" in raw) return;
+    if (call.content?.length) return "file_content";
+    if (call.rawOutput != null || call._meta != null) return;
     const targets = fileFields.filter((field) => field in raw);
     if (targets.length !== 1) return;
     const target = raw[targets[0]];
-    if (typeof target !== "string" || !target.trim() || (call.locations?.length ?? 0) > 1 || call.locations?.some((location) => !matchesFileLocation(location, target))) return;
+    if (typeof target !== "string" || !target.trim() || (call.locations?.length ?? 0) > 1) return;
+    if (call.locations?.some((location) => !matchesFileLocation(location, target))) return "file_location";
   }
   const actionFields = ["CommandLine", "command", "command_line", "Cwd", "cwd", ...fileFields];
   if (call.kind === "execute" && !onlyFields(raw, [
@@ -12180,9 +12213,11 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
   const { options: choices, toolCall, sessionId } = params;
   const allow = choices.find((x) => x.kind === "allow_once");
   const reject = choices.find((x) => x.kind === "reject_once");
-  const deny = (reason, validOptions = true) => {
+  const deny = (reason, validOptions = true, check2) => {
     try {
-      onDenied?.(signal.aborted ? "request_cancelled" : reason);
+      if (signal.aborted) onDenied?.("request_cancelled");
+      else if (check2 && provider === "antigravity" && toolCall.kind === "edit") onDenied?.(reason, check2);
+      else onDenied?.(reason);
     } catch {
     }
     return signal.aborted || !validOptions || !reject ? cancelled : { outcome: { outcome: "selected", optionId: reject.optionId } };
@@ -12197,6 +12232,7 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
   }
   const request = provider === "grok" ? grokExecute(params, options.cwd) : describeAction(sessionId, options.cwd, toolCall);
   if (!request) return deny("request_unrecognized");
+  if (typeof request === "string") return deny("request_unrecognized", true, request);
   if (!isEligiblePermission(request)) return deny("request_ineligible");
   if (!options.onPermission && request.kind === "execute" && !request.paths.length && isSafeDeniedLabel(request.command)) {
     onBlocked?.(request.command);
@@ -12231,13 +12267,14 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
     }
   }
 }
-var sensitive, controls, sensitiveFile, permissionTimers;
+var sensitive, controls, sensitiveFile, fileFields, permissionTimers;
 var init_permissions = __esm({
   "src/acp/permissions.ts"() {
     "use strict";
     sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
     controls = /[\p{Cc}\p{Cf}]/u;
     sensitiveFile = /(?:\.(?:git|ssh|env)\b|api[\s_-]?key|private[\s_-]?key|(?:^|[\W_])(?:sudo|authorization|credentials?|secrets?|tokens?|passwords?)(?:[\W_]|$)|^(?:\.npmrc|\.netrc|id_(?:rsa|ed25519))$|\.(?:pem|p12|pfx|key)$)/i;
+    fileFields = ["TargetFile", "AbsolutePath", "path", "file_path"];
     permissionTimers = /* @__PURE__ */ new WeakMap();
   }
 });
@@ -17695,7 +17732,10 @@ async function shutdown(child, closed, grace) {
 }
 async function session(agent, options, events, signal) {
   const init = await agent.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-  if (init.protocolVersion !== 1) throw new TurnError("The harness did not negotiate ACP v1.");
+  if (init.protocolVersion !== 1) {
+    events.result.adapterIssue = "protocol_version";
+    throw new TurnError("The harness did not negotiate ACP v1.");
+  }
   if (events.result.provider === "grok" && init.authMethods?.length) {
     if (!init.authMethods.some((method) => method.id === "cached_token")) throw RequestError.authRequired();
     signal.throwIfAborted();
@@ -17723,7 +17763,10 @@ async function session(agent, options, events, signal) {
     }
     config2 = restored.configOptions ?? [];
   }
-  if (!sessionId?.trim()) throw new TurnError("The ACP server returned no session ID.");
+  if (!sessionId?.trim()) {
+    events.result.adapterIssue = "session_missing";
+    throw new TurnError("The ACP server returned no session ID.");
+  }
   events.result.conversationId = sessionId;
   return { sessionId, config: config2, canClose: !!caps?.sessionCapabilities?.close };
 }
@@ -17756,8 +17799,9 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
     let reason;
     const reply = await decidePermission(params, options, decisions.signal, seen, (label) => {
       blockedLabel = label;
-    }, adapter.id, (code) => {
+    }, adapter.id, (code, check2) => {
       reason ??= code;
+      if (check2) result.fileContent = inspectFileContent(params.toolCall, options.cwd, check2);
     });
     const selected = reply.outcome;
     if (live && !signal.aborted && (selected.outcome !== "selected" || !params.options.some((x) => x.kind === "allow_once" && x.optionId === selected.optionId))) {
@@ -27790,6 +27834,22 @@ var StdioServerTransport = class {
 init_permissions();
 
 // src/acp/diagnostics.ts
+var adapterIssue = external_exports.enum(["protocol_version", "session_missing"]);
+var investigation = external_exports.object({
+  issue: external_exports.enum(["file_content", "file_shape", "file_location", ...adapterIssue.options]),
+  input: external_exports.enum(["explicit", "unsupported", "session"]),
+  provider: external_exports.enum(["antigravity", "grok"]),
+  audit: external_exports.literal("checked")
+}).strict();
+var fileContentEvidence = external_exports.object({
+  gate: external_exports.enum(["file_content", "file_shape", "file_location"]),
+  target: external_exports.enum(["single", "invalid"]),
+  location: external_exports.enum(["absent", "matching", "unsupported_line", "conflicting"]),
+  preview: external_exports.enum(["same_target_diff", "other_diff", "other", "multiple", "absent"]),
+  output: external_exports.boolean(),
+  metadata: external_exports.boolean(),
+  directory: external_exports.boolean()
+}).strict();
 var PERMISSION_DENIAL_REASONS = [
   // ACP client, before the permission policy sees the request.
   "no_escalation",
@@ -27891,6 +27951,7 @@ var operation = external_exports.discriminatedUnion("action", [
   external_exports.object({ action: external_exports.literal("show"), ...owner }).strict(),
   external_exports.object({ action: external_exports.literal("set"), ...owner, mode: external_exports.enum(["human", "orchestrator"]) }).strict(),
   external_exports.object({ action: external_exports.literal("inspect"), ...review }).strict(),
+  external_exports.object({ action: external_exports.literal("diagnose"), ...linked, diagnosisRef: external_exports.string().uuid() }).strict(),
   external_exports.object({ action: external_exports.literal("decide"), ...review, decision: external_exports.enum(["allow_once", "deny"]) }).strict()
 ]);
 var switchInput = external_exports.object({
@@ -29099,22 +29160,22 @@ async function missionOwner(options, sessionId, spaceId) {
 }
 var WrapperMismatch = class extends RouteError {
 };
-async function verifyWrapper(options, scope) {
+async function verifyWrapper(options, scope, version2) {
   const { workstreamSpaceId: space, orchestratorSessionId: owner2, workstreamTaskId: taskId, agentSessionId: wrapper } = scope;
   if (owner2 === wrapper || await missionOwner(options, wrapper, space) !== owner2) {
     throw new WrapperMismatch("Cannot verify the wrapper and Workstream owner.");
   }
-  await verifyTask(options, space, taskId, wrapper);
+  await verifyTask(options, space, taskId, wrapper, version2);
 }
 var task = external_exports.object({
   id: bindingId,
   status: external_exports.enum(["todo", "in_progress", "in_review"]),
   links: external_exports.array(external_exports.object({ session_id: bindingId.optional() })).optional()
 });
-async function verifyTask(options, space, taskId, wrapper) {
+async function verifyTask(options, space, taskId, wrapper, version2) {
   const doc = await getSpaceDoc(space, `tasks/${taskId}/task.json`, options);
   const current2 = doc && task.parse(JSON.parse(doc.body));
-  if (current2?.id !== taskId) {
+  if (current2?.id !== taskId || version2 !== void 0 && doc?.version !== version2) {
     throw new RouteError("Verify the active Workstream task and real wrapper link before delegating.");
   }
   if (wrapper && !current2.links?.some((link) => link.session_id === wrapper)) {
@@ -29262,9 +29323,10 @@ var actionSchema = external_exports.object({
 }).refine((a) => a.kind === "execute" ? !!a.command : a.provider === "antigravity" && !a.command && a.paths.length > 0);
 var unavailable = () => new Error("Review unavailable, expired or not inspected by this owner.");
 var uuid2 = external_exports.string().uuid();
-function reviewPath(root, ref) {
+function reviewPath(root, ref, diagnostic = false) {
   const ids = [ref.workstreamSpaceId, ref.orchestratorSessionId, ref.workstreamTaskId, ref.agentSessionId];
   if (!isAbsolute8(root) || root === "/" || resolve6(root) !== root || /[\x00-\x1f$]/.test(root) || ref.orchestratorSessionId === ref.agentSessionId || !ids.every((id2) => bindingId.safeParse(id2).success) || !uuid2.safeParse(ref.reviewId).success) throw unavailable();
+  if (diagnostic) ids.unshift("terminal-diagnosis");
   const key = createHash3("sha256").update(JSON.stringify([...ids, ref.reviewId])).digest("hex");
   return join8(root, "reviews", key);
 }
@@ -29367,6 +29429,85 @@ async function publishReview(root, binding, action, signal, onReady, report) {
     if (directory2) rmdirSync(directory2);
   }
 }
+async function offerDiagnosis(root, scope, proof, signal, current2) {
+  const ref = randomUUID4();
+  const directory2 = reviewPath(root, { ...scope, reviewId: ref }, true);
+  const snapshot3 = investigation.parse(proof);
+  if (signal.aborted || !await current2() || signal.aborted) return;
+  const channel = privateDirectory2(root, directory2, true);
+  const endpoint = join8(channel.prefix, randomUUID4());
+  const expires = Date.now() + 12e4;
+  const server = createServer();
+  return new Promise((resolve10) => {
+    let peer;
+    let done = false;
+    const close = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", close);
+      if (server.listening) server.close();
+      if (!peer?.writableEnded) peer?.destroy();
+      closeSync(channel.fd);
+      try {
+        rmdirSync(directory2);
+      } catch {
+      }
+      resolve10(void 0);
+    };
+    const timer = setTimeout(close, 12e4).unref();
+    signal.addEventListener("abort", close, { once: true });
+    server.once("error", close);
+    server.maxConnections = 1;
+    server.once("connection", (socket) => {
+      peer = socket;
+      server.close();
+      socket.on("error", close);
+      void current2().then((ok) => {
+        if (ok && !done && !signal.aborted && Date.now() < expires) {
+          socket.end(`${JSON.stringify(snapshot3)}
+`);
+          socket.destroySoon();
+        }
+      }).catch(close).finally(close);
+    });
+    server.listen(endpoint, () => {
+      try {
+        chmodSync(endpoint, 384);
+        server.unref();
+        resolve10(ref);
+      } catch {
+        close();
+      }
+    });
+  });
+}
+async function redeemDiagnosis(root, scope, ref, signal) {
+  signal.throwIfAborted();
+  const channel = privateDirectory2(root, reviewPath(root, { ...scope, reviewId: ref }, true), false);
+  let peer;
+  const close = () => {
+    peer?.destroy();
+  };
+  try {
+    const names = readdirSync(channel.prefix);
+    if (names.length !== 1) throw unavailable();
+    const endpoint = join8(channel.prefix, uuid2.parse(names[0]));
+    const info = lstatSync2(endpoint);
+    if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 63) throw unavailable();
+    peer = createConnection(endpoint);
+    peer.on("error", close);
+    peer.setTimeout(5e3, close);
+    signal.addEventListener("abort", close, { once: true });
+    const proof = investigation.parse(JSON.parse(await frame(peer, 512)));
+    signal.throwIfAborted();
+    return proof;
+  } finally {
+    signal.removeEventListener("abort", close);
+    close();
+    closeSync(channel.fd);
+  }
+}
 var inspections = /* @__PURE__ */ new Map();
 async function inspectReview(root, binding, ownerLifetimeSignal) {
   let socket;
@@ -29433,12 +29574,13 @@ async function decideReview(root, binding, decision, ownerLifetimeSignal) {
 
 // src/approval/index.ts
 var permissionRequest = external_exports.object({
-  action: external_exports.enum(["show", "set", "inspect", "decide"]),
+  action: external_exports.enum(["show", "set", "inspect", "decide", "diagnose"]),
+  diagnosisRef: external_exports.string().uuid().optional().describe("One-use diagnostic reference only, never a review ID."),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
   mode: approvalMode.optional().describe("Set only, on a direct human instruction."),
   workstreamTaskId: bindingId.optional(),
-  agentSessionId: bindingId.optional().describe("Real linked wrapper for inspect and decide."),
+  agentSessionId: bindingId.optional().describe("Real linked wrapper for inspect, decide or diagnose."),
   reviewId: external_exports.string().uuid().optional().describe("Live review reference from that wrapper."),
   decision: external_exports.enum(["allow_once", "deny"]).optional().describe("Decide only, after inspecting this exact action.")
 }).strict();
@@ -29468,9 +29610,16 @@ var ApprovalPolicy = class {
     }
     const { mode } = await store.permissions();
     if (action === "show") return { status: "selected", mode };
-    if (mode !== "orchestrator" || !workstreamTaskId || !agentSessionId || !reviewId) {
+    if (mode !== "orchestrator" || !workstreamTaskId || !agentSessionId) {
       throw new RouteError("No orchestrator review is available for this request.");
     }
+    if (action === "diagnose" && input.diagnosisRef) {
+      const scope = { workstreamSpaceId, orchestratorSessionId, workstreamTaskId, agentSessionId };
+      await verifyWrapper(this.options, scope);
+      const proof = await redeemDiagnosis(root, scope, input.diagnosisRef, AbortSignal.any([signal, lifetime]));
+      return { status: "diagnosed", proof, publicationAuthorized: false };
+    }
+    if (!reviewId) throw new RouteError("A live review reference is required.");
     const binding = { workstreamSpaceId, orchestratorSessionId, workstreamTaskId, agentSessionId, reviewId };
     await verifyWrapper(this.options, binding);
     lifetime.throwIfAborted();
@@ -29488,9 +29637,9 @@ var ApprovalPolicy = class {
     const root = this.root;
     const store = new RouteStore(root, scope.orchestratorSessionId, scope.workstreamSpaceId);
     const policy2 = await store.permissions();
-    const current2 = async () => {
+    const current2 = async (version2) => {
       try {
-        await verifyWrapper(this.options, scope);
+        await verifyWrapper(this.options, scope, version2);
       } catch (error2) {
         if (error2 instanceof WrapperMismatch) return false;
         throw error2;
@@ -29519,7 +29668,8 @@ var ApprovalPolicy = class {
       );
       return decision === "allow_once" && await linked2() && !signal.aborted ? "allow_once" : "deny";
     };
-    return { review: review2 };
+    const offer = (proof, version2, signal, live) => offerDiagnosis(root, scope, proof, signal, async () => live() && await current2(version2) && live());
+    return { review: review2, offer };
   }
 };
 
@@ -30768,6 +30918,9 @@ async function capturePostRunGitAudit(cwd, before, blockedGitCommands = []) {
     dirtyBefore: before.dirtyBefore,
     headChanged,
     refsChanged,
+    // Two failed reads also compare equal. Only accept a missing HEAD on
+    // a named, unborn branch when both successful scans found no refs.
+    refsVerified: !!before.branchBefore && !!branchAfter && !!before.refsBefore && !!refsAfter && (!!before.headBefore && !!headAfter || !before.headBefore && !headAfter && before.refsBefore === refsAfter && refsAfter === createHash5("sha256").digest("hex")),
     policyViolation,
     changedFiles: parsedStatus.changedFiles,
     diffStat,
@@ -31463,7 +31616,7 @@ async function runTurn(request, deps, agentLabel, continuation2) {
     agentLabel,
     mode,
     logPath,
-    requireExistingLink: !!continuation2?.selection,
+    requireExistingLink: deps.requireExistingLink || !!continuation2?.selection,
     requestedModel: model,
     requestedEffort: effort,
     prompt: request.prompt,
@@ -32156,6 +32309,109 @@ var Turn2 = class {
   }
 };
 
+// src/mcp/diagnosis.ts
+import { randomUUID as randomUUID9 } from "node:crypto";
+function diagnose(result) {
+  if (!result) return { issue: "incomplete", next: "stop_missing_audit" };
+  const { record: record2, status, adapterResult, gitAudit: audit } = result;
+  const permissions = permissionDiagnosticsOf(record2.permissionDiagnostics) ?? [];
+  const signals = runSignalsOf(record2.runSignals) ?? [];
+  const denied = adapterResult.deniedActions;
+  const violation = status === "policy_violation" || audit.policyViolation || audit.blockedGitCommands.length > 0;
+  const checked = audit.isGitRepo && audit.refsVerified === true && record2.changesVerified === true && audit.policyViolation === false && audit.headChanged === false && audit.refsChanged === false && audit.headBefore === audit.headAfter && audit.branchBefore === audit.branchAfter && !audit.unauthorizedCommits.length && !audit.attributionFindings.length;
+  if (status === "success" && !violation && !signals.length && !permissions.length && !denied.length) return;
+  const file = record2.provider === "antigravity" && denied.length === 1 && denied[0]?.action === "edit" && denied[0].reason === "request_unrecognized" ? fileContentEvidence.safeParse(adapterResult.fileContent).data : void 0;
+  const facts = {
+    permissions,
+    signals,
+    file,
+    audit: violation ? "blocked" : checked ? "checked" : "unknown",
+    provider: ["antigravity", "grok", "codex"].includes(record2.provider) ? record2.provider : "unknown"
+  };
+  if (violation) return { ...facts, issue: "git_policy", next: "stop_review_audit" };
+  if (status === "auth_required" || record2.authRequired || signals.includes("access_required")) {
+    return { ...facts, issue: "access", next: "stop_no_account_changes" };
+  }
+  if (status === "timeout" || status === "cancelled" || signals.includes("provider_cancelled")) {
+    return { ...facts, issue: status === "timeout" ? "timeout" : "cancelled", next: "check_partial_work" };
+  }
+  if (signals.includes("provider_refused")) return { ...facts, issue: "refusal", next: "stop_no_replay" };
+  if (signals.includes("sync_failed") || signals.includes("progress_not_saved")) {
+    return { ...facts, issue: "recording", next: "verify_local_state" };
+  }
+  if (signals.includes("tool_failed")) return { ...facts, issue: "tool_failure", next: "check_partial_work" };
+  if (denied.length || permissions.length) {
+    return { ...facts, issue: file?.gate ?? "permission", next: "preserve_denial" };
+  }
+  const problem = adapterIssue.safeParse(adapterResult.adapterIssue).data;
+  if (status === "error" && problem) return { ...facts, issue: problem, next: "check_adapter_contract" };
+  return { ...facts, issue: "unknown", next: "stop_insufficient_evidence" };
+}
+function investigationProof(result, proof, scope) {
+  const { record: record2, status, adapterResult } = result;
+  if (!("file" in proof) || proof.audit !== "checked" || proof.signals.length || status !== record2.status || status !== adapterResult.status || record2.protocol !== "acp" || record2.provider !== adapterResult.provider || record2.runId !== result.runId || !record2.finishedAt || record2.policyViolation || record2.authRequired || adapterResult.authRequired || record2.agentSessionId !== scope.agentSessionId || record2.taskId !== scope.workstreamTaskId || record2.spaceId !== scope.workstreamSpaceId || scope.orchestratorSessionId === scope.agentSessionId) return;
+  const { provider, issue: issue2, file, permissions } = proof;
+  if (provider !== "antigravity" && provider !== "grok") return;
+  if (issue2 === "session_missing" || issue2 === "protocol_version") {
+    if (status === "error" && !adapterResult.deniedActions.length && !permissions.length && !adapterResult.toolCalls.length && !record2.conversationId && !adapterResult.conversationId) {
+      return { provider, issue: issue2, input: "session", audit: "checked" };
+    }
+    return;
+  }
+  if (status !== "denied" && status !== "partial" || !record2.conversationId || record2.conversationId !== adapterResult.conversationId || permissions.length !== 1 || permissions[0] !== "request_unrecognized" || !file || file.gate !== issue2 || file.output || file.metadata || file.directory || file.target !== "single" || file.location === "conflicting") return;
+  if (file.gate === "file_shape") {
+    if (file.location !== "matching" || file.preview !== "same_target_diff") return;
+    return { provider, issue: file.gate, input: "unsupported", audit: "checked" };
+  }
+  if (file.gate === "file_content" ? file.preview !== "same_target_diff" || file.location === "unsupported_line" : file.location !== "unsupported_line" || file.preview !== "absent") return;
+  return { provider, issue: file.gate, input: "explicit", audit: "checked" };
+}
+var TerminalDiagnoses = class {
+  constructor(version2, now = Date.now) {
+    this.version = version2;
+    this.now = now;
+  }
+  version;
+  now;
+  saved = /* @__PURE__ */ new Map();
+  offered = /* @__PURE__ */ new Set();
+  closed = false;
+  finish(runId, result) {
+    if (this.closed || this.saved.has(runId)) return {};
+    const proof = diagnose(result?.runId === runId && result.record.runId === runId ? result : void 0);
+    if (!proof) return {};
+    const diagnosis = { version: this.version, ...proof };
+    const key = randomUUID9();
+    if (this.saved.size >= 64) this.saved.delete(this.saved.keys().next().value);
+    this.saved.set(runId, { key, diagnosis, expires: this.now() + 3e5 });
+    return { diagnosis, diagnosisKey: key };
+  }
+  async handoff(result, scope, version2, signal, offer) {
+    const { runId } = result;
+    const saved = this.saved.get(runId);
+    if (!saved || !version2 || signal.aborted) return {};
+    const proof = investigationProof(result, saved.diagnosis, scope);
+    if (!proof) return {};
+    const group = JSON.stringify([scope.workstreamSpaceId, scope.orchestratorSessionId, proof.issue, proof.input]);
+    if (this.offered.has(group) || this.offered.size >= 64) return {};
+    this.offered.add(group);
+    const live = () => !signal.aborted && this.lookup(runId, saved.key) === saved.diagnosis;
+    const diagnosisRef = await offer(proof, version2, signal, live).catch(() => void 0);
+    if (!diagnosisRef || !live()) return {};
+    return { nativeHandoff: { action: "verify_offline", diagnosisRef, publicationAuthorized: false } };
+  }
+  lookup(runId, key) {
+    const saved = this.saved.get(runId);
+    if (!saved || saved.key !== key || this.now() >= saved.expires) return;
+    return saved.diagnosis;
+  }
+  clear() {
+    this.closed = true;
+    this.saved.clear();
+    this.offered.clear();
+  }
+};
+
 // src/mcp/server.ts
 var MCP_SERVER_NAME = "factory-byok-extended";
 var MCP_SERVER_VERSION = "0.5.1";
@@ -32283,6 +32539,7 @@ function createHarnessMcpServer(dependencies = {}) {
   const router = new Router(registry2, probe, spaceOptions);
   const switches = new ThreadSwitches(runStore, registry2, probe, spaceOptions);
   const approvals2 = new ApprovalPolicy(spaceOptions);
+  const diagnoses = new TerminalDiagnoses(MCP_SERVER_VERSION);
   const lifetime = new AbortController();
   const server = new McpServer({
     name: MCP_SERVER_NAME,
@@ -32296,6 +32553,7 @@ function createHarnessMcpServer(dependencies = {}) {
     lifetime.abort();
     for (const { turn } of turns.values()) turn.cancel();
     turns.clear();
+    diagnoses.clear();
   };
   async function wait(runId, seconds, signal) {
     const live = turns.get(runId);
@@ -32326,6 +32584,7 @@ function createHarnessMcpServer(dependencies = {}) {
       }
       lifetime.signal.throwIfAborted();
       signal.throwIfAborted();
+      const offer = policy2.offer;
       const turn = new Turn2({
         ...target,
         ...policy2,
@@ -32371,12 +32630,24 @@ function createHarnessMcpServer(dependencies = {}) {
             runStore,
             switches: scope && previousBinding ? switches.hooks(scope, args, ingress) : void 0,
             taskSync: sync?.hooks,
+            requireExistingLink: !!scope,
             runIdGenerator: () => turn.runId
           });
           const failed = ["error", "auth_required", "timeout", "policy_violation"].includes(result.status);
+          const terminal = diagnoses.finish(turn.runId, result);
+          const synced = summary();
+          const handoff = scope && offer && synced.enabled && synced.taskVersion && !synced.errors.length ? await diagnoses.handoff(
+            result,
+            scope,
+            synced.taskVersion,
+            AbortSignal.any([lifetime.signal, turn.controller.signal]),
+            offer
+          ) : {};
           return jsonContent({
-            ...buildRunResponsePayload(result, summary(), agentLabel, turn.canDecide),
-            ...turn.permissionSummary(result.record.permissionDiagnostics)
+            ...buildRunResponsePayload(result, synced, agentLabel, turn.canDecide),
+            ...turn.permissionSummary(result.record.permissionDiagnostics),
+            ...terminal,
+            ...handoff
           }, failed);
         } catch (err) {
           const workstreamSync = summary();
@@ -32390,7 +32661,8 @@ function createHarnessMcpServer(dependencies = {}) {
             workstreamSync,
             runSignals: runSignalsOf([...turn.runSignals, ...workstreamSync.errors.length ? ["sync_failed"] : []]),
             ...turn.permissionSummary(),
-            warnings: runWarnings(target.provider)
+            warnings: runWarnings(target.provider),
+            ...diagnoses.finish(turn.runId)
           }, true);
         }
       }
@@ -32483,7 +32755,7 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_permissions", {
     title: "Review Workstream ACP Permissions",
-    description: "Verified orchestrator only. Show the Workstream reviewer or set it on explicit human instruction. Inspect a linked wrapper\u2019s exact live action before deciding once. Check scope and impact; never approve by message or grant blanket access. A submitted decision does not prove execution.",
+    description: "Verified orchestrator only. Show the reviewer or set it on explicit instruction. Inspect a live action before deciding once. Diagnose only redeems a separate terminal reference, never approves or publishes.",
     inputSchema: permissionRequest
   }, async (args, extra) => {
     try {
@@ -32553,6 +32825,15 @@ function createHarnessMcpServer(dependencies = {}) {
       }, true);
     }
     return wait(args.runId, args.waitSeconds, extra.signal);
+  });
+  server.registerTool("harness_diagnose", {
+    title: "Inspect a Terminal ACP Issue",
+    description: "Return fixed diagnostic codes for this connection\u2019s exact terminal run and private diagnosisKey. No history, retries or publication.",
+    inputSchema: external_exports.object({ runId: runIdSchema, diagnosisKey: external_exports.string().uuid() }).strict(),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+  }, async ({ runId, diagnosisKey }) => {
+    const diagnosis = diagnoses.lookup(runId, diagnosisKey);
+    return diagnosis ? jsonContent({ diagnosis }) : jsonContent({ error: "diagnosis_unavailable" }, true);
   });
   server.registerTool(
     "harness_status",

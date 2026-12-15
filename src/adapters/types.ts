@@ -1,4 +1,4 @@
-import type { PermissionDenialReason, PermissionDiagnostic, RunSignal } from '../acp/diagnostics.js';
+import type { FileContentEvidence, PermissionDenialReason, PermissionDiagnostic, RunSignal } from '../acp/diagnostics.js';
 
 export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | (string & {});
 
@@ -291,6 +291,8 @@ export interface HarnessRunResult {
   deniedActions: HarnessDeniedAction[];
   /** Fixed codes for observable non-permission outcomes. */
   signals?: RunSignal[];
+  fileContent?: FileContentEvidence;
+  adapterIssue?: 'protocol_version' | 'session_missing';
   warnings: string[];
   structuredOutput?: unknown;
   stderr: string;

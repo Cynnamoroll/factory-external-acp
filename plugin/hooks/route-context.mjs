@@ -4097,6 +4097,7 @@ var operation = external_exports.discriminatedUnion("action", [
   external_exports.object({ action: external_exports.literal("show"), ...owner }).strict(),
   external_exports.object({ action: external_exports.literal("set"), ...owner, mode: external_exports.enum(["human", "orchestrator"]) }).strict(),
   external_exports.object({ action: external_exports.literal("inspect"), ...review }).strict(),
+  external_exports.object({ action: external_exports.literal("diagnose"), ...linked, diagnosisRef: external_exports.string().uuid() }).strict(),
   external_exports.object({ action: external_exports.literal("decide"), ...review, decision: external_exports.enum(["allow_once", "deny"]) }).strict()
 ]);
 var switchInput = external_exports.object({

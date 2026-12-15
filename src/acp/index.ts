@@ -10,7 +10,7 @@ import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult 
 import { codexEnv, connectCodex } from '../codex/index.js';
 import type { PermissionDenialReason } from './diagnostics.js';
 import { TurnEvents } from './events.js';
-import { decidePermission } from './permissions.js';
+import { decidePermission, inspectFileContent } from './permissions.js';
 import { configure, launchArgs, matchesSettings, TurnError } from './settings.js';
 
 export { isEligiblePermission } from './permissions.js';
@@ -72,7 +72,10 @@ async function session(
   signal: AbortSignal,
 ) {
   const init = await agent.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
-  if (init.protocolVersion !== 1) throw new TurnError('The harness did not negotiate ACP v1.');
+  if (init.protocolVersion !== 1) {
+    events.result.adapterIssue = 'protocol_version';
+    throw new TurnError('The harness did not negotiate ACP v1.');
+  }
   if (events.result.provider === 'grok' && init.authMethods?.length) {
     if (!init.authMethods.some(method => method.id === 'cached_token')) throw RequestError.authRequired();
     signal.throwIfAborted();
@@ -102,7 +105,10 @@ async function session(
     }
     config = restored.configOptions ?? [];
   }
-  if (!sessionId?.trim()) throw new TurnError('The ACP server returned no session ID.');
+  if (!sessionId?.trim()) {
+    events.result.adapterIssue = 'session_missing';
+    throw new TurnError('The ACP server returned no session ID.');
+  }
   events.result.conversationId = sessionId;
   return { sessionId, config, canClose: !!caps?.sessionCapabilities?.close };
 }
@@ -149,7 +155,10 @@ async function execute(
       let reason: PermissionDenialReason | undefined;
       const reply = await decidePermission(params, options, decisions.signal, seen, label => {
         blockedLabel = label;
-      }, adapter.id, code => { reason ??= code; });
+      }, adapter.id, (code, check) => {
+        reason ??= code;
+        if (check) result.fileContent = inspectFileContent(params.toolCall, options.cwd, check);
+      });
       const selected = reply.outcome;
       if (live && !signal.aborted && (selected.outcome !== 'selected' ||
           !params.options.some(x => x.kind === 'allow_once' && x.optionId === selected.optionId))) {

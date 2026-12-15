@@ -301,7 +301,7 @@ export function createWorkstreamTaskSync(
         if ((!current && !generated) || (current && current.id !== taskId)) {
           throw new Error('The requested task does not exist in this space.');
         }
-        // A switch must never recreate a withdrawn link. Recheck the version
+        // A linked turn must never recreate a withdrawn link. Recheck the version
         // being written, including every retry after a concurrent task edit.
         if (ctx.requireExistingLink && (!current || !['todo', 'in_progress', 'in_review'].includes(current.status) ||
             !ctx.agentSessionId || !current.links?.some(link => link.session_id === ctx.agentSessionId))) {

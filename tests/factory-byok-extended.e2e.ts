@@ -43,7 +43,7 @@ function checkDiscovery(entries: Available[]) {
   }
 }
 
-test('live discovery: bundled MCP lists twelve tools, three ACP providers and available models', async () => {
+test('live discovery: bundled MCP lists thirteen tools, three ACP providers and available models', async () => {
   await withWorkspace('live', workspace => withServer(workspace, async client => {
     await checkToolCatalog(client);
     const list = await call<{ defaultProvider: string; providers: Available[] }>(client, 'harness_list');
