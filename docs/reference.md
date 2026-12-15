@@ -21,6 +21,8 @@ Discovery is offline and checks normal user-managed installations on Omarchy or 
 
 “Use neon high for all subagents” sets a preference for new coding agents. “Split the parser and tests between two agents” uses it for both. “Clear the subagent preference” leaves existing threads alone. The preference survives resume of the same orchestrator on the same machine in private local storage.
 
+Without a named provider, “Neon High” and “Gemini 4 Neon High” (including `gemini-4-neon-high` or a separate `high` effort) check only Antigravity’s catalog. It must advertise `gemini-4-neon-high` when you set the preference and again at handoff. If verification fails, routing stops rather than trying another provider. Naming a provider explicitly takes precedence. Plain “Neon” and other model requests still use normal matching.
+
 A thread switch changes neither the default nor another conversation. Ask what’s queued, replace it or clear it before use. A model change doesn’t request the previous effort unless you specify it. Check requested and confirmed settings separately. If confirmation fails, stop and resolve the uncertainty before continuing.
 
 ## Permission and Git limits

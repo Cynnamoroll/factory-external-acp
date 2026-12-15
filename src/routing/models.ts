@@ -1,11 +1,23 @@
 import { isSafeModelId, normalizeModelSelection, type HarnessModelInfo } from '../adapters/types.js';
 import type { HarnessRegistry } from '../adapters/registry.js';
 import { listProviderModels, selectProvider, UnavailableProvider, type InstallationProbe } from '../discovery/index.js';
-import { routeSchema, RouteError, type Route } from './schema.js';
+import { providerId, routeSchema, RouteError, type Route } from './schema.js';
 type Request = { provider?: string; model?: string; effort?: string };
 
 function normalize(value: string) {
   return value.toLowerCase().trim().replace(/[\s_·()-]+/g, ' ').trim();
+}
+
+// Scope before discovery, but require the same advertised ID on every
+// resolution, including a saved route or handoff with separate effort.
+function reservedVariant(model: string, effort?: string, provider?: string) {
+  if (provider && provider !== 'antigravity') return;
+  const name = normalize(model);
+  const high = name === 'neon high' || name === 'gemini 4 neon high';
+  if (high && effort && effort !== 'high') throw new RouteError('Model and effort disagree.');
+  if (high || (effort === 'high' && (name === 'neon' || name === 'gemini 4 neon'))) {
+    return 'gemini-4-neon-high';
+  }
 }
 
 function match(row: HarnessModelInfo, query: string, effort?: string) {
@@ -64,21 +76,29 @@ export async function resolveModels(
     const adapter = await selectProvider(registry, provider, probe);
     return [routeSchema.parse({ provider: adapter.id, agentLabel: adapter.agentLabel })];
   }
-  const providers = provider ? [provider] : registry.listAdapters().map(a => a.id);
+  const variant = reservedVariant(model, effort, provider);
+  const scoped = variant ? 'antigravity' : provider;
+  const providers = scoped ? [scoped] : registry.listAdapters().map(a => a.id);
   const results = await Promise.allSettled(providers.map(id => listProviderModels(registry, id, probe)));
   const catalogs = [];
   let unavailable: UnavailableProvider | undefined;
   for (const result of results) {
     if (result.status === 'rejected') {
       if (!(result.reason instanceof UnavailableProvider)) {
+        if (scoped) throw new RouteError(`Could not verify the ${providerId.parse(scoped)} model catalog.`);
         throw new RouteError('Could not verify the model catalog. Specify the intended provider or try again later.');
       }
       unavailable = result.reason;
     } else {
       const { adapter, models } = result.value;
-      catalogs.push({ provider: adapter.id, agentLabel: adapter.agentLabel, models });
+      const rows = variant ? models.filter(row =>
+        row?.id === variant && typeof row.displayName === 'string' && row.displayName.trim()) : models;
+      if (variant && !rows.some(row => row.provider === scoped)) {
+        throw new RouteError('Antigravity does not advertise the requested Neon High model and effort.');
+      }
+      catalogs.push({ provider: adapter.id, agentLabel: adapter.agentLabel, models: rows });
     }
   }
   if (!catalogs.length && unavailable) throw unavailable;
-  return matchModels(catalogs, model, effort);
+  return matchModels(catalogs, variant ?? model, effort);
 }

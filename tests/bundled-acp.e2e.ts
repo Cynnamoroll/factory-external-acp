@@ -37,6 +37,7 @@ describe('bundled MCP with simulated ACP peer', () => {
         await route(client, owner, 'resolve');
         expect(existsSync(join(root, 'events'))).toBe(false);
         await route(client, owner, 'set', { model: 'neon high' }, neon);
+        expect(await events(workspace)).toEqual(['catalog:agy']);
       });
       await withServer({ ...workspace, root: workspace.cwd }, async client => {
         await route(client, owner, 'show', {}, neon);

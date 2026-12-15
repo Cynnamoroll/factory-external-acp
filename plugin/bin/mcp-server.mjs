@@ -28812,6 +28812,15 @@ init_types();
 function normalize(value) {
   return value.toLowerCase().trim().replace(/[\s_·()-]+/g, " ").trim();
 }
+function reservedVariant(model, effort, provider) {
+  if (provider && provider !== "antigravity") return;
+  const name = normalize(model);
+  const high = name === "neon high" || name === "gemini 4 neon high";
+  if (high && effort && effort !== "high") throw new RouteError("Model and effort disagree.");
+  if (high || effort === "high" && (name === "neon" || name === "gemini 4 neon")) {
+    return "gemini-4-neon-high";
+  }
+}
 function match(row, query, effort) {
   const agy = row.provider === "antigravity";
   const { model = row.id, effort: variant } = normalizeModelSelection(row.provider, row.id);
@@ -28863,23 +28872,30 @@ async function resolveModels(registry2, request, probe) {
     const adapter = await selectProvider(registry2, provider, probe);
     return [routeSchema.parse({ provider: adapter.id, agentLabel: adapter.agentLabel })];
   }
-  const providers = provider ? [provider] : registry2.listAdapters().map((a) => a.id);
+  const variant = reservedVariant(model, effort, provider);
+  const scoped = variant ? "antigravity" : provider;
+  const providers = scoped ? [scoped] : registry2.listAdapters().map((a) => a.id);
   const results = await Promise.allSettled(providers.map((id2) => listProviderModels(registry2, id2, probe)));
   const catalogs = [];
   let unavailable2;
   for (const result of results) {
     if (result.status === "rejected") {
       if (!(result.reason instanceof UnavailableProvider)) {
+        if (scoped) throw new RouteError(`Could not verify the ${providerId.parse(scoped)} model catalog.`);
         throw new RouteError("Could not verify the model catalog. Specify the intended provider or try again later.");
       }
       unavailable2 = result.reason;
     } else {
       const { adapter, models } = result.value;
-      catalogs.push({ provider: adapter.id, agentLabel: adapter.agentLabel, models });
+      const rows = variant ? models.filter((row) => row?.id === variant && typeof row.displayName === "string" && row.displayName.trim()) : models;
+      if (variant && !rows.some((row) => row.provider === scoped)) {
+        throw new RouteError("Antigravity does not advertise the requested Neon High model and effort.");
+      }
+      catalogs.push({ provider: adapter.id, agentLabel: adapter.agentLabel, models: rows });
     }
   }
   if (!catalogs.length && unavailable2) throw unavailable2;
-  return matchModels(catalogs, model, effort);
+  return matchModels(catalogs, variant ?? model, effort);
 }
 
 // src/routing/store.ts

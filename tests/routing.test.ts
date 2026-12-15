@@ -752,6 +752,93 @@ it('retains the direct-owner human path on an unassigned task and restores its i
   assert.deepEqual(decisions, ['allow_once', 'allow_once']);
 });
 
+it('reserves only Neon High for a verified Antigravity catalog through handoff', async t => {
+  const { registry, route, queries, call, request, calls } = await fixture(t);
+  for (const provider of ['grok', 'codex']) {
+    registry.get(provider).listModels = async () => {
+      queries.push(provider);
+      throw new Error('PRIVATE CATALOG');
+    };
+  }
+  for (const selection of [
+    { model: 'Neon High' }, { model: 'neon-high' }, { model: 'Gemini 4 Neon · High' },
+    { model: 'gemini-4-neon-high' }, { model: 'neon', effort: 'high' },
+    { model: 'gemini-4-neon', effort: 'high' }, { model: 'NEON_(HIGH)', effort: 'high' },
+  ]) {
+    assert.deepEqual(await route('set', selection), { status: 'selected', route: neon });
+    assert.deepEqual(queries.splice(0), ['antigravity']);
+  }
+  const bound = await route('resolve', { workstreamTaskId: task });
+  assert.deepEqual(bound.route, neon);
+  assert.deepEqual(queries.splice(0), ['antigravity']);
+  const run = () => call('harness_run', { ...request, handoff: bound.handoff });
+  assert.equal((await run()).status, 'success');
+  assert.deepEqual(queries.splice(0), ['antigravity']);
+  assert.equal((await run()).status, 'error');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.model, neon.model);
+  assert.equal(calls[0]?.effort, 'high');
+  for (const model of ['Neon High', 'gemini-4-neon-high']) {
+    assert.match((await route('set', { model, effort: 'xhigh' })).error, /disagree/);
+  }
+  assert.deepEqual(queries, []);
+  assert.deepEqual((await route('show')).route, neon);
+  for (const model of ['neon', 'Neon XHigh', 'Orchestrator Neon', 'Gemini 4 Neon Extra']) {
+    assert.match((await route('resolve', { model })).error, /Could not verify the model catalog/);
+    assert.deepEqual(queries.splice(0).sort(), ['antigravity', 'codex', 'grok']);
+  }
+});
+
+it('revalidates the exact High ID even when the saved base name is advertised by an impostor', async t => {
+  const { route, models, queries } = await fixture(t);
+  assert.deepEqual((await route('set', { model: 'neon high' })).route, neon);
+  for (const row of [
+    { provider: 'antigravity', id: 'gemini-4-neon-high', displayName: ' ' },
+    { provider: 'codex', id: 'gemini-4-neon-high', displayName: 'Neon High' },
+    { provider: 'antigravity', id: 'other-high', displayName: 'gemini-4-neon' },
+  ]) {
+    models[0]!.models = [row];
+    const failed = await route('resolve', { workstreamTaskId: task });
+    assert.equal(failed.status, 'error');
+    assert.equal(failed.handoff, undefined);
+    assert.deepEqual((await route('show')).route, neon);
+  }
+  assert.deepEqual(queries, Array(4).fill('antigravity'));
+});
+
+it('never substitutes another advertised High model or overwrites a preference on failure', async t => {
+  const { registry, models, available, route, queries, request, call, calls } = await fixture(t);
+  models[1]!.models.push({ provider: 'grok', id: 'neon-high', displayName: 'Neon High' });
+  const selection = { model: 'neon-high' };
+  assert.deepEqual((await route('resolve', selection)).route, neon);
+  assert.deepEqual(queries.splice(0), ['antigravity']);
+  const explicit = await route('set', { ...selection, provider: 'grok' });
+  assert.equal(explicit.route.provider, 'grok');
+  assert.deepEqual(queries.splice(0), ['grok']);
+  const bound = await route('resolve', { ...selection, workstreamTaskId: task });
+  assert.deepEqual(bound.route, neon);
+  models[0]!.models = [
+    ...models[0]!.models.filter(row => row.id !== 'gemini-4-neon-high'),
+    { provider: 'antigravity', id: 'gemini-5-neon-high', displayName: 'Gemini 4 Neon · High' },
+  ];
+  for (const model of ['Neon High', 'Gemini 4 Neon · High', 'gemini-4-neon-high']) {
+    assert.equal((await route('set', { model })).status, 'error');
+  }
+  assert.equal((await call('harness_run', { ...request, handoff: bound.handoff })).status, 'error');
+  assert.deepEqual(calls, []);
+  available.delete('agy');
+  assert.equal((await route('set', selection)).error, 'Available ACP harnesses: [Grok], [Codex].');
+  available.add('agy');
+  registry.get('antigravity').listModels = async () => { throw new Error('PRIVATE CATALOG'); };
+  for (const provider of [undefined, 'antigravity']) {
+    const failure = await route('set', { ...selection, provider });
+    assert.equal(failure.status, 'error');
+    assert.match(failure.error, /antigravity/i);
+    assert.doesNotMatch(JSON.stringify(failure), /PRIVATE/);
+  }
+  assert.deepEqual((await route('show')).route, explicit.route);
+});
+
 it('resolves on demand only; one-off, ambiguity, provider failure and stale catalogs never replace the default', async t => {
   const { route, call, models, queries, available, calls, connect } = await fixture(t);
   await call('harness_list', {});
@@ -759,7 +846,7 @@ it('resolves on demand only; one-off, ambiguity, provider failure and stale cata
   assert.equal((await route('resolve')).status, 'unset');
   assert.deepEqual(queries, []);
   assert.deepEqual(await route('set', { model: 'Neon high' }), { status: 'selected', route: neon });
-  assert.deepEqual(queries.splice(0).sort(), ['antigravity', 'codex', 'grok']);
+  assert.deepEqual(queries.splice(0), ['antigravity']);
   const fresh = await connect();
   assert.deepEqual((await fresh.route('show')).route, neon);
   assert.deepEqual(queries, []);
@@ -771,9 +858,11 @@ it('resolves on demand only; one-off, ambiguity, provider failure and stale cata
   assert.deepEqual(visible[0].supportedEfforts, ['low', 'high']);
   assert.equal(visible[0].defaultEffort, 'low');
   assert.equal(visible[0].raw, undefined);
+  assert.deepEqual(queries.splice(0), ['codex']);
   models[1]!.models[0]!.displayName = 'Shared Display';
   models[2]!.models[0]!.displayName = 'Shared Display';
   const ambiguous = await route('set', { model: 'shared display' });
+  assert.deepEqual(queries.splice(0).sort(), ['antigravity', 'codex', 'grok']);
   assert.equal(ambiguous.status, 'ambiguous');
   assert.deepEqual(ambiguous.choices, [grok, codex]);
   assert.equal((await route('set', { model: 'grok-4.7', effort: 'high' })).status, 'error');
