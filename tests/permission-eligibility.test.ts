@@ -107,8 +107,12 @@ it('rejects sensitive paths, symlinks including collapsed traversal, and special
   await symlink(join(cwd, 'keep.txt'), join(cwd, 'inside-link'));
   for (const path of ['.env', '.env.local', '.git/config', '.ssh/config', '.npmrc', '.netrc',
     'credentials.json', '.git-credentials', 'my-secret.json', 'api_key.txt', 'private.key', 'id_ed25519', '../escape', 'outside/x', 'inside-link',
-    'outside/../keep.txt']) {
+    'outside/../keep.txt', '.git/new/file', '.ssh/new/file', '.env/new/file']) {
     assert.equal(isEligiblePermission({ ...base, kind: 'read', command: undefined, paths: [path] }), false, path);
+    assert.equal(isEligiblePermission({ ...base, kind: 'edit', command: undefined, paths: [path] }), false, path);
+  }
+  for (const path of ['newdir/file.ts', '.e2e/logs/nested/file.mjs']) {
+    assert.ok(isEligiblePermission({ ...base, kind: 'edit', command: undefined, paths: [path] }), path);
   }
   for (const command of ['rg --no-config guard inside-link', 'rg --no-config guard /dev/null', 'ls outside',
     'node --test outside/../tests/guard.test.ts']) {

@@ -9150,7 +9150,7 @@ ${stderr}`);
 // src/acp/antigravity-input.ts
 import { createHash } from "node:crypto";
 import { closeSync, constants as constants4, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute4, resolve as resolve3 } from "node:path";
+import { isAbsolute as isAbsolute4, join as join4, relative, resolve as resolve3, sep as sep2 } from "node:path";
 function fields2(input, allowed) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   const proto = Object.getPrototypeOf(input);
@@ -9322,13 +9322,39 @@ function editIdentity(cwd, edit, call) {
     if (!loaded || !verifyMultiCorrespondence(loaded.fileText, edit.edits, call?.content)) return;
     return loaded.identity;
   }
-  const path = resolve3(cwd, edit.path);
+  const root = resolve3(cwd);
+  const path = resolve3(root, edit.path);
   try {
     const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (file) return edit.replace && file.isFile() && file.nlink === 1n ? `file:${file.dev}:${file.ino}` : void 0;
     if (!edit.create) return;
-    const parent = lstatSync(dirname3(path), { bigint: true });
-    if (parent.isDirectory()) return `new:${parent.dev}:${parent.ino}`;
+    if (!isAbsolute4(cwd) || edit.path.split(/[\\/]/).includes("..")) return;
+    const rel = relative(root, path);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute4(rel)) return;
+    const rootStat = lstatSync(root, { bigint: true });
+    if (!rootStat.isDirectory()) return;
+    const ancestors = [`${rootStat.dev}:${rootStat.ino}`];
+    const parentSegments = rel.split(sep2).slice(0, -1);
+    const missing2 = [];
+    let current2 = root;
+    for (const segment of parentSegments) {
+      current2 = join4(current2, segment);
+      const entry = lstatSync(current2, { bigint: true, throwIfNoEntry: false });
+      if (missing2.length) {
+        if (entry !== void 0) return;
+        missing2.push(segment);
+        continue;
+      }
+      if (entry === void 0) {
+        missing2.push(segment);
+        continue;
+      }
+      if (!entry.isDirectory()) return;
+      ancestors.push(`${entry.dev}:${entry.ino}`);
+    }
+    if (lstatSync(path, { bigint: true, throwIfNoEntry: false }) !== void 0) return;
+    const chain = ancestors.join("/");
+    return missing2.length ? `new:${chain}:missing:${JSON.stringify(missing2)}` : `new:${chain}`;
   } catch {
     return;
   }
@@ -9367,14 +9393,14 @@ var init_antigravity_input = __esm({
 // src/acp/permissions.ts
 import { randomUUID } from "node:crypto";
 import { lstatSync as lstatSync2, realpathSync as realpathSync3 } from "node:fs";
-import { isAbsolute as isAbsolute5, join as join4, relative, resolve as resolve4, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute5, join as join5, relative as relative2, resolve as resolve4, sep as sep3 } from "node:path";
 function isSafeDeniedLabel(value) {
   return typeof value === "string" && /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
 function workspaceRelative(cwd, path) {
   if (!path || path.length > 4096 || controls.test(path) || path.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return;
-  const rel = relative(cwd, resolve4(cwd, path));
-  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute5(rel)) return;
+  const rel = relative2(cwd, resolve4(cwd, path));
+  if (rel === ".." || rel.startsWith(`..${sep3}`) || isAbsolute5(rel)) return;
   return rel;
 }
 function safePath(cwd, path, rootRead = false) {
@@ -9384,8 +9410,8 @@ function safePath(cwd, path, rootRead = false) {
   try {
     if (realpathSync3(cwd) !== cwd) return false;
     if (!rel) return rootRead && lstatSync2(cwd).isDirectory();
-    for (const part of rel.split(sep2)) {
-      current2 = join4(current2, part);
+    for (const part of rel.split(sep3)) {
+      current2 = join5(current2, part);
       if (lstatSync2(current2, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
     }
     return true;
@@ -10179,7 +10205,7 @@ var init_acp3 = __esm({
 
 // src/cli/main.ts
 import { accessSync as accessSync5, constants as constants6, realpathSync as realpathSync4 } from "node:fs";
-import { delimiter as delimiter7, join as join12, resolve as resolve8 } from "node:path";
+import { delimiter as delimiter7, join as join13, resolve as resolve8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/adapters/registry.ts
@@ -11100,7 +11126,7 @@ function validateDroidCommitCommand(command) {
 import { createHash as createHash2 } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter as delimiter4, join as join5 } from "node:path";
+import { delimiter as delimiter4, join as join6 } from "node:path";
 var SAFE_PROBE = "factory-safe-probe";
 function buildShimScript(params) {
   const knownCommands = /* @__PURE__ */ new Set([...BLOCKED_GIT_SUBCOMMANDS, "config", SAFE_PROBE]);
@@ -11272,11 +11298,11 @@ process.exit(res.status ?? 0);
 }
 async function createGitGuardShim(options = {}) {
   const rootDir = await mkdtemp(
-    join5(tmpdir(), options.tempDirPrefix ?? "fbe-git-guard-")
+    join6(tmpdir(), options.tempDirPrefix ?? "fbe-git-guard-")
   );
-  const binDir = join5(rootDir, "bin");
-  const shimPath = join5(binDir, "git");
-  const auditLogPath = join5(rootDir, "blocked-git.jsonl");
+  const binDir = join6(rootDir, "bin");
+  const shimPath = join6(binDir, "git");
+  const auditLogPath = join6(rootDir, "blocked-git.jsonl");
   const { mkdir: mkdir3 } = await import("node:fs/promises");
   await mkdir3(binDir, { recursive: true });
   const script = buildShimScript({
@@ -11344,7 +11370,7 @@ async function withGitGuard(fn, options) {
 import { execFile as execFile5 } from "node:child_process";
 import { createHash as createHash3 } from "node:crypto";
 import { accessSync as accessSync4, constants as constants5 } from "node:fs";
-import { delimiter as delimiter5, join as join6 } from "node:path";
+import { delimiter as delimiter5, join as join7 } from "node:path";
 import { promisify as promisify4 } from "node:util";
 var execFileAsync = promisify4(execFile5);
 function resolveRealGitBinary() {
@@ -11352,7 +11378,7 @@ function resolveRealGitBinary() {
   for (const dir of pathEntries) {
     if (!dir) continue;
     if (dir.includes("fbe-git-guard-")) continue;
-    const candidate = join6(dir, "git");
+    const candidate = join7(dir, "git");
     try {
       accessSync4(candidate, constants5.X_OK);
       return candidate;
@@ -11643,7 +11669,7 @@ import {
   writeFile as writeFile2
 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 // node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/external.js
@@ -15915,7 +15941,7 @@ function resolveDefaultRunStoreDir() {
   if (fromPluginData) {
     return fromPluginData;
   }
-  return join7(homedir2(), ".factory", "data", "factory-byok-extended");
+  return join8(homedir2(), ".factory", "data", "factory-byok-extended");
 }
 var RunStore = class {
   baseDir;
@@ -15923,16 +15949,16 @@ var RunStore = class {
   logsDir;
   constructor(options = {}) {
     this.baseDir = options.baseDir ?? resolveDefaultRunStoreDir();
-    this.runsDir = join7(this.baseDir, "runs");
-    this.logsDir = join7(this.baseDir, "logs");
+    this.runsDir = join8(this.baseDir, "runs");
+    this.logsDir = join8(this.baseDir, "logs");
   }
   getRunPath(runId) {
     assertRunId(runId);
-    return join7(this.runsDir, `${runId}.json`);
+    return join8(this.runsDir, `${runId}.json`);
   }
   getLogPath(runId) {
     assertRunId(runId);
-    return join7(this.logsDir, `${runId}.jsonl`);
+    return join8(this.logsDir, `${runId}.jsonl`);
   }
   async ensureDirectories() {
     await Promise.all([
@@ -15981,7 +16007,7 @@ var RunStore = class {
     for (const file of entries) {
       if (!file.endsWith(".json")) continue;
       try {
-        const raw = await readFile2(join7(this.runsDir, file), "utf8");
+        const raw = await readFile2(join8(this.runsDir, file), "utf8");
         const record2 = parseRecord(raw, target);
         if (record2) records.push(record2);
       } catch {
@@ -16093,10 +16119,10 @@ var RunStore = class {
   }
   async claim(identity, conflict, deadline = 0) {
     const key = createHash5("sha256").update(JSON.stringify(identity)).digest("hex");
-    const dir = join7(this.baseDir, "turns", key);
+    const dir = join8(this.baseDir, "turns", key);
     await mkdir(dir, { recursive: true, mode: 448 });
     const ticket = `${process.pid}-${randomUUID2()}`;
-    const path = join7(dir, ticket);
+    const path = join8(dir, ticket);
     await writeFile2(path, "", { flag: "wx", mode: 384 });
     const release = () => unlink(path);
     try {
@@ -16143,7 +16169,7 @@ init_types();
 
 // src/routing/switch-store.ts
 import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 init_types();
 
 // src/routing/schema.ts
@@ -16176,7 +16202,7 @@ var RouteError = class extends Error {
 
 // src/routing/store.ts
 import { lstat, mkdir as mkdir2, readFile as readFile3, readdir as readdir2, realpath as realpath2, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute8, join as join8, resolve as resolve7 } from "node:path";
+import { isAbsolute as isAbsolute8, join as join9, resolve as resolve7 } from "node:path";
 var snapshot2 = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var selection = snapshot2.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot2.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
@@ -16193,7 +16219,7 @@ async function privateDirectory(root, segments, create = false) {
   try {
     if (await realpath2(path) !== path) throw storageError();
     for (const segment of ["", ...segments]) {
-      path = join8(path, segment);
+      path = join9(path, segment);
       if (create && segment) await mkdir2(path, { recursive: true, mode: 448 });
       const stat = await lstat(path);
       if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & (segment ? 63 : 18)) {
@@ -16239,7 +16265,7 @@ var bindingKey = (target, scope) => digest2(
 );
 async function switchSnapshot(baseDir, target, scope) {
   const dir = await privateDirectory(baseDir, ["switches"]);
-  const saved = dir ? await load(join9(dir, `${threadKey(target)}.json`), metadata) : null;
+  const saved = dir ? await load(join10(dir, `${threadKey(target)}.json`), metadata) : null;
   if (saved && scope && saved.binding !== bindingKey(target, scope)) {
     throw new RouteError("The pending selection belongs to a different Workstream binding.");
   }
@@ -16261,7 +16287,7 @@ async function readSwitchPending(baseDir, target, scope, ingress) {
 // src/runner/changes.ts
 import { execFile as execFile6 } from "node:child_process";
 import { lstat as lstat2 } from "node:fs/promises";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 import { promisify as promisify5 } from "node:util";
 var git = promisify5(execFile6);
 async function snapshotChanges(root) {
@@ -16280,7 +16306,7 @@ async function snapshotChanges(root) {
       const path = /^(?:1 (?:\S+ ){7}|u (?:\S+ ){9}|\? )(.+)$/s.exec(entry)?.[1];
       if (!path || path.includes("\uFFFD")) return;
       try {
-        const stat = await lstat2(join10(root, path), { bigint: true });
+        const stat = await lstat2(join11(root, path), { bigint: true });
         state.set(path, `${entry}:${stat.ino}:${stat.mtimeNs}:${stat.size}:${stat.mode}`);
       } catch (error2) {
         if (error2.code !== "ENOENT") throw error2;
@@ -16779,7 +16805,7 @@ import { realpath as realpath4 } from "node:fs/promises";
 import { execFile as execFile7 } from "node:child_process";
 import { mkdtemp as mkdtemp2, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 var RevisionConflictError = class extends Error {
   spaceId;
   path;
@@ -16985,8 +17011,8 @@ async function getSpaceDoc(spaceId, path, options = {}) {
   };
 }
 async function writeSpaceDoc(spaceId, path, content, optimistic, options = {}) {
-  const tempDir = await mkdtemp2(join11(tmpdir2(), "fbe-space-doc-"));
-  const tempFile = join11(tempDir, "payload.txt");
+  const tempDir = await mkdtemp2(join12(tmpdir2(), "fbe-space-doc-"));
+  const tempFile = join12(tempDir, "payload.txt");
   try {
     await writeFile4(tempFile, content, "utf8");
     const args = ["doc", "write", spaceId, path, "--file", tempFile];
@@ -17537,7 +17563,7 @@ function findBinaryOnPath(name) {
   const pathVal = process.env.PATH ?? "";
   for (const dir of pathVal.split(delimiter7)) {
     if (!dir) continue;
-    const candidate = join12(dir, name);
+    const candidate = join13(dir, name);
     try {
       accessSync5(candidate, constants6.X_OK);
       return candidate;
