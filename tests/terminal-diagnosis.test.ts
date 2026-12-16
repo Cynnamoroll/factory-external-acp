@@ -303,7 +303,186 @@ console.log(replies[command]);`, { mode: 0o700 });
     { 'diff-tree --no-commit-id --no-renames -r --raw HEAD': diff + '\n:100644 100644 a b M\t.github/workflows/ci.yml' }]) {
     assert.deepEqual(run(preview, overrides), { next: 'stop' });
   }
-  assert.deepEqual(run(preview), { next: 'native_pr_preview', origin, branch, base: 'main' });
+  assert.deepEqual(run(preview), { next: 'open_pr', origin, branch, base: 'main' });
   assert.deepEqual(run(preview), { next: 'stop' });
   await assert.rejects(readFile(join(cwd, 'unexpected')), { code: 'ENOENT' });
+});
+
+test('maintenance guard accepts valid issue slugs, rejects invalid slugs, and enforces allowed PR paths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'maintenance-broad-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = join(import.meta.dirname, '../plugin/skills/external-harness/scripts/maintenance.mjs');
+  const base = 'b'.repeat(40);
+  const origin = 'https://github.com/Cynnamoroll/factory-external-acp.git';
+  const data = join(root, 'data');
+  const cwd = join(root, 'clone');
+  await mkdir(data, { mode: 0o700 });
+  await mkdir(join(cwd, '.git'), { recursive: true });
+  const intake = { owner: true, authorized: true, linked: true, redeemed: true, audit: true, isolated: true,
+    currentBase: true, noRelatedPR: true, originalTurn: true };
+  const checks = { ...intake, regression: true, minimal: true, typecheck: true, build: true, offline: true,
+    review: true, gitAudit: true, signature: true };
+  const baseReplies = {
+    'rev-parse --show-toplevel': cwd, remote: 'origin', 'remote get-url --all origin': origin,
+    'remote get-url --push --all origin': origin, 'status --porcelain --untracked-files=all': '',
+    'rev-parse --verify refs/remotes/origin/main': base, 'branch --show-current': 'main',
+    'rev-parse HEAD': base, 'log -1 --format=%P': base,
+    'cat-file commit HEAD': 'tree abc\ngpgsig -----BEGIN SSH SIGNATURE-----\n synthetic\n\nsubject',
+  };
+  await writeFile(join(root, 'git'), `#!${process.execPath}
+const fs = require('node:fs');
+const replies = JSON.parse(process.env.REPLIES);
+const command = process.argv.slice(3).join(' ');
+if (process.argv[2] !== '--no-optional-locks' || !Object.hasOwn(replies, command)) {
+  fs.writeFileSync('unexpected', 'attempt'); process.exit(2);
+}
+console.log(replies[command]);`, { mode: 0o700 });
+  const run = (input: object, overrides: Record<string, string> = {}) => JSON.parse(execFileSync(process.execPath, [script, data], {
+    input: JSON.stringify(input), env: { PATH: root, REPLIES: JSON.stringify({ ...baseReplies, ...overrides }) },
+    cwd, encoding: 'utf8',
+  }));
+
+  for (const [issue, expectedBranch] of [
+    ['path_unsafe', 'droid/acp-path-unsafe-' + base.slice(0, 12)],
+    ['edit_identity_missing_parent', 'droid/acp-edit-identity-missing-parent-' + base.slice(0, 12)],
+  ] as const) {
+    assert.deepEqual(run({ stage: 'reproduce', issue, checks: intake }), { next: 'offline_regression', branch: expectedBranch });
+    assert.deepEqual(run({ stage: 'reproduce', issue, checks: intake }), { next: 'stop' });
+  }
+
+  for (const invalid of [
+    '../escape', 'UPPER', 'bad slug', '', 'a'.repeat(49),
+    'nested/slug', 'a', '-leading', '_leading', '1leading', null, 123,
+  ]) {
+    assert.deepEqual(run({ stage: 'reproduce', issue: invalid, checks: intake }), { next: 'stop' }, String(invalid));
+  }
+
+  const pathBranch = 'droid/acp-path-unsafe-' + base.slice(0, 12);
+  const validCoreDiff = [
+    ':100644 100644 a b M\tsrc/acp/permissions.ts',
+    ':100644 100644 a b M\tsrc/runner/index.ts',
+    ':100644 100644 a b M\tplugin/skills/external-harness/SKILL.md',
+    ':100644 100644 a b M\tplugin/skills/external-harness/maintenance.md',
+    ':100644 100644 a b M\tplugin/skills/external-harness/scripts/maintenance.mjs',
+    ':100644 100644 a b M\tdocs/reference.md',
+    ':100755 100755 a b M\tplugin/bin/cli.mjs',
+    ':100755 100755 a b M\tplugin/bin/mcp-server.mjs',
+    ':000000 100644 0 c A\ttests/acp/path-unsafe.test.ts',
+  ].join('\n');
+
+  for (const badDiff of [
+    validCoreDiff + '\n:100644 100644 a b M\t.github/workflows/ci.yml',
+    validCoreDiff + '\n:100644 100644 a b M\tpackage.json',
+    validCoreDiff + '\n:100644 100644 a b M\tpnpm-lock.yaml',
+    validCoreDiff + '\n:000000 100644 0 c A\t.env',
+    validCoreDiff + '\n:000000 100644 0 c A\tplugin/skills/external-harness/.env',
+    validCoreDiff + '\n:000000 100644 0 c A\tplugin/skills/external-harness/secret.key',
+    validCoreDiff + '\n:100644 100644 a b M\tsrc/../package.json',
+    validCoreDiff + '\n:100644 100644 a b M\tdocs/nested/guide.md',
+    validCoreDiff + '\n:100644 100644 a b M\tCHANGELOG.md',
+    ':100644 100644 a b M\tsrc/acp/permissions.ts\n:000000 100644 0 c A\ttests/acp/path-unsafe.test.ts',
+    ':000000 100644 0 c A\ttests/only.test.ts',
+    ':100644 100644 a b M\tsrc/acp/permissions.ts',
+    [...Array.from({ length: 19 }, (_, i) => `:100644 100644 a b M\tsrc/file-${i}.ts`),
+      ':100755 100755 a b M\tplugin/bin/mcp-server.mjs',
+      ':000000 100644 0 c A\ttests/cap.test.ts'].join('\n'),
+  ]) {
+    assert.deepEqual(
+      run({ stage: 'pr', issue: 'path_unsafe', checks }, {
+        'branch --show-current': pathBranch,
+        'diff-tree --no-commit-id --no-renames -r --raw HEAD': badDiff,
+      }),
+      { next: 'stop' },
+      badDiff,
+    );
+  }
+
+  assert.deepEqual(
+    run({ stage: 'pr', issue: 'path_unsafe', checks }, {
+      'branch --show-current': pathBranch,
+      'diff-tree --no-commit-id --no-renames -r --raw HEAD': validCoreDiff,
+    }),
+    { next: 'open_pr', origin, branch: pathBranch, base: 'main' },
+  );
+
+  const skillBranch = 'droid/acp-edit-identity-missing-parent-' + base.slice(0, 12);
+  const skillDocDiff = [
+    ':100644 100644 a b M\tplugin/skills/external-harness/SKILL.md',
+    ':100644 100644 a b M\tplugin/skills/external-harness/maintenance.md',
+    ':100644 100644 a b M\tdocs/reference.md',
+    ':100644 100644 a b M\ttests/terminal-diagnosis.test.ts',
+  ].join('\n');
+  assert.deepEqual(
+    run({ stage: 'pr', issue: 'edit_identity_missing_parent', checks }, {
+      'branch --show-current': skillBranch,
+      'diff-tree --no-commit-id --no-renames -r --raw HEAD': skillDocDiff,
+    }),
+    { next: 'open_pr', origin, branch: skillBranch, base: 'main' },
+  );
+
+  await assert.rejects(readFile(join(cwd, 'unexpected')), { code: 'ENOENT' });
+});
+
+test('proactive maintenance skill, runbook, and reference document autonomous PR repair without extra prompts', async () => {
+  const [skill, runbook, reference] = await Promise.all([
+    readFile(join(import.meta.dirname, '../plugin/skills/external-harness/SKILL.md'), 'utf8'),
+    readFile(join(import.meta.dirname, '../plugin/skills/external-harness/maintenance.md'), 'utf8'),
+    readFile(join(import.meta.dirname, '../docs/reference.md'), 'utf8'),
+  ]);
+
+  assert.doesNotMatch(skill, /Only under separate explicit human authorization/i);
+  for (const term of [
+    'ACP diagnosis notice or reproducible plugin defect',
+    'directly observe a reproducible plugin defect',
+    'proactively',
+    'in parallel',
+    'https://github.com/Cynnamoroll/factory-external-acp.git',
+    'origin/main',
+    'failing offline unit/contract test',
+    'pnpm typecheck',
+    'pnpm build',
+    'pnpm test',
+    'harness_audit_git',
+    'SSH-signed commit',
+    'never push directly to `main`, never force-push',
+    'open one clean PR upstream',
+    'report the PR link concisely',
+    'safe denials of genuinely unsafe actions are not defects',
+    "customer's workspace",
+    'installed plugin cache',
+  ]) {
+    assert.ok(skill.includes(term), `SKILL.md missing: ${term}`);
+  }
+
+  assert.doesNotMatch(runbook, /Require explicit human authorization|Without it, \*\*stop\*\* without prompting|native_pr_preview/i);
+  for (const term of [
+    'proactive autonomous repair in parallel',
+    'directly observe a reproducible plugin defect',
+    '/^[a-z][a-z0-9_-]{1,47}$/',
+    'https://github.com/Cynnamoroll/factory-external-acp.git',
+    'origin/main',
+    'offline_regression',
+    'pnpm typecheck',
+    'pnpm build',
+    'pnpm test',
+    'harness_audit_git',
+    'Co-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.github.com>',
+    '"next": "open_pr"',
+    'never push directly to `main`, never force-push',
+    'report the PR link',
+    'Safe denials of genuinely unsafe actions',
+  ]) {
+    assert.ok(runbook.includes(term), `maintenance.md missing: ${term}`);
+  }
+
+  assert.doesNotMatch(reference, /requires separate explicit authorization/i);
+  for (const term of [
+    'proactively in parallel',
+    'reproducible plugin defect',
+    '/^[a-z][a-z0-9_-]{1,47}$/',
+    'open_pr',
+    'safe denials of genuinely unsafe actions are not defects',
+  ]) {
+    assert.ok(reference.includes(term), `docs/reference.md missing: ${term}`);
+  }
 });

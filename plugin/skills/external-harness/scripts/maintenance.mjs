@@ -7,9 +7,11 @@ import { isDeepStrictEqual } from 'node:util';
 // Only a native owner may run this in an independently verified clone.
 // The ledger holds empty directories, never receipts or incident data.
 const origin = 'https://github.com/Cynnamoroll/factory-external-acp.git';
-const issues = ['file_content', 'file_location', 'file_shape', 'protocol_version', 'session_missing'];
+const issueSlug = /^[a-z][a-z0-9_-]{1,47}$/;
 const intake = ['owner', 'authorized', 'linked', 'redeemed', 'audit', 'isolated', 'currentBase', 'noRelatedPR', 'originalTurn'];
 const release = [...intake, 'regression', 'minimal', 'typecheck', 'build', 'offline', 'review', 'gitAudit', 'signature'];
+const allowedPath = /^(?:src\/(?:[a-zA-Z0-9][a-zA-Z0-9_-]*\/)*[a-zA-Z0-9][a-zA-Z0-9._-]*\.ts|tests\/(?:[a-zA-Z0-9][a-zA-Z0-9_-]*\/)*[a-zA-Z0-9][a-zA-Z0-9._-]*\.test\.ts|plugin\/skills\/external-harness\/(?:[a-zA-Z0-9][a-zA-Z0-9_-]*\/)*[a-zA-Z0-9][a-zA-Z0-9._-]*\.(?:md|mjs)|docs\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.md|plugin\/bin\/(?:cli|mcp-server)\.mjs)$/;
+const maxFiles = 20;
 
 function git(...args) {
   return execFileSync('git', ['--no-optional-locks', ...args], {
@@ -48,7 +50,7 @@ function reserve(issue, base, publish) {
 
 function plan(input) {
   const issue = input?.issue;
-  if (!issues.includes(issue)) return;
+  if (typeof issue !== 'string' || !issueSlug.test(issue)) return;
   const publish = input?.stage === 'pr';
   const checks = Object.fromEntries((publish ? release : intake).map(key => [key, true]));
   if (!isDeepStrictEqual(input, { stage: publish ? 'pr' : 'reproduce', issue, checks })) return;
@@ -67,13 +69,15 @@ function plan(input) {
   if (git('log', '-1', '--format=%P') !== base ||
       !git('cat-file', 'commit', 'HEAD').split('\n\n', 1)[0].includes('\ngpgsig -----BEGIN SSH SIGNATURE-----\n')) return;
   const files = git('diff-tree', '--no-commit-id', '--no-renames', '-r', '--raw', 'HEAD').split('\n');
-  const paths = files.map(line => /^:(100644|100755) \1 [a-f0-9]+ [a-f0-9]+ M\t(.+)$/.exec(line)?.[2] ??
-    /^:000000 100644 [a-f0-9]+ [a-f0-9]+ A\t(tests\/[\w-]+\.test\.ts)$/.exec(line)?.[1]);
-  if (paths.length > 10 || paths.some(path => !path ||
-      !/^(?:src\/(?:acp|mcp)\/[\w-]+\.ts|tests\/[\w-]+\.test\.ts|plugin\/bin\/(?:cli|mcp-server)\.mjs)$/.test(path)) ||
-      !paths.some(path => path?.startsWith('src/')) || !paths.some(path => path?.startsWith('tests/')) ||
-      !paths.includes('plugin/bin/mcp-server.mjs')) return;
-  if (reserve(issue, base, true)) return { next: 'native_pr_preview', origin, branch, base: 'main' };
+  const paths = files.map(line => (
+    /^:(100644|100755) \1 [a-f0-9]+ [a-f0-9]+ M\t(.+)$/.exec(line) ??
+    /^:000000 (100644) [a-f0-9]+ [a-f0-9]+ A\t(.+)$/.exec(line)
+  )?.[2]);
+  if (paths.length === 0 || paths.length > maxFiles ||
+      paths.some(path => !path || path.includes('..') || !allowedPath.test(path)) ||
+      !paths.some(path => path.startsWith('tests/')) || !paths.some(path => !path.startsWith('tests/')) ||
+      (paths.some(path => path.startsWith('src/')) && !paths.some(path => path.startsWith('plugin/bin/')))) return;
+  if (reserve(issue, base, true)) return { next: 'open_pr', origin, branch, base: 'main' };
 }
 
 let result;
