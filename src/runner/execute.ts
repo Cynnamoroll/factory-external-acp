@@ -21,7 +21,7 @@ import { gitChange, summarizeAudit, summarizeEvent, summarizeTool } from './prog
 import { RunStore, type RunRecord, type StoredRunStatus, type SwitchHooks } from './run-store.js';
 import { selectionSchema } from './selection.js';
 import {
-  isPermissionDenialReason, permissionDiagnosticsOf, runSignalsOf,
+  isPermissionDenialReason, permissionDenialDetailOf, permissionDiagnosticsOf, runSignalsOf,
   type PermissionDiagnostic, type RunSignal,
 } from '../acp/diagnostics.js';
 
@@ -452,9 +452,15 @@ async function runTurn(
     durationMs: Date.now() - startedMs,
     usage: adapterResult.usage,
     toolCalls: adapterResult.toolCalls.map(summarizeTool),
-    deniedActions: adapterResult.deniedActions.map(({ reason }) => ({
-      action: 'Denied action', ...(isPermissionDenialReason(reason) && { reason }),
-    })),
+    deniedActions: adapterResult.deniedActions.map(({ action, reason, check, editShape }) => {
+      const safeReason = isPermissionDenialReason(reason) ? reason : undefined;
+      const detail = permissionDenialDetailOf(safeReason, { check, editShape }, action, { provider });
+      return {
+        action: 'Denied action',
+        ...(safeReason && { reason: safeReason }),
+        ...detail,
+      };
+    }),
     permissionDiagnostics: permissionDiagnosticsOf([
       ...diagnostics, ...(request.permissionDiagnostics?.() ?? []),
       ...adapterResult.deniedActions.map(action => action.reason),

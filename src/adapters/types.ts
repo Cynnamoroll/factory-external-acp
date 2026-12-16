@@ -1,4 +1,11 @@
-import type { FileContentEvidence, PermissionDenialReason, PermissionDiagnostic, RunSignal } from '../acp/diagnostics.js';
+import type {
+  FileContentEvidence,
+  PermissionDenialCheck,
+  PermissionDenialReason,
+  PermissionDiagnostic,
+  RunSignal,
+  UnrecognizedEditShape,
+} from '../acp/diagnostics.js';
 
 export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | (string & {});
 
@@ -125,6 +132,8 @@ export interface HarnessDeniedAction {
   action: string;
   displayName?: string;
   reason?: PermissionDenialReason;
+  check?: PermissionDenialCheck;
+  editShape?: UnrecognizedEditShape;
 }
 
 export type HarnessRunStatus =

@@ -11,6 +11,8 @@ droid plugin update factory-byok-extended@factory-byok-extended --scope user
 
 Check `droid plugin list --scope user` and `droid mcp list`. Start a fresh session.
 
+`harness_list` reports `serverSha256`, the SHA-256 digest of the loaded MCP server entry module captured once at startup (`null` if unavailable). A running server keeps reporting its startup digest even if the bundle is later replaced on disk. To run a clean public build parity check without private state, compare the installed `plugin/` file lists, file modes and SHA-256 hashes against the freshly built checkout, then call `harness_list` from a fresh session and confirm `serverSha256` matches the installed `plugin/bin/mcp-server.mjs` digest.
+
 ## Choosing an agent
 
 Discovery is offline and checks normal user-managed installations on Omarchy or PATH. Eligibility uses protocol and capability compatibility, not exact client-version pins. Older, newer and prerelease versions may qualify; the actual detected version is reported. Antigravity 1.5.29, unified Grok Build 2.0.15 and Codex 0.177.3 are historical validation baselines, not an allowlist. No automatic updates. Discovery checks command help, not account access or a live turn. ACP v1 and required session, model, effort and safety controls must still be verified before work. Only installed, ACP-ready providers appear. If none qualify, Droid says “No supported ACP harnesses are available.” It never defaults to Grok or Codex.
@@ -66,6 +68,8 @@ Report the observed stage and safe reason, not a guessed cause:
 Check partial edits and audits before deciding what to do next. If the cause is unknown, say so and ask how to proceed.
 
 For diagnostics, `deniedActions[].reason` identifies the gate that stopped an action. `review_not_approved` does not prove an explicit denial. `permissionDiagnostics` records permission-stage codes; `runSignals` separates observed provider, access, tool and synchronization outcomes. Empty fields are omitted. Use `permissionExpired` and `permissionReason` for expiry. Don't infer a command or cause from a stored action kind or reconstruct private request details.
+
+For Antigravity recognition and eligibility denials (`request_unrecognized` and `request_ineligible`), terminal MCP `deniedActions[]` and anonymized saved `deniedActions[]` (`action: "Denied action"`) may include an optional allowlisted `check` identifying the first failing validation step. Only when a non-cancelled Antigravity `edit` is denied for `request_unrecognized` with `check: "unrecognized_file_fields"`, an optional fixed opaque `editShape` code (`s0`–`s5`) classifies the key set without evaluating input values or text accessors. Review outcomes, cancellation, replay and other providers omit `check` and `editShape`; unknown, malformed or incompatible codes are filtered on output, save and reload while preserving legacy records. Live polling, aggregate `permissionDiagnostics`, `runSignals`, run-list summaries and activity logs remain aggregate-only without per-request `check` or `editShape` detail, and never emit raw field names, values, paths, commands, titles, wire IDs, prompts or edit text. Review policy, eligibility, authorization and privacy boundaries are unchanged.
 
 ## Integration
 

@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isSafeEffort, isSafeModelId, normalizeModelSelection } from '../adapters/types.js';
 import {
-  isPermissionDenialReason, permissionDiagnosticsOf, runSignalsOf,
+  isPermissionDenialReason, permissionDenialDetailOf, permissionDiagnosticsOf, runSignalsOf,
   type PermissionDiagnostic, type RunSignal,
 } from '../acp/diagnostics.js';
 import type {
@@ -124,6 +124,44 @@ function isLive(pid: number | undefined): boolean {
 
 type Lookup = ConversationTarget | WrapperScope;
 
+function sanitizeStoredDeniedAction(provider: string, entry: unknown): HarnessDeniedAction | null {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const raw = entry as Record<string, unknown>;
+  const originalAction = typeof raw.action === 'string' ? raw.action : false;
+  const reason = isPermissionDenialReason(raw.reason) ? raw.reason : undefined;
+  const detail = permissionDenialDetailOf(
+    reason,
+    { check: raw.check, editShape: raw.editShape },
+    originalAction,
+    { provider, allowAnonymizedAction: true },
+  );
+  return {
+    action: 'Denied action',
+    ...(reason && { reason }),
+    ...detail,
+  };
+}
+
+function sanitizeStoredDeniedActions(provider: string, entries: readonly unknown[]): HarnessDeniedAction[] {
+  return entries
+    .map((entry) => sanitizeStoredDeniedAction(provider, entry))
+    .filter((entry): entry is HarnessDeniedAction => entry !== null);
+}
+
+function normalizeStoredDeniedActions(record: RunRecord): RunRecord {
+  if (Array.isArray(record.deniedActions)) {
+    return {
+      ...record,
+      deniedActions: sanitizeStoredDeniedActions(record.provider, record.deniedActions),
+    };
+  }
+  if ('deniedActions' in record) {
+    const { deniedActions: _malformed, ...rest } = record;
+    return rest;
+  }
+  return record;
+}
+
 function parseRecord(raw: string, target?: Lookup): RunRecord | null {
   const record = JSON.parse(raw) as RunRecord;
   if (typeof record?.startedAt !== 'string' || typeof record.provider !== 'string') {
@@ -152,24 +190,20 @@ function parseRecord(raw: string, target?: Lookup): RunRecord | null {
   else delete record.permissionDiagnostics;
   if (signals) record.runSignals = signals;
   else delete record.runSignals;
-  if (Array.isArray(record.deniedActions)) {
-    for (const action of record.deniedActions) {
-      if (!isPermissionDenialReason(action.reason)) delete action.reason;
-    }
-  }
   // Older records fell back to the request when no model was confirmed.
   if (!record.initialSettings && record.model && !record.requestedModel && !record.requestedEffort && !record.effort) {
     record.requestedModel = record.model;
     delete record.model;
   }
-  if (record.protocol === 'acp' && record.status === 'running' && !isLive(record.ownerPid)) {
+  const normalized = normalizeStoredDeniedActions(record);
+  if (normalized.protocol === 'acp' && normalized.status === 'running' && !isLive(normalized.ownerPid)) {
     return {
-      ...record, status: 'error', changesVerified: false,
+      ...normalized, status: 'error', changesVerified: false,
       model: undefined, effort: undefined,
       error: 'Worker interrupted. Review the workspace before resuming the original conversation.',
     };
   }
-  return record;
+  return normalized;
 }
 
 export function resolveDefaultRunStoreDir(): string {
@@ -210,9 +244,10 @@ export class RunStore {
 
   public async saveRun(record: RunRecord): Promise<void> {
     await this.ensureDirectories();
-    const target = this.getRunPath(record.runId);
+    const sanitized = normalizeStoredDeniedActions(record);
+    const target = this.getRunPath(sanitized.runId);
     const tmp = `${target}.${randomUUID()}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    await writeFile(tmp, `${JSON.stringify(sanitized, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     await rename(tmp, target);
   }
 

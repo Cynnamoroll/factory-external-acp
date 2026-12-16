@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   chmod,
   copyFile,
   mkdtemp,
   readFile,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -139,7 +140,7 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
 
     try {
       await client.connect(transport);
-      assert.equal(client.getServerVersion()?.version, '0.5.4');
+      assert.equal(client.getServerVersion()?.version, '0.5.5');
 
       const toolsList = await client.listTools();
       const toolNames = toolsList.tools.map((t) => t.name).sort();
@@ -245,6 +246,288 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
     }
   });
 
+  it('exposes the startup SHA-256 of the loaded MCP server bundle in harness_list even after the bundle is replaced on disk', async (t) => {
+    const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-mcp-fingerprint-'));
+    const dataDir = await mkdtemp(join(tmpdir(), 'fbe-mcp-fingerprint-data-'));
+    const clients = new Set<Client>();
+    const closeClient = async (client: Client) => {
+      clients.delete(client);
+      await client.close();
+    };
+    t.after(async () => {
+      await Promise.allSettled([...clients].map((client) => client.close()));
+      clients.clear();
+      await Promise.all([
+        rm(isolatedDir, { recursive: true, force: true }),
+        rm(dataDir, { recursive: true, force: true }),
+      ]);
+    });
+
+    const bundledServerSrc = join(repoRoot, 'plugin', 'bin', 'mcp-server.mjs');
+    const bundledBytes = await readFile(bundledServerSrc);
+    const expectedBundledSha256 = createHash('sha256').update(bundledBytes).digest('hex');
+    assert.match(expectedBundledSha256, /^[0-9a-f]{64}$/);
+
+    const bin = await isolatedBinaries(isolatedDir);
+    const connectBundle = async (entryPath: string) => {
+      const client = new Client({ name: 'fbe-fingerprint-client', version: '0.1.0' });
+      clients.add(client);
+      await client.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: [entryPath],
+        cwd: isolatedDir,
+        env: { PATH: bin, DROID_PLUGIN_DATA: dataDir },
+        stderr: 'pipe',
+      }));
+      return client;
+    };
+    const fetchServerSha256 = async (client: Client) => {
+      const res = await client.callTool({ name: 'harness_list', arguments: {} });
+      assert.notEqual(res.isError, true);
+      const data = parseToolText(res);
+      return data.serverSha256;
+    };
+
+    const bundledClient = await connectBundle(bundledServerSrc);
+    assert.equal(await fetchServerSha256(bundledClient), expectedBundledSha256);
+    await closeClient(bundledClient);
+
+    const fixtureBundle = join(isolatedDir, 'mcp-server.mjs');
+    await copyFile(bundledServerSrc, fixtureBundle);
+    await chmod(fixtureBundle, 0o755);
+
+    const runningClient = await connectBundle(fixtureBundle);
+    assert.equal(await fetchServerSha256(runningClient), expectedBundledSha256);
+
+    const replacementBytes = Buffer.concat([bundledBytes, Buffer.from('\n// replaced fixture bundle\n')]);
+    const replacementStage = join(isolatedDir, 'mcp-server.next.mjs');
+    await writeFile(replacementStage, replacementBytes);
+    await chmod(replacementStage, 0o755);
+    await rename(replacementStage, fixtureBundle);
+
+    const replacedSha256 = createHash('sha256').update(await readFile(fixtureBundle)).digest('hex');
+    assert.notEqual(replacedSha256, expectedBundledSha256);
+    assert.equal(await fetchServerSha256(runningClient), expectedBundledSha256);
+
+    const restartedClient = await connectBundle(fixtureBundle);
+    assert.equal(await fetchServerSha256(restartedClient), replacedSha256);
+
+    const overwrittenBytes = Buffer.concat([replacementBytes, Buffer.from('// overwritten fixture bundle\n')]);
+    await writeFile(fixtureBundle, overwrittenBytes);
+    const overwrittenSha256 = createHash('sha256').update(await readFile(fixtureBundle)).digest('hex');
+    assert.notEqual(overwrittenSha256, replacedSha256);
+    assert.equal(await fetchServerSha256(runningClient), expectedBundledSha256);
+    assert.equal(await fetchServerSha256(restartedClient), replacedSha256);
+  });
+
+  it('routes multiple Antigravity denials through bundled plugin/bin/mcp-server.mjs across polling, final reply, status, records and activity logs without leaking request data', async (t) => {
+    const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-bundled-denials-'));
+    const dataDir = await mkdtemp(join(tmpdir(), 'fbe-bundled-denials-data-'));
+    const tempRepo = await createTempGitRepo();
+    const client = new Client({ name: 'fbe-bundled-denials-client', version: '0.1.0' });
+    t.after(async () => {
+      await client.close();
+      await Promise.all([
+        rm(isolatedDir, { recursive: true, force: true }),
+        rm(dataDir, { recursive: true, force: true }),
+        tempRepo.cleanup(),
+      ]);
+    });
+
+    const bundledServerSrc = join(repoRoot, 'plugin', 'bin', 'mcp-server.mjs');
+    const isolatedServerPath = join(isolatedDir, 'mcp-server.mjs');
+    await copyFile(bundledServerSrc, isolatedServerPath);
+    await chmod(isolatedServerPath, 0o755);
+
+    const bin = await isolatedBinaries(isolatedDir);
+    const agyPeer = `#!${process.execPath}
+const { createInterface } = require('node:readline');
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') { console.log('1.5.29'); process.exit(0); }
+if (args === 'acp --help') { console.log('Usage: agy acp [flags]'); process.exit(0); }
+if (args !== 'acp') process.exit(2);
+
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+const sessionId = 'session-synthetic-denials';
+const options = [
+  { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+  { optionId: 'reject-once', name: 'Reject once', kind: 'reject_once' },
+];
+const requests = [
+  {
+    id: 'perm-1',
+    toolCall: {
+      toolCallId: 'WIRE_CALL_SENTINEL_1',
+      kind: 'edit',
+      title: 'TITLE_SENTINEL_EDIT',
+      rawInput: { Path: 123, Content: 'EDIT_TEXT_SENTINEL' },
+    },
+  },
+  {
+    id: 'perm-2',
+    toolCall: {
+      toolCallId: 'WIRE_CALL_SENTINEL_2',
+      kind: 'execute',
+      title: 'TITLE_SENTINEL_CMD',
+      rawInput: { CommandLine: 'date CMD_SENTINEL_ARG' },
+    },
+  },
+  {
+    id: 'perm-3',
+    toolCall: {
+      toolCallId: 'WIRE_CALL_SENTINEL_3',
+      kind: 'execute',
+      title: 'TITLE_SENTINEL_PWD',
+      rawInput: { CommandLine: 'pwd' },
+    },
+  },
+];
+let promptId = null;
+let step = 0;
+
+function sendNext() {
+  if (step < requests.length) {
+    const req = requests[step++];
+    send({
+      jsonrpc: '2.0',
+      id: req.id,
+      method: 'session/request_permission',
+      params: { sessionId, toolCall: req.toolCall, options },
+    });
+    return;
+  }
+  if (promptId !== null) {
+    const id = promptId;
+    promptId = null;
+    send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+  }
+}
+
+createInterface({ input: process.stdin }).on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } },
+    });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId, configOptions: [] } });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    promptId = msg.id;
+    sendNext();
+    return;
+  }
+  if (msg.method === 'session/close') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+  if (msg.id && !msg.method) sendNext();
+});
+`;
+    await writeFile(join(bin, 'agy'), agyPeer, { mode: 0o700 });
+
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [isolatedServerPath],
+      cwd: isolatedDir,
+      env: { HOME: isolatedDir, PATH: bin, DROID_PLUGIN_DATA: dataDir },
+      stderr: 'pipe',
+    }));
+
+    const call = async (name: string, args: Record<string, unknown>) =>
+      parseToolText(await client.callTool({ name, arguments: args }));
+
+    const sentinelPattern =
+      /PROMPT_SENTINEL_TEXT|EDIT_TEXT_SENTINEL|TITLE_SENTINEL|CMD_SENTINEL_ARG|WIRE_CALL_SENTINEL|CommandLine|"Path"|"Content"/;
+    const detailCodePattern = /unrecognized_file_fields|ineligible_command_restriction|editShape|"s2"/;
+
+    // 1. Start interactive turn; first two denials occur before the 3rd request pauses for review.
+    const liveRun = await call('harness_run', {
+      provider: 'antigravity',
+      cwd: tempRepo.dir,
+      prompt: 'PROMPT_SENTINEL_TEXT',
+      interactive: true,
+      waitSeconds: 5,
+    });
+    assert.equal(liveRun.status, 'permission_required');
+    assert.deepEqual(liveRun.permissionDiagnostics, ['request_unrecognized', 'request_ineligible']);
+    assert.equal(liveRun.deniedActions, undefined);
+    assert.doesNotMatch(JSON.stringify(liveRun), detailCodePattern);
+    assert.doesNotMatch(JSON.stringify(liveRun), sentinelPattern);
+
+    const runId = String(liveRun.runId);
+    const livePoll = await call('harness_wait', { runId, waitSeconds: 0 });
+    assert.equal(livePoll.status, 'permission_required');
+    assert.deepEqual(livePoll.permissionDiagnostics, ['request_unrecognized', 'request_ineligible']);
+    assert.doesNotMatch(JSON.stringify(livePoll), detailCodePattern);
+    assert.doesNotMatch(JSON.stringify(livePoll), sentinelPattern);
+
+    const liveStatus = await call('harness_status', { runId });
+    assert.equal((liveStatus.run as Call).status, 'running');
+    assert.deepEqual((liveStatus.run as Call).permissionDiagnostics, ['request_unrecognized', 'request_ineligible']);
+    assert.doesNotMatch(JSON.stringify(liveStatus), detailCodePattern);
+    assert.doesNotMatch(JSON.stringify(liveStatus), sentinelPattern);
+
+    // 2. Decline the 3rd action so the turn finishes with all 3 denials.
+    const permission = liveRun.permission as Call;
+    const finalReply = await call('harness_decide', {
+      runId,
+      conversationId: permission.conversationId,
+      requestId: permission.requestId,
+      toolCallId: permission.toolCallId,
+      decision: 'deny',
+      waitSeconds: 5,
+    });
+    assert.equal(finalReply.status, 'denied');
+    assert.deepEqual(finalReply.deniedActions, [
+      { action: 'edit', reason: 'request_unrecognized', check: 'unrecognized_file_fields', editShape: 's2' },
+      { action: 'execute', reason: 'request_ineligible', check: 'ineligible_command_restriction' },
+      { action: 'execute', reason: 'review_not_approved' },
+    ]);
+    assert.ok(Array.isArray(finalReply.permissionDiagnostics));
+    assert.ok((finalReply.permissionDiagnostics as string[]).includes('request_unrecognized'));
+    assert.ok((finalReply.permissionDiagnostics as string[]).includes('request_ineligible'));
+    assert.ok((finalReply.permissionDiagnostics as string[]).includes('review_not_approved'));
+    assert.doesNotMatch(JSON.stringify(finalReply.permissionDiagnostics), detailCodePattern);
+    assert.doesNotMatch(JSON.stringify(finalReply.diagnosis), detailCodePattern);
+    assert.doesNotMatch(JSON.stringify([finalReply.deniedActions, finalReply.permissionDiagnostics, finalReply.diagnosis]), sentinelPattern);
+
+    // 3. Persisted single-run status exposes anonymized deniedActions; list status stays aggregate-only.
+    const persistedStatus = await call('harness_status', { runId });
+    const persistedRun = persistedStatus.run as Call;
+    assert.deepEqual(persistedRun.deniedActions, [
+      { action: 'Denied action', reason: 'request_unrecognized', check: 'unrecognized_file_fields', editShape: 's2' },
+      { action: 'Denied action', reason: 'request_ineligible', check: 'ineligible_command_restriction' },
+      { action: 'Denied action', reason: 'review_not_approved' },
+    ]);
+    assert.doesNotMatch(JSON.stringify(persistedRun.permissionDiagnostics), detailCodePattern);
+    assert.doesNotMatch(JSON.stringify(persistedStatus), sentinelPattern);
+
+    const statusList = await call('harness_status', {});
+    assert.equal(statusList.count, 1);
+    assert.equal(((statusList.runs as Call[])[0]!).deniedActions, undefined);
+    assert.doesNotMatch(JSON.stringify(statusList), detailCodePattern);
+    assert.doesNotMatch(JSON.stringify(statusList), sentinelPattern);
+
+    // 4. Persisted JSON record and JSONL activity log stay privacy-clean; activity log has no per-request detail.
+    const rawRecordText = await readFile(join(dataDir, 'runs', `${runId}.json`), 'utf8');
+    const rawRecord = JSON.parse(rawRecordText) as { deniedActions?: unknown; permissionDiagnostics?: unknown };
+    assert.deepEqual(rawRecord.deniedActions, persistedRun.deniedActions);
+    assert.doesNotMatch(JSON.stringify(rawRecord.permissionDiagnostics), detailCodePattern);
+    assert.doesNotMatch(rawRecordText, sentinelPattern);
+
+    const rawActivityLog = await readFile(join(dataDir, 'logs', `${runId}.jsonl`), 'utf8');
+    assert.ok(rawActivityLog.trim().length > 0);
+    assert.doesNotMatch(rawActivityLog, detailCodePattern);
+    assert.doesNotMatch(rawActivityLog, sentinelPattern);
+  });
+
   it('runs bundled plugin/bin/cli.mjs doctor and audit from /tmp with no node_modules', async () => {
     const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-cli-'));
     const dataDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-cli-data-'));
@@ -270,7 +553,7 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
         providers: Array<{ provider: string; approvalPolicy?: string }>;
         binaries: { git: string | null };
       };
-      assert.equal(doctorJson.version, '0.5.4');
+      assert.equal(doctorJson.version, '0.5.5');
       assert.ok(doctorJson.binaries.git);
       assert.deepEqual(doctorJson.providers.map(p => p.provider).sort(), ['antigravity', 'codex', 'grok']);
       assert.equal(doctorJson.providers.find(p => p.provider === 'codex')?.approvalPolicy, 'no-escalation');
@@ -389,6 +672,15 @@ function reply(snapshot: Call, decision = 'allow_once') {
 }
 
 describe('Factory MCP control', () => {
+  it('exposes the loaded server module SHA-256 in harness_list', async (t) => {
+    const { call } = await fixture(t);
+    const expected = createHash('sha256')
+      .update(await readFile(join(repoRoot, 'src', 'mcp', 'server.ts')))
+      .digest('hex');
+    const list = await call('harness_list', {});
+    assert.equal(list.serverSha256, expected);
+  });
+
   it('requires explicit sandbox protection for older ACP records with unknown flags', async (t) => {
     const { call, runStore, cwd, turns } = await fixture(t);
     await runStore.saveRun({

@@ -1,7 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import { adapterIssue, fileContentEvidence, permissionDiagnosticsOf, runSignalsOf, type Investigation } from '../acp/diagnostics.js';
+import {
+  adapterIssue,
+  fileContentEvidence,
+  permissionDenialDetailOf,
+  permissionDiagnosticsOf,
+  runSignalsOf,
+  type FileContentEvidence,
+  type Investigation,
+  type PermissionDenialCheck,
+} from '../acp/diagnostics.js';
 import type { WrapperScope } from '../routing/index.js';
 import type { RunnerExecutionResult } from '../runner/index.js';
+
+function terminalFileGateOf(check: PermissionDenialCheck | undefined): FileContentEvidence['gate'] | undefined {
+  if (check === 'unrecognized_file_fields') return 'file_shape';
+  if (check === 'unrecognized_preview') return 'file_content';
+  if (
+    check === 'unrecognized_location_count' ||
+    check === 'unrecognized_location_shape' ||
+    check === 'unrecognized_location_path' ||
+    check === 'unrecognized_location_line'
+  ) return 'file_location';
+  return;
+}
 
 function diagnose(result?: RunnerExecutionResult) {
   if (!result) return { issue: 'incomplete', next: 'stop_missing_audit' } as const;
@@ -15,8 +36,39 @@ function diagnose(result?: RunnerExecutionResult) {
     audit.branchBefore === audit.branchAfter && !audit.unauthorizedCommits.length && !audit.attributionFindings.length;
   if (status === 'success' && !violation && !signals.length && !permissions.length && !denied.length) return;
 
-  const file = record.provider === 'antigravity' && denied.length === 1 && denied[0]?.action === 'edit' &&
-    denied[0].reason === 'request_unrecognized' ? fileContentEvidence.safeParse(adapterResult.fileContent).data : undefined;
+  const singleAntigravityEdit = record.provider === 'antigravity' && denied.length === 1 &&
+    denied[0]?.action === 'edit' && denied[0].reason === 'request_unrecognized';
+  const denialDetail = singleAntigravityEdit
+    ? permissionDenialDetailOf(
+        denied[0]!.reason,
+        { check: denied[0]!.check, editShape: denied[0]!.editShape },
+        denied[0]!.action,
+        { provider: record.provider },
+      )
+    : undefined;
+  const verifiedGate = terminalFileGateOf(denialDetail?.check);
+  const rawFile = singleAntigravityEdit ? fileContentEvidence.safeParse(adapterResult.fileContent).data : undefined;
+  const eligibleReplacement = (
+    rawFile?.replacement === true &&
+    checked &&
+    !violation &&
+    !signals.length &&
+    (status === 'denied' || status === 'partial') &&
+    permissions.length === 1 &&
+    permissions[0] === 'request_unrecognized' &&
+    !rawFile.output &&
+    !rawFile.metadata &&
+    !rawFile.directory &&
+    rawFile.target === 'single' &&
+    rawFile.location !== 'conflicting' &&
+    (verifiedGate ?? rawFile.gate) === rawFile.gate &&
+    (rawFile.gate === 'file_content'
+      ? rawFile.preview === 'same_target_diff' && rawFile.location !== 'unsupported_line'
+      : rawFile.gate === 'file_location' && rawFile.location === 'unsupported_line' && rawFile.preview === 'absent')
+  );
+  const file: FileContentEvidence | undefined = rawFile
+    ? (eligibleReplacement ? rawFile : (({ replacement: _r, ...rest }) => rest)(rawFile))
+    : undefined;
   const facts = {
     permissions, signals, file,
     audit: violation ? 'blocked' : checked ? 'checked' : 'unknown',
@@ -35,7 +87,7 @@ function diagnose(result?: RunnerExecutionResult) {
   }
   if (signals.includes('tool_failed')) return { ...facts, issue: 'tool_failure', next: 'check_partial_work' };
   if (denied.length || permissions.length) {
-    return { ...facts, issue: file?.gate ?? 'permission', next: 'preserve_denial' };
+    return { ...facts, issue: verifiedGate ?? file?.gate ?? 'permission', next: 'preserve_denial' };
   }
   const problem = adapterIssue.safeParse(adapterResult.adapterIssue).data;
   if (status === 'error' && problem) return { ...facts, issue: problem, next: 'check_adapter_contract' };
@@ -72,7 +124,12 @@ function investigationProof(result: RunnerExecutionResult, proof: Diagnosis, sco
   if (file.gate === 'file_content'
     ? file.preview !== 'same_target_diff' || file.location === 'unsupported_line'
     : file.location !== 'unsupported_line' || file.preview !== 'absent') return;
-  return { provider, issue: file.gate, input: 'explicit', audit: 'checked' };
+  return {
+    provider,
+    issue: file.gate,
+    input: file.replacement ? 'replacement' : 'explicit',
+    audit: 'checked',
+  };
 }
 
 // Terminal replies are removed from the live map on delivery. Run IDs are listable;

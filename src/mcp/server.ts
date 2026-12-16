@@ -1,11 +1,12 @@
-import { realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { isSafeDeniedLabel } from '../acp/permissions.js';
-import { isPermissionDenialReason, runSignalsOf } from '../acp/diagnostics.js';
+import { isPermissionDenialReason, permissionDenialDetailOf, runSignalsOf } from '../acp/diagnostics.js';
 import { switchInput } from '../approval/actor.js';
 import { ApprovalPolicy, permissionRequest } from '../approval/index.js';
 import {
@@ -40,7 +41,17 @@ import { Turn } from './turn.js';
 import { TerminalDiagnoses } from './diagnosis.js';
 
 export const MCP_SERVER_NAME = 'factory-byok-extended';
-export const MCP_SERVER_VERSION = '0.5.4';
+export const MCP_SERVER_VERSION = '0.5.5';
+
+function readServerSha256(metaUrl: string): string | null {
+  try {
+    return createHash('sha256').update(readFileSync(fileURLToPath(metaUrl))).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+const SERVER_SHA256 = readServerSha256(import.meta.url);
 
 export interface HarnessMcpServerDependencies {
   registry?: HarnessRegistry;
@@ -69,12 +80,15 @@ function buildRunResponsePayload(
 ) {
   const { record, adapterResult, gitAudit } = result;
   const noEscalation = record.provider === 'codex';
-  const deniedActions = adapterResult.deniedActions.map(({ action, displayName, reason }) => {
+  const deniedActions = adapterResult.deniedActions.map(({ action, displayName, reason, check, editShape }) => {
     const eligible = ['execute', 'read', 'edit'].includes(action);
     const handoff = !noEscalation && !interactive && (result.status === 'denied' || result.status === 'partial');
+    const safeReason = isPermissionDenialReason(reason) ? reason : undefined;
+    const detail = permissionDenialDetailOf(safeReason, { check, editShape }, action, { provider: record.provider });
     return {
       action: eligible ? action : 'Denied action',
-      ...(isPermissionDenialReason(reason) && { reason }),
+      ...(safeReason && { reason: safeReason }),
+      ...detail,
       ...(handoff && action === 'execute' && isSafeDeniedLabel(displayName) ? { displayName } : {}),
     };
   });
@@ -357,6 +371,7 @@ export function createHarnessMcpServer(
     async () => {
       const providers = await inspectProviders(registry, probe);
       return jsonContent({
+        serverSha256: SERVER_SHA256,
         defaultProvider: providers.some(p => p.provider === DEFAULT_PROVIDER) ? DEFAULT_PROVIDER : null,
         providers,
         ...(!providers.length ? { message: NONE_AVAILABLE } : {}),

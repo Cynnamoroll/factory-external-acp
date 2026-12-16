@@ -9,7 +9,14 @@ import {
 } from '@agentclientprotocol/sdk/unstable';
 import { describe, expect, test } from 'e2e';
 import { checkPreviewFields } from '../src/acp/antigravity-input.js';
-import type { FileContentEvidence, PermissionDenialReason } from '../src/acp/diagnostics.js';
+import {
+  permissionDenialDetailOf,
+  type FileContentEvidence,
+  type PermissionDenialCheck,
+  type PermissionDenialDetail,
+  type PermissionDenialReason,
+  type UnrecognizedEditShape,
+} from '../src/acp/diagnostics.js';
 import { decidePermission, inspectFileContent } from '../src/acp/permissions.js';
 import { configure, launchArgs, matchesSettings } from '../src/acp/settings.js';
 import { AntigravityAdapter } from '../src/adapters/antigravity.js';
@@ -126,7 +133,22 @@ interface ProductionCheckMarker {
   kind: 'edit' | 'read' | 'execute' | 'absent' | 'other';
   reason: PermissionDenialReason | 'none';
   gate: FileContentEvidence['gate'] | 'none';
+  check: PermissionDenialCheck | 'none';
+  editShape: UnrecognizedEditShape | 'none';
+  categoryMatchesGate: boolean;
   file?: FileContentEvidence;
+}
+
+function expectedDiagnosticCategory(check: PermissionDenialCheck | undefined): FileContentEvidence['gate'] | undefined {
+  if (check === 'unrecognized_file_fields') return 'file_shape';
+  if (check === 'unrecognized_preview') return 'file_content';
+  if (
+    check === 'unrecognized_location_count' ||
+    check === 'unrecognized_location_shape' ||
+    check === 'unrecognized_location_path' ||
+    check === 'unrecognized_location_line'
+  ) return 'file_location';
+  return;
 }
 
 function clamp(n: number): number {
@@ -820,6 +842,7 @@ describe('Opt-in Antigravity multi-hunk permission schema probe (deny-before-mut
             }
             let deniedReason: PermissionDenialReason | undefined;
             let deniedGate: FileContentEvidence['gate'] | undefined;
+            let deniedDetail: PermissionDenialDetail | undefined;
             await decidePermission(
               params,
               {
@@ -839,19 +862,27 @@ describe('Opt-in Antigravity multi-hunk permission schema probe (deny-before-mut
               seen,
               undefined,
               adapter.id,
-              (reason, gate) => {
+              (reason, gate, detail) => {
                 deniedReason ??= reason;
                 deniedGate ??= gate;
+                deniedDetail ??= permissionDenialDetailOf(reason, detail, params.toolCall.kind, { provider: adapter.id });
               },
             );
             if (productionChecks.length < MAX_OBSERVED_FRAMES) {
               const file = deniedGate
                 ? inspectFileContent(params.toolCall, cwd, deniedGate)
                 : undefined;
+              const expectedCategory = expectedDiagnosticCategory(deniedDetail?.check);
+              const categoryMatchesGate = expectedCategory === undefined
+                ? true
+                : deniedGate === undefined || deniedGate === expectedCategory;
               productionChecks.push({
                 kind: classifyKind(params.toolCall.kind),
                 reason: deniedReason ?? 'none',
                 gate: deniedGate ?? 'none',
+                check: deniedDetail?.check ?? 'none',
+                editShape: deniedDetail?.editShape ?? 'none',
+                categoryMatchesGate,
                 ...(file ? { file } : {}),
               });
             }
@@ -1082,8 +1113,20 @@ describe('Opt-in Antigravity multi-hunk permission schema probe (deny-before-mut
             expect(edit.truncated).toBe(false);
             expect(edit.allSuppliedTargetsMatchAbsFixture).toBe(true);
             expect(edit.contentCount === 0 || edit.diffTextMatchesCorrespondingReplacements).toBe(true);
+            for (const marker of productionChecks) {
+              expect(marker.categoryMatchesGate).toBe(true);
+              if (marker.check !== 'none') {
+                const expectedCategory = expectedDiagnosticCategory(marker.check);
+                if (expectedCategory && marker.gate !== 'none') {
+                  expect(marker.gate).toBe(expectedCategory);
+                }
+              }
+            }
             expect(editProductionChecks[0]!.reason).toBe('review_not_approved');
             expect(editProductionChecks[0]!.gate).toBe('none');
+            expect(editProductionChecks[0]!.check).toBe('none');
+            expect(editProductionChecks[0]!.editShape).toBe('none');
+            expect(editProductionChecks[0]!.categoryMatchesGate).toBe(true);
             expect(editProductionChecks[0]!.file).toBe(undefined);
           }
         }

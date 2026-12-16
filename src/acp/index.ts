@@ -8,7 +8,7 @@ import {
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult } from '../adapters/types.js';
 import { codexEnv, connectCodex } from '../codex/index.js';
-import type { PermissionDenialReason } from './diagnostics.js';
+import type { PermissionDenialDetail, PermissionDenialReason } from './diagnostics.js';
 import { TurnEvents } from './events.js';
 import { checkPreviewFields } from './antigravity-input.js';
 import { decidePermission, inspectFileContent } from './permissions.js';
@@ -154,16 +154,18 @@ async function execute(
       }
       let blockedLabel: string | undefined;
       let reason: PermissionDenialReason | undefined;
+      let detail: PermissionDenialDetail | undefined;
       const reply = await decidePermission(params, options, decisions.signal, seen, label => {
         blockedLabel = label;
-      }, adapter.id, (code, check) => {
+      }, adapter.id, (code, check, denialDetail) => {
         reason ??= code;
+        detail ??= denialDetail;
         if (check) result.fileContent = inspectFileContent(params.toolCall, options.cwd, check);
       });
       const selected = reply.outcome;
       if (live && !signal.aborted && (selected.outcome !== 'selected' ||
           !params.options.some(x => x.kind === 'allow_once' && x.optionId === selected.optionId))) {
-        events.deny(params.toolCall.toolCallId, params.toolCall.kind, blockedLabel, reason);
+        events.deny(params.toolCall.toolCallId, params.toolCall.kind, blockedLabel, reason, detail);
       }
       return reply;
     });

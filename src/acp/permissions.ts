@@ -6,9 +6,18 @@ import type {
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessPermissionRequest, HarnessRunOptions } from '../adapters/types.js';
 import {
-  editIdentity, nativeEdit, nativeInput, validMultiLocation, validMultiPreview, validReplacementPreview,
+  editIdentity, multiLocationCheck, multiPreviewCheck, nativeEdit, nativeInput, replacementPreviewCheck,
 } from './antigravity-input.js';
-import type { FileContentEvidence, PermissionDenialReason } from './diagnostics.js';
+import {
+  permissionDenialDetailOf,
+  type FileContentEvidence,
+  type IneligibleDenialCheck,
+  type PermissionDenialCheck,
+  type PermissionDenialDetail,
+  type PermissionDenialReason,
+  type UnrecognizedDenialCheck,
+  type UnrecognizedEditShape,
+} from './diagnostics.js';
 
 const sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
 const controls = /[\p{Cc}\p{Cf}]/u;
@@ -143,22 +152,78 @@ function safeCommand(cwd: string, command: string): boolean {
   return false;
 }
 
-export function isEligiblePermission(request: HarnessPermissionRequest): boolean {
+function isValidLabel(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim() && value.length <= 512 && !controls.test(value);
+}
+
+function ineligibleCheck(request: HarnessPermissionRequest): IneligibleDenialCheck | undefined {
   const { command, paths, cwd, kind } = request;
-  if (!isAbsolute(cwd) || !Array.isArray(paths) || paths.length > 16 ||
-      ![request.conversationId, request.toolCallId, request.title].every(
-        (value) => typeof value === 'string' && value.trim() && value.length <= 512 && !controls.test(value),
-      ) || !paths.every((path) => typeof path === 'string' && safePath(cwd, path, kind === 'read'))) return false;
-  if (kind === 'execute') return paths.length === 0 && typeof command === 'string' && safeCommand(cwd, command);
-  return (kind === 'edit' || kind === 'read') && paths.length > 0 && command === undefined;
+  if (!isAbsolute(cwd)) return 'ineligible_cwd';
+  if (!Array.isArray(paths) || paths.length > 16) return 'ineligible_path_count';
+  if (!isValidLabel(request.conversationId) || !isValidLabel(request.toolCallId)) return 'ineligible_identifier';
+  if (!isValidLabel(request.title)) return 'ineligible_title';
+  if (!paths.every((path) => typeof path === 'string' && safePath(cwd, path, kind === 'read'))) {
+    return 'ineligible_path_safety';
+  }
+  if (kind === 'execute') {
+    if (paths.length !== 0) return 'ineligible_path_count';
+    if (typeof command !== 'string') return 'ineligible_command_fields';
+    if (!safeCommand(cwd, command)) return 'ineligible_command_restriction';
+    return;
+  }
+  if (kind !== 'edit' && kind !== 'read') return 'ineligible_kind';
+  if (paths.length === 0) return 'ineligible_path_count';
+  if (command !== undefined) return 'ineligible_command_fields';
+  return;
+}
+
+export function isEligiblePermission(request: HarnessPermissionRequest): boolean {
+  return ineligibleCheck(request) === undefined;
+}
+
+function fileLocationCheck(
+  location: unknown, target: string,
+): 'unrecognized_location_shape' | 'unrecognized_location_path' | 'unrecognized_location_line' | undefined {
+  if (!onlyFields(location, ['path', 'line'])) return 'unrecognized_location_shape';
+  if (location.path !== target) return 'unrecognized_location_path';
+  // ACP lines are 1-based. The SDK can turn a malformed uint32 into a present undefined.
+  const { line } = location;
+  if (Object.hasOwn(location, 'line') && line !== null &&
+      !(typeof line === 'number' && Number.isInteger(line) && line >= 1 && line <= 4294967295)) {
+    return 'unrecognized_location_line';
+  }
+  return;
 }
 
 function matchesFileLocation(location: unknown, target: string): boolean {
-  if (!onlyFields(location, ['path', 'line']) || location.path !== target) return false;
-  // ACP lines are 1-based. The SDK can turn a malformed uint32 into a present undefined.
-  const { line } = location;
-  return !Object.hasOwn(location, 'line') || line === null ||
-    (typeof line === 'number' && Number.isInteger(line) && line >= 1 && line <= 4294967295);
+  return fileLocationCheck(location, target) === undefined;
+}
+
+const UNRECOGNIZED_EDIT_SHAPE_BY_KEYS = new Map<string, UnrecognizedEditShape>([
+  [JSON.stringify(['Path']), 's1'],
+  [JSON.stringify(['Content', 'Path']), 's2'],
+  [JSON.stringify(['Content', 'Overwrite', 'Path']), 's3'],
+  [JSON.stringify(['Path', 'Replacement', 'Target']), 's4'],
+  [JSON.stringify(['Replacement', 'Target']), 's5'],
+]);
+
+/**
+ * Classifies complete, case-sensitive, order-independent own key sets for an
+ * Antigravity edit denied for unrecognized file fields into opaque fixed codes
+ * (s1-s5 for known sets, s0 fallback). Never reads property values, never
+ * invokes accessors and never emits raw input.
+ */
+export function classifyUnrecognizedEditShape(rawInput: unknown): UnrecognizedEditShape {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return 's0';
+  const ownKeys = Reflect.ownKeys(rawInput);
+  if (ownKeys.length === 0 || ownKeys.length > 3) return 's0';
+  const stringKeys: string[] = [];
+  for (const key of ownKeys) {
+    if (typeof key !== 'string') return 's0';
+    stringKeys.push(key);
+  }
+  stringKeys.sort();
+  return UNRECOGNIZED_EDIT_SHAPE_BY_KEYS.get(JSON.stringify(stringKeys)) ?? 's0';
 }
 
 const fileFields = ['TargetFile', 'AbsolutePath', 'path', 'file_path'];
@@ -171,10 +236,16 @@ export function inspectFileContent(
     const raw = call.rawInput as Record<string, unknown>;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
     const targets = [...fileFields, 'Path'].filter(field => Object.hasOwn(raw, field));
+    const proto = Object.getPrototypeOf(raw);
     const writeShape = targets[0] === 'Path' && Object.hasOwn(raw, 'Content') &&
       Object.keys(raw).every(key => ['Path', 'Content', 'Overwrite'].includes(key));
     const multiShape = targets[0] === 'Path' && Object.hasOwn(raw, 'Edits') &&
       Object.keys(raw).every(key => ['Path', 'Edits'].includes(key));
+    const replacementShape = gate !== 'file_shape' &&
+      (proto === Object.prototype || proto === null) &&
+      targets.length === 1 && targets[0] === 'Path' &&
+      Object.hasOwn(raw, 'Target') && Object.hasOwn(raw, 'Replacement') &&
+      Reflect.ownKeys(raw).length === 3;
     const simpleShape = gate !== 'file_shape' || writeShape ||
       (targets.length === 1 && Object.keys(raw).length === 2 &&
       Object.hasOwn(raw, 'content') && typeof raw.content === 'string');
@@ -231,50 +302,91 @@ export function inspectFileContent(
       output: call.rawOutput != null,
       metadata: call._meta != null || hasItemMeta(content) || hasItemMeta(locations),
       directory: 'Cwd' in raw || 'cwd' in raw,
+      ...(target && replacementShape ? { replacement: true as const } : {}),
     };
   } catch {
     return;
   }
 }
 
-function describeAction(sessionId: string, cwd: string, call: ToolCallUpdate): HarnessPermissionRequest | FileContentEvidence['gate'] | undefined {
+interface ActionRejection {
+  readonly check: UnrecognizedDenialCheck;
+  readonly fileGate?: FileContentEvidence['gate'];
+}
+
+function describeAction(
+  sessionId: string,
+  cwd: string,
+  call: ToolCallUpdate,
+): { ok: true; request: HarnessPermissionRequest } | { ok: false; rejection: ActionRejection } {
+  const fail = (
+    check: UnrecognizedDenialCheck,
+    fileGate?: FileContentEvidence['gate'],
+  ) => ({
+    ok: false as const,
+    rejection: { check, ...(fileGate && { fileGate }) },
+  });
   const raw = call.rawInput as Record<string, unknown> | undefined;
-  if (raw != null && (typeof raw !== 'object' || Array.isArray(raw))) return;
+  if (raw != null && (typeof raw !== 'object' || Array.isArray(raw))) return fail('unrecognized_input_shape');
   if (![sessionId, call.toolCallId].every(value =>
-    typeof value === 'string' && value.trim() && value.length <= 512 && !controls.test(value))) return;
-  if (call.title != null && (typeof call.title !== 'string' || call.title.length > 512 || controls.test(call.title))) return;
+    typeof value === 'string' && value.trim() && value.length <= 512 && !controls.test(value))) {
+    return fail('unrecognized_identifier');
+  }
+  if (call.title != null && (typeof call.title !== 'string' || call.title.length > 512 || controls.test(call.title))) {
+    return fail('unrecognized_title');
+  }
   if (call.kind === 'read' || call.kind === 'edit') {
-    if (!onlyFields(raw, [...fileFields, 'Cwd', 'cwd'])) return raw ? 'file_shape' : undefined;
-    if ('Cwd' in raw && 'cwd' in raw) return;
-    if (call.content?.length) return 'file_content';
-    if (call.rawOutput != null || call._meta != null) return;
+    if (!onlyFields(raw, [...fileFields, 'Cwd', 'cwd'])) {
+      if (!raw) return fail('unrecognized_input_shape');
+      return fail('unrecognized_file_fields', 'file_shape');
+    }
+    if ('Cwd' in raw && 'cwd' in raw) return fail('unrecognized_cwd');
+    if (call.content?.length) return fail('unrecognized_preview', 'file_content');
+    if (call.rawOutput != null) return fail('unrecognized_output');
+    if (call._meta != null) return fail('unrecognized_metadata');
     const targets = fileFields.filter(field => field in raw);
-    if (targets.length !== 1) return;
+    if (targets.length !== 1) return fail('unrecognized_target_count');
     const target = raw[targets[0]!];
-    if (typeof target !== 'string' || !target.trim() || (call.locations?.length ?? 0) > 1) return;
-    if (call.locations?.some(location => !matchesFileLocation(location, target))) return 'file_location';
+    if (typeof target !== 'string' || !target.trim()) return fail('unrecognized_target_type');
+    if ((call.locations?.length ?? 0) > 1) return fail('unrecognized_location_count');
+    if (call.locations) {
+      for (let i = 0; i < call.locations.length; i++) {
+        if (!Object.hasOwn(call.locations, i)) continue;
+        const locCheck = fileLocationCheck(call.locations[i], target);
+        if (locCheck) return fail(locCheck, 'file_location');
+      }
+    }
   }
   const actionFields = ['CommandLine', 'command', 'command_line', 'Cwd', 'cwd', ...fileFields];
   if (call.kind === 'execute' && !onlyFields(raw, [
     ...actionFields, 'SafeToAutoRun', 'WaitMsBeforeAsync', 'Blocking', 'description',
-  ])) return;
+  ])) {
+    return fail(raw ? 'unrecognized_execute_fields' : 'unrecognized_input_shape');
+  }
   const commands = [raw?.CommandLine, raw?.command, raw?.command_line].filter((x) => x !== undefined);
-  if (commands.length > 1 || (commands.length && typeof commands[0] !== 'string')) return;
+  if (commands.length > 1 || (commands.length && typeof commands[0] !== 'string')) {
+    return fail('unrecognized_command_fields');
+  }
   for (const dir of [raw?.Cwd, raw?.cwd]) {
-    if (dir !== undefined && (typeof dir !== 'string' || !dir.trim() || !safePath(cwd, dir, true) || resolve(cwd, dir) !== cwd)) return;
+    if (dir !== undefined && (typeof dir !== 'string' || !dir.trim() || !safePath(cwd, dir, true) || resolve(cwd, dir) !== cwd)) {
+      return fail('unrecognized_cwd');
+    }
   }
   const paths = (call.locations ?? []).map(({ path }) => path);
   const rawPaths = [raw?.TargetFile, raw?.AbsolutePath, raw?.path, raw?.file_path].filter(path => path !== undefined);
-  if (new Set(rawPaths).size > 1) return;
+  if (new Set(rawPaths).size > 1) return fail('unrecognized_target_conflict');
   for (const path of [raw?.TargetFile, raw?.AbsolutePath, raw?.path, raw?.file_path]) {
-    if (path !== undefined && (typeof path !== 'string' || !path.trim())) return;
+    if (path !== undefined && (typeof path !== 'string' || !path.trim())) return fail('unrecognized_target_type');
     if (path) paths.push(path);
   }
   // Wire labels may contain private text. Keep replay keys untouched, but give
   // the reviewer a local ID and only the validated operation.
   return {
-    conversationId: sessionId, cwd, kind: call.kind ?? '', toolCallId: randomUUID(),
-    title: 'Review workspace action', command: commands[0] as string | undefined, paths: [...new Set(paths)],
+    ok: true,
+    request: {
+      conversationId: sessionId, cwd, kind: call.kind ?? '', toolCallId: randomUUID(),
+      title: 'Review workspace action', command: commands[0] as string | undefined, paths: [...new Set(paths)],
+    },
   };
 }
 
@@ -339,19 +451,42 @@ export async function decidePermission(
   seen: Set<string>,
   onBlocked?: (label: string) => void,
   provider?: string,
-  onDenied?: (reason: PermissionDenialReason, check?: FileContentEvidence['gate']) => void,
+  onDenied?: (
+    reason: PermissionDenialReason,
+    check?: FileContentEvidence['gate'],
+    detail?: PermissionDenialDetail,
+  ) => void,
 ): Promise<RequestPermissionResponse> {
   const cancelled = { outcome: { outcome: 'cancelled' } } as const;
   const { options: choices, toolCall, sessionId } = params;
   const allow = choices.find(x => x.kind === 'allow_once');
   const reject = choices.find(x => x.kind === 'reject_once');
-  const deny = (reason: PermissionDenialReason, validOptions = true, check?: FileContentEvidence['gate']): RequestPermissionResponse => {
-    try {
-      if (signal.aborted) onDenied?.('request_cancelled');
-      else if (check && provider === 'antigravity' && toolCall.kind === 'edit') onDenied?.(reason, check);
-      else onDenied?.(reason);
-    } catch {
-      // Diagnostic delivery cannot change a denial or report it twice.
+  const deny = (
+    reason: PermissionDenialReason,
+    validOptions = true,
+    fileGate?: FileContentEvidence['gate'],
+    check?: PermissionDenialCheck,
+  ): RequestPermissionResponse => {
+    if (onDenied) {
+      try {
+        if (signal.aborted) onDenied('request_cancelled');
+        else if (provider === 'antigravity') {
+          const gate = fileGate && toolCall.kind === 'edit' ? fileGate : undefined;
+          const candidate: PermissionDenialDetail | undefined = check
+            ? (toolCall.kind === 'edit' && reason === 'request_unrecognized' && check === 'unrecognized_file_fields'
+              ? { check, editShape: classifyUnrecognizedEditShape(toolCall.rawInput) }
+              : { check })
+            : undefined;
+          const verified = permissionDenialDetailOf(reason, candidate, toolCall.kind ?? 'unknown', { provider });
+          if (verified) onDenied(reason, gate, verified);
+          else if (gate) onDenied(reason, gate);
+          else onDenied(reason);
+        } else {
+          onDenied(reason);
+        }
+      } catch {
+        // Diagnostic delivery cannot change a denial or report it twice.
+      }
     }
     return signal.aborted || !validOptions || !reject
       ? cancelled
@@ -369,29 +504,38 @@ export async function decidePermission(
   seen.add(toolCall.toolCallId);
   if (!fresh) return deny('request_repeated');
   if ((toolCall.kind === 'read' || toolCall.kind === 'edit') && params._meta != null) {
-    return deny('request_unrecognized');
+    return deny('request_unrecognized', true, undefined, 'unrecognized_request_metadata');
   }
   const native = provider === 'antigravity' && params._meta == null;
   const edit = native ? nativeEdit(toolCall) : undefined;
   if (edit && !edit.create) {
-    const previewOk = edit.edits
-      ? validMultiPreview(toolCall, edit.path, edit.edits.length)
-      : validReplacementPreview(toolCall, edit.path);
-    if (!previewOk) return deny('request_unrecognized', true, 'file_content');
-    if (edit.edits && !validMultiLocation(toolCall, edit.path)) {
-      return deny('request_unrecognized', true, 'file_location');
+    const previewFailure = edit.edits
+      ? multiPreviewCheck(toolCall, edit.path, edit.edits.length)
+      : replacementPreviewCheck(toolCall, edit.path);
+    if (previewFailure) return deny('request_unrecognized', true, 'file_content', previewFailure);
+    if (edit.edits) {
+      const locationFailure = multiLocationCheck(toolCall, edit.path);
+      if (locationFailure) return deny('request_unrecognized', true, 'file_location', locationFailure);
     }
   }
   const call = edit ? { ...toolCall, rawInput: { TargetFile: edit.path }, content: [] }
     : native ? { ...toolCall, rawInput: nativeInput(toolCall) } : toolCall;
-  const request = provider === 'grok'
-    ? grokExecute(params, options.cwd)
-    : describeAction(sessionId, options.cwd, call);
-  if (!request) return deny('request_unrecognized');
-  if (typeof request === 'string') return deny('request_unrecognized', true, request);
-  if (!isEligiblePermission(request)) return deny('request_ineligible');
+  let request: HarnessPermissionRequest;
+  if (provider === 'grok') {
+    const grok = grokExecute(params, options.cwd);
+    if (!grok) return deny('request_unrecognized');
+    request = grok;
+  } else {
+    const described = describeAction(sessionId, options.cwd, call);
+    if (!described.ok) {
+      return deny('request_unrecognized', true, described.rejection.fileGate, described.rejection.check);
+    }
+    request = described.request;
+  }
+  const ineligible = ineligibleCheck(request);
+  if (ineligible) return deny('request_ineligible', true, undefined, ineligible);
   const identity = edit && editIdentity(options.cwd, edit, toolCall);
-  if (edit && !identity) return deny('request_ineligible');
+  if (edit && !identity) return deny('request_ineligible', true, undefined, 'ineligible_path_safety');
   if (!options.onPermission && request.kind === 'execute' &&
       !request.paths.length && isSafeDeniedLabel(request.command)) {
     onBlocked?.(request.command);
@@ -416,7 +560,7 @@ export async function decidePermission(
       if (isPermissionExpiry(decision)) return deny('review_expired');
       if (answer === 'allow_once' && !decision.aborted) {
         if (edit && (!safePath(options.cwd, edit.path) || editIdentity(options.cwd, edit, toolCall) !== identity)) {
-          return deny('request_ineligible');
+          return deny('request_ineligible', true, undefined, 'ineligible_path_safety');
         }
         return { outcome: { outcome: 'selected', optionId: allow.optionId } };
       }

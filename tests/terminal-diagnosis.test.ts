@@ -74,7 +74,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const terminal = await run('diff');
   assert.equal(terminal.status, 'denied');
   assert.deepEqual(terminal.diagnosis, {
-    version: '0.5.4', provider: 'antigravity', issue: 'file_content', next: 'preserve_denial',
+    version: '0.5.5', provider: 'antigravity', issue: 'file_content', next: 'preserve_denial',
     audit: 'checked', permissions: ['request_unrecognized'], signals: [],
     file: { gate: 'file_content', preview: 'same_target_diff', target: 'single', location: 'matching',
       metadata: false, output: false, directory: false },
@@ -106,6 +106,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const unknown = await run('unknown');
   assert.equal(unknown.diagnosis.issue, 'file_content');
   assert.equal(unknown.diagnosis.file.preview, 'same_target_diff');
+  assert.equal(unknown.diagnosis.file.replacement, true);
   for (const [scenario, issue] of Object.entries({
     shape: 'file_shape', location: 'file_location', protocol: 'protocol_version', missing: 'session_missing',
   })) {
@@ -484,5 +485,322 @@ test('proactive maintenance skill, runbook, and reference document autonomous PR
     'safe denials of genuinely unsafe actions are not defects',
   ]) {
     assert.ok(reference.includes(term), `docs/reference.md missing: ${term}`);
+  }
+});
+
+test('prioritizes verified denial checks for terminal file categories including multi-hunk probes', async () => {
+  const scope = {
+    workstreamSpaceId: 'space', workstreamTaskId: 'task',
+    orchestratorSessionId: 'owner', agentSessionId: 'wrapper',
+  };
+  const checkedAudit = {
+    isGitRepo: true, refsVerified: true, policyViolation: false,
+    headChanged: false, refsChanged: false, headBefore: 'aaa', headAfter: 'aaa',
+    branchBefore: 'main', branchAfter: 'main',
+    blockedGitCommands: [], unauthorizedCommits: [], attributionFindings: [],
+  };
+  const makeResult = (
+    runId: string,
+    deniedActions: unknown[],
+    fileContent?: unknown,
+    overrides: Partial<{ audit: unknown; status: string; provider: string; permissions: string[]; signals: string[] }> = {},
+  ) => ({
+    runId,
+    status: overrides.status ?? 'denied',
+    record: {
+      runId,
+      status: overrides.status ?? 'denied',
+      provider: overrides.provider ?? 'antigravity',
+      protocol: 'acp',
+      conversationId: 'conv-1',
+      agentSessionId: scope.agentSessionId,
+      taskId: scope.workstreamTaskId,
+      spaceId: scope.workstreamSpaceId,
+      changesVerified: true,
+      finishedAt: '2026-12-15T12:00:00.000Z',
+      permissionDiagnostics: overrides.permissions ?? ['request_unrecognized'],
+      runSignals: overrides.signals ?? [],
+    },
+    adapterResult: {
+      provider: overrides.provider ?? 'antigravity',
+      status: overrides.status ?? 'denied',
+      conversationId: 'conv-1',
+      deniedActions,
+      toolCalls: [],
+      fileContent,
+    },
+    gitAudit: overrides.audit ?? checkedAudit,
+  }) as unknown as RunnerExecutionResult;
+
+  // 1. Verified denial check maps to file_location even without adapterResult.fileContent (e.g. plain edit with 2 locations).
+  {
+    const proofs = new TerminalDiagnoses('test');
+    const runId = randomUUID();
+    const res = makeResult(runId, [
+      { action: 'edit', reason: 'request_unrecognized', check: 'unrecognized_location_count' },
+    ]);
+    const { diagnosis } = proofs.finish(runId, res);
+    assert.equal(diagnosis?.issue, 'file_location');
+    assert.equal(diagnosis && 'file' in diagnosis ? diagnosis.file : undefined, undefined);
+    assert.deepEqual(await proofs.handoff(res, scope, '1', new AbortController().signal,
+      async () => assert.fail('handoff requires file evidence')), {});
+  }
+
+  // 2. Verified denial check takes precedence over a disagreeing fileContent.gate and suppresses handoff on mismatch.
+  {
+    const proofs = new TerminalDiagnoses('test');
+    const runId = randomUUID();
+    const res = makeResult(
+      runId,
+      [{ action: 'edit', reason: 'request_unrecognized', check: 'unrecognized_file_fields', editShape: 's2' }],
+      {
+        gate: 'file_content', target: 'single', location: 'matching', preview: 'same_target_diff',
+        output: false, metadata: false, directory: false, replacement: true,
+      },
+    );
+    const { diagnosis } = proofs.finish(runId, res);
+    assert.equal(diagnosis?.issue, 'file_shape');
+    assert.equal(diagnosis && 'file' in diagnosis ? diagnosis.file?.replacement : undefined, undefined);
+    assert.deepEqual(await proofs.handoff(res, scope, '1', new AbortController().signal,
+      async () => assert.fail('mismatched gate must not hand off')), {});
+  }
+
+  // 3. Multi-hunk probes map to file_content, file_location and file_shape, never marked replacement or handed off.
+  const target = '/fixture/multi.txt';
+  const twoHunks = [
+    { Target: 'one', Replacement: 'ONE' },
+    { Target: 'two', Replacement: 'TWO' },
+  ];
+  const twoDiffs = [
+    { type: 'diff' as const, path: target, oldText: 'one', newText: 'ONE' },
+    { type: 'diff' as const, path: target, oldText: 'two', newText: 'TWO' },
+  ];
+
+  // Multi-hunk missing preview -> file_content with preview='absent', target='single'
+  {
+    const evidence = inspectFileContent(
+      { toolCallId: 'mh-1', kind: 'edit', rawInput: { Path: target, Edits: twoHunks }, content: [] },
+      '/fixture',
+      'file_content',
+    );
+    assert.deepEqual(evidence, {
+      gate: 'file_content', target: 'single', location: 'absent', preview: 'absent',
+      output: false, metadata: false, directory: false,
+    });
+    const proofs = new TerminalDiagnoses('test');
+    const runId = randomUUID();
+    const res = makeResult(runId, [{ action: 'edit', reason: 'request_unrecognized', check: 'unrecognized_preview' }], evidence);
+    const { diagnosis } = proofs.finish(runId, res);
+    assert.equal(diagnosis?.issue, 'file_content');
+    assert.equal(diagnosis && 'file' in diagnosis ? diagnosis.file?.replacement : undefined, undefined);
+    assert.deepEqual(await proofs.handoff(res, scope, '1', new AbortController().signal,
+      async () => assert.fail('multi-hunk must not hand off')), {});
+  }
+
+  // Multi-hunk bad location -> file_location with preview='multiple', location='unsupported_line'
+  {
+    const evidence = inspectFileContent(
+      {
+        toolCallId: 'mh-2', kind: 'edit',
+        rawInput: { Path: target, Edits: twoHunks },
+        content: twoDiffs,
+        locations: [{ path: target, line: undefined }],
+      },
+      '/fixture',
+      'file_location',
+    );
+    assert.deepEqual(evidence, {
+      gate: 'file_location', target: 'single', location: 'unsupported_line', preview: 'multiple',
+      output: false, metadata: false, directory: false,
+    });
+    const proofs = new TerminalDiagnoses('test');
+    const runId = randomUUID();
+    const res = makeResult(runId, [{ action: 'edit', reason: 'request_unrecognized', check: 'unrecognized_location_line' }], evidence);
+    const { diagnosis } = proofs.finish(runId, res);
+    assert.equal(diagnosis?.issue, 'file_location');
+    assert.equal(diagnosis && 'file' in diagnosis ? diagnosis.file?.replacement : undefined, undefined);
+    assert.deepEqual(await proofs.handoff(res, scope, '1', new AbortController().signal,
+      async () => assert.fail('multi-hunk location must not hand off')), {});
+  }
+
+  // Multi-hunk invalid shape (single hunk) -> file_shape with target='invalid'
+  {
+    const evidence = inspectFileContent(
+      {
+        toolCallId: 'mh-3', kind: 'edit',
+        rawInput: { Path: target, Edits: [twoHunks[0]!] },
+        content: [twoDiffs[0]!],
+        locations: [{ path: target, line: 1 }],
+      },
+      '/fixture',
+      'file_shape',
+    );
+    assert.deepEqual(evidence, {
+      gate: 'file_shape', target: 'invalid', location: 'matching', preview: 'same_target_diff',
+      output: false, metadata: false, directory: false,
+    });
+    const proofs = new TerminalDiagnoses('test');
+    const runId = randomUUID();
+    const res = makeResult(runId, [{ action: 'edit', reason: 'request_unrecognized', check: 'unrecognized_file_fields', editShape: 's0' }], evidence);
+    const { diagnosis } = proofs.finish(runId, res);
+    assert.equal(diagnosis?.issue, 'file_shape');
+    assert.equal(diagnosis && 'file' in diagnosis ? diagnosis.file?.replacement : undefined, undefined);
+    assert.deepEqual(await proofs.handoff(res, scope, '1', new AbortController().signal,
+      async () => assert.fail('invalid multi-hunk shape must not hand off')), {});
+  }
+});
+
+test('distinguishes recognized single-file replacement from generic explicit edit only in eligible audited terminal evidence without reading text or files', async () => {
+  const scope = {
+    workstreamSpaceId: 'space', workstreamTaskId: 'task',
+    orchestratorSessionId: 'owner', agentSessionId: 'wrapper',
+  };
+  const checkedAudit = {
+    isGitRepo: true, refsVerified: true, policyViolation: false,
+    headChanged: false, refsChanged: false, headBefore: 'aaa', headAfter: 'aaa',
+    branchBefore: 'main', branchAfter: 'main',
+    blockedGitCommands: [], unauthorizedCommits: [], attributionFindings: [],
+  };
+  const missingTarget = '/fixture/NONEXISTENT_SYNTHETIC_FILE.txt';
+
+  // 1. inspectFileContent marks recognized replacement without invoking Target/Replacement/newText getters or opening the file.
+  let getterCalls = 0;
+  const trappedReplacement: Record<string, unknown> = { Path: missingTarget };
+  for (const key of ['Target', 'Replacement']) {
+    Object.defineProperty(trappedReplacement, key, {
+      enumerable: true,
+      get() { getterCalls++; throw new Error('must not evaluate text'); },
+    });
+  }
+  const trappedDiff = {
+    type: 'diff' as const,
+    path: missingTarget,
+    oldText: 'SYNTHETIC_OLD',
+    get newText(): string { getterCalls++; throw new Error('must not evaluate diff newText'); },
+  };
+  const replacementContentEvidence = inspectFileContent(
+    { toolCallId: 'rep-1', kind: 'edit', rawInput: trappedReplacement, content: [trappedDiff], locations: [{ path: missingTarget, line: 1 }] },
+    '/fixture',
+    'file_content',
+  );
+  assert.equal(replacementContentEvidence?.target, 'single');
+  assert.equal(replacementContentEvidence?.preview, 'same_target_diff');
+  assert.equal(replacementContentEvidence?.replacement, true);
+
+  const replacementLocationEvidence = inspectFileContent(
+    { toolCallId: 'rep-2', kind: 'edit', rawInput: trappedReplacement, content: [], locations: [{ path: missingTarget, line: undefined }] },
+    '/fixture',
+    'file_location',
+  );
+  assert.equal(replacementLocationEvidence?.location, 'unsupported_line');
+  assert.equal(replacementLocationEvidence?.preview, 'absent');
+  assert.equal(replacementLocationEvidence?.replacement, true);
+
+  // file_shape and conflicting aliases never set replacement, and never read getters.
+  const shapeEvidence = inspectFileContent(
+    { toolCallId: 'rep-3', kind: 'edit', rawInput: trappedReplacement, content: [trappedDiff], locations: [{ path: missingTarget, line: 1 }] },
+    '/fixture',
+    'file_shape',
+  );
+  assert.equal(shapeEvidence?.replacement, undefined);
+  assert.equal(shapeEvidence?.target, 'invalid');
+
+  const aliasInput: Record<string, unknown> = { Path: missingTarget, path: missingTarget };
+  for (const key of ['Target', 'Replacement']) {
+    Object.defineProperty(aliasInput, key, {
+      enumerable: true,
+      get() { getterCalls++; throw new Error('must not evaluate alias text'); },
+    });
+  }
+  const aliasEvidence = inspectFileContent(
+    { toolCallId: 'rep-4', kind: 'edit', rawInput: aliasInput, content: [trappedDiff], locations: [{ path: missingTarget, line: 1 }] },
+    '/fixture',
+    'file_content',
+  );
+  assert.equal(aliasEvidence?.target, 'invalid');
+  assert.equal(aliasEvidence?.replacement, undefined);
+  assert.equal(getterCalls, 0);
+
+  const explicitContentEvidence = inspectFileContent(
+    { toolCallId: 'exp-1', kind: 'edit', rawInput: { path: missingTarget }, content: [trappedDiff], locations: [{ path: missingTarget, line: 1 }] },
+    '/fixture',
+    'file_content',
+  );
+  assert.equal(explicitContentEvidence?.replacement, undefined);
+
+  const makeAudited = (
+    runId: string,
+    check: 'unrecognized_preview' | 'unrecognized_location_line',
+    fileContent: unknown,
+    refsVerified = true,
+  ) => ({
+    runId,
+    status: 'denied',
+    record: {
+      runId, status: 'denied', provider: 'antigravity', protocol: 'acp',
+      conversationId: 'conv-1', agentSessionId: scope.agentSessionId,
+      taskId: scope.workstreamTaskId, spaceId: scope.workstreamSpaceId,
+      changesVerified: true, finishedAt: '2026-12-15T12:00:00.000Z',
+      permissionDiagnostics: ['request_unrecognized'], runSignals: [],
+    },
+    adapterResult: {
+      provider: 'antigravity', status: 'denied', conversationId: 'conv-1',
+      deniedActions: [{ action: 'edit', reason: 'request_unrecognized', check }],
+      toolCalls: [], fileContent,
+    },
+    gitAudit: { ...checkedAudit, refsVerified },
+  }) as unknown as RunnerExecutionResult;
+
+  // 2. Eligible audited replacement produces replacement=true and investigation input='replacement' for both file_content and file_location.
+  for (const [check, evidence, expectedIssue] of [
+    ['unrecognized_preview', replacementContentEvidence, 'file_content'],
+    ['unrecognized_location_line', replacementLocationEvidence, 'file_location'],
+  ] as const) {
+    const proofs = new TerminalDiagnoses('test');
+    const runId = randomUUID();
+    const res = makeAudited(runId, check, evidence, true);
+    const { diagnosis } = proofs.finish(runId, res);
+    assert.equal(diagnosis?.issue, expectedIssue);
+    assert.equal(diagnosis && 'file' in diagnosis ? diagnosis.file?.replacement : undefined, true);
+    const offered: unknown[] = [];
+    const handoff = await proofs.handoff(res, scope, '1', new AbortController().signal, async (proof) => {
+      offered.push(proof);
+      return randomUUID();
+    });
+    assert.deepEqual(offered, [{ provider: 'antigravity', issue: expectedIssue, input: 'replacement', audit: 'checked' }]);
+    assert.ok(handoff.nativeHandoff?.diagnosisRef);
+  }
+
+  // 3. Generic explicit edit keeps replacement omitted and investigation input='explicit'.
+  {
+    const proofs = new TerminalDiagnoses('test');
+    const runId = randomUUID();
+    const res = makeAudited(runId, 'unrecognized_preview', explicitContentEvidence, true);
+    const { diagnosis } = proofs.finish(runId, res);
+    assert.equal(diagnosis?.issue, 'file_content');
+    assert.equal(diagnosis && 'file' in diagnosis ? diagnosis.file?.replacement : undefined, undefined);
+    const offered: unknown[] = [];
+    await proofs.handoff(res, scope, '1', new AbortController().signal, async (proof) => {
+      offered.push(proof);
+      return randomUUID();
+    });
+    assert.deepEqual(offered, [{ provider: 'antigravity', issue: 'file_content', input: 'explicit', audit: 'checked' }]);
+  }
+
+  // 4. Unaudited (refsVerified=false) or ineligible (output/metadata/directory/other_diff) evidence strips replacement and suppresses handoff.
+  for (const [label, evidence, refsVerified] of [
+    ['unaudited git refs', replacementContentEvidence, false],
+    ['with rawOutput', { ...replacementContentEvidence!, output: true }, true],
+    ['with metadata', { ...replacementContentEvidence!, metadata: true }, true],
+    ['with directory', { ...replacementContentEvidence!, directory: true }, true],
+    ['with other_diff preview', { ...replacementContentEvidence!, preview: 'other_diff' as const }, true],
+  ] as const) {
+    const proofs = new TerminalDiagnoses('test');
+    const runId = randomUUID();
+    const res = makeAudited(runId, 'unrecognized_preview', evidence, refsVerified);
+    const { diagnosis } = proofs.finish(runId, res);
+    assert.equal(diagnosis && 'file' in diagnosis ? diagnosis.file?.replacement : undefined, undefined, label);
+    assert.deepEqual(await proofs.handoff(res, scope, '1', new AbortController().signal,
+      async () => assert.fail(`${label} must not hand off`)), {});
   }
 });

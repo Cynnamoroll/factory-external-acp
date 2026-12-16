@@ -1,6 +1,12 @@
 import type { PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessEvent, HarnessRunResult, HarnessToolCall } from '../adapters/types.js';
-import type { PermissionDenialReason, RunSignal } from './diagnostics.js';
+import {
+  isPermissionDenialReason,
+  permissionDenialDetailOf,
+  type PermissionDenialDetail,
+  type PermissionDenialReason,
+  type RunSignal,
+} from './diagnostics.js';
 
 type EventPayload<E> = E extends HarnessEvent ? Omit<E, 'timestamp' | 'provider'> : never;
 
@@ -28,12 +34,24 @@ export class TurnEvents {
     this.onEvent?.({ ...event, provider: this.result.provider, timestamp: new Date().toISOString() });
   }
 
-  deny(id: string, kind?: string | null, displayName?: string, reason?: PermissionDenialReason) {
+  deny(
+    id: string,
+    kind?: string | null,
+    displayName?: string,
+    reason?: PermissionDenialReason,
+    detail?: PermissionDenialDetail,
+  ) {
     this.denied.add(id);
+    const action = kind ?? 'unknown';
+    const safeReason = isPermissionDenialReason(reason) ? reason : undefined;
+    const verified = permissionDenialDetailOf(safeReason, detail, action, { provider: this.result.provider });
     this.result.deniedActions.push({
-      action: kind ?? 'unknown', ...(displayName && { displayName }), ...(reason && { reason }),
+      action,
+      ...(displayName && { displayName }),
+      ...(safeReason && { reason: safeReason }),
+      ...verified,
     });
-    if (reason) this.emit({ type: 'status', permissionDiagnostic: reason });
+    if (safeReason) this.emit({ type: 'status', permissionDiagnostic: safeReason });
   }
 
   signal(code: RunSignal) {

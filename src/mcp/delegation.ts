@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises';
+import { isPermissionDenialReason, permissionDenialDetailOf } from '../acp/diagnostics.js';
 import { launchArgs } from '../acp/settings.js';
 import type { HarnessRegistry } from '../adapters/registry.js';
 import { selectProvider, type InstallationProbe } from '../discovery/index.js';
@@ -102,8 +103,25 @@ export function publicRecord(record: RunRecord) {
       nextStep: 'Legacy logs preserved. Start a new ACP conversation explicitly.' };
   }
   const { ownerPid, prompt, response, initialSettings, selection, ...summary } = record;
+  const deniedActions = Array.isArray(summary.deniedActions)
+    ? summary.deniedActions.map(({ action, reason, check, editShape }) => {
+        const safeReason = isPermissionDenialReason(reason) ? reason : undefined;
+        const detail = permissionDenialDetailOf(
+          safeReason,
+          { check, editShape },
+          action,
+          { provider: record.provider, allowAnonymizedAction: true },
+        );
+        return {
+          action: 'Denied action',
+          ...(safeReason && { reason: safeReason }),
+          ...detail,
+        };
+      })
+    : undefined;
   return {
     ...summary,
+    ...(deniedActions !== undefined && { deniedActions }),
     warnings: runWarnings(record.provider, record.warnings),
     gitAudit: record.gitAudit && publicAudit(record.gitAudit),
   };
