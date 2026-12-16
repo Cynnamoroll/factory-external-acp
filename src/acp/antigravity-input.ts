@@ -1,7 +1,7 @@
 import type { Stream, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const minMultiHunks = 2;
 const maxMultiHunks = 64;
@@ -224,8 +224,9 @@ function verifyMultiCorrespondence(
   return matchesOrder(entries) || matchesOrder(byOffset);
 }
 
-// Called only after workspace and symlink checks. Bind creation to a missing
-// entry in the same directory, never to a file that appeared during review.
+// Called only after workspace and symlink checks. Bind creation to the full
+// existing ancestor chain inside cwd plus any missing parent segments, never to
+// a file or intermediate entry that appeared or changed during review.
 export function editIdentity(
   cwd: string,
   edit: NonNullable<ReturnType<typeof nativeEdit>>,
@@ -236,13 +237,39 @@ export function editIdentity(
     if (!loaded || !verifyMultiCorrespondence(loaded.fileText, edit.edits, call?.content)) return;
     return loaded.identity;
   }
-  const path = resolve(cwd, edit.path);
+  const root = resolve(cwd);
+  const path = resolve(root, edit.path);
   try {
     const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (file) return edit.replace && file.isFile() && file.nlink === 1n ? `file:${file.dev}:${file.ino}` : undefined;
     if (!edit.create) return;
-    const parent = lstatSync(dirname(path), { bigint: true });
-    if (parent.isDirectory()) return `new:${parent.dev}:${parent.ino}`;
+    if (!isAbsolute(cwd) || edit.path.split(/[\\/]/).includes('..')) return;
+    const rel = relative(root, path);
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return;
+    const rootStat = lstatSync(root, { bigint: true });
+    if (!rootStat.isDirectory()) return;
+    const ancestors = [`${rootStat.dev}:${rootStat.ino}`];
+    const parentSegments = rel.split(sep).slice(0, -1);
+    const missing: string[] = [];
+    let current = root;
+    for (const segment of parentSegments) {
+      current = join(current, segment);
+      const entry = lstatSync(current, { bigint: true, throwIfNoEntry: false });
+      if (missing.length) {
+        if (entry !== undefined) return;
+        missing.push(segment);
+        continue;
+      }
+      if (entry === undefined) {
+        missing.push(segment);
+        continue;
+      }
+      if (!entry.isDirectory()) return;
+      ancestors.push(`${entry.dev}:${entry.ino}`);
+    }
+    if (lstatSync(path, { bigint: true, throwIfNoEntry: false }) !== undefined) return;
+    const chain = ancestors.join('/');
+    return missing.length ? `new:${chain}:missing:${JSON.stringify(missing)}` : `new:${chain}`;
   } catch {
     return;
   }

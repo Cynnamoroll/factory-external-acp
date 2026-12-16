@@ -8617,50 +8617,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative2, options, skipNormalization) {
+    function resolveComponent(base, relative3, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse3(serialize(base, options), options);
-        relative2 = parse3(serialize(relative2, options), options);
+        relative3 = parse3(serialize(relative3, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative2.scheme) {
-        target.scheme = relative2.scheme;
-        target.userinfo = relative2.userinfo;
-        target.host = relative2.host;
-        target.port = relative2.port;
-        target.path = removeDotSegments(relative2.path || "");
-        target.query = relative2.query;
+      if (!options.tolerant && relative3.scheme) {
+        target.scheme = relative3.scheme;
+        target.userinfo = relative3.userinfo;
+        target.host = relative3.host;
+        target.port = relative3.port;
+        target.path = removeDotSegments(relative3.path || "");
+        target.query = relative3.query;
       } else {
-        if (relative2.userinfo !== void 0 || relative2.host !== void 0 || relative2.port !== void 0) {
-          target.userinfo = relative2.userinfo;
-          target.host = relative2.host;
-          target.port = relative2.port;
-          target.path = removeDotSegments(relative2.path || "");
-          target.query = relative2.query;
+        if (relative3.userinfo !== void 0 || relative3.host !== void 0 || relative3.port !== void 0) {
+          target.userinfo = relative3.userinfo;
+          target.host = relative3.host;
+          target.port = relative3.port;
+          target.path = removeDotSegments(relative3.path || "");
+          target.query = relative3.query;
         } else {
-          if (!relative2.path) {
+          if (!relative3.path) {
             target.path = base.path;
-            if (relative2.query !== void 0) {
-              target.query = relative2.query;
+            if (relative3.query !== void 0) {
+              target.query = relative3.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative2.path[0] === "/") {
-              target.path = removeDotSegments(relative2.path);
+            if (relative3.path[0] === "/") {
+              target.path = removeDotSegments(relative3.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative2.path;
+                target.path = "/" + relative3.path;
               } else if (!base.path) {
-                target.path = relative2.path;
+                target.path = relative3.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative2.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative3.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative2.query;
+            target.query = relative3.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -8668,7 +8668,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative2.fragment;
+      target.fragment = relative3.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -11964,7 +11964,7 @@ var require_dist = __commonJS({
 // src/acp/antigravity-input.ts
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 function fields(input, allowed) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   const proto = Object.getPrototypeOf(input);
@@ -12136,13 +12136,39 @@ function editIdentity(cwd, edit, call) {
     if (!loaded || !verifyMultiCorrespondence(loaded.fileText, edit.edits, call?.content)) return;
     return loaded.identity;
   }
-  const path2 = resolve(cwd, edit.path);
+  const root = resolve(cwd);
+  const path2 = resolve(root, edit.path);
   try {
     const file = lstatSync(path2, { bigint: true, throwIfNoEntry: false });
     if (file) return edit.replace && file.isFile() && file.nlink === 1n ? `file:${file.dev}:${file.ino}` : void 0;
     if (!edit.create) return;
-    const parent = lstatSync(dirname(path2), { bigint: true });
-    if (parent.isDirectory()) return `new:${parent.dev}:${parent.ino}`;
+    if (!isAbsolute(cwd) || edit.path.split(/[\\/]/).includes("..")) return;
+    const rel = relative(root, path2);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return;
+    const rootStat = lstatSync(root, { bigint: true });
+    if (!rootStat.isDirectory()) return;
+    const ancestors = [`${rootStat.dev}:${rootStat.ino}`];
+    const parentSegments = rel.split(sep).slice(0, -1);
+    const missing2 = [];
+    let current2 = root;
+    for (const segment of parentSegments) {
+      current2 = join(current2, segment);
+      const entry = lstatSync(current2, { bigint: true, throwIfNoEntry: false });
+      if (missing2.length) {
+        if (entry !== void 0) return;
+        missing2.push(segment);
+        continue;
+      }
+      if (entry === void 0) {
+        missing2.push(segment);
+        continue;
+      }
+      if (!entry.isDirectory()) return;
+      ancestors.push(`${entry.dev}:${entry.ino}`);
+    }
+    if (lstatSync(path2, { bigint: true, throwIfNoEntry: false }) !== void 0) return;
+    const chain = ancestors.join("/");
+    return missing2.length ? `new:${chain}:missing:${JSON.stringify(missing2)}` : `new:${chain}`;
   } catch {
     return;
   }
@@ -12181,14 +12207,14 @@ var init_antigravity_input = __esm({
 // src/acp/permissions.ts
 import { randomUUID } from "node:crypto";
 import { lstatSync as lstatSync2, realpathSync } from "node:fs";
-import { isAbsolute as isAbsolute2, join, relative, resolve as resolve2, sep } from "node:path";
+import { isAbsolute as isAbsolute2, join as join2, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
 function isSafeDeniedLabel(value) {
   return typeof value === "string" && /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
 function workspaceRelative(cwd, path2) {
   if (!path2 || path2.length > 4096 || controls.test(path2) || path2.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return;
-  const rel = relative(cwd, resolve2(cwd, path2));
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute2(rel)) return;
+  const rel = relative2(cwd, resolve2(cwd, path2));
+  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute2(rel)) return;
   return rel;
 }
 function safePath(cwd, path2, rootRead = false) {
@@ -12198,8 +12224,8 @@ function safePath(cwd, path2, rootRead = false) {
   try {
     if (realpathSync(cwd) !== cwd) return false;
     if (!rel) return rootRead && lstatSync2(cwd).isDirectory();
-    for (const part of rel.split(sep)) {
-      current2 = join(current2, part);
+    for (const part of rel.split(sep2)) {
+      current2 = join2(current2, part);
       if (lstatSync2(current2, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
     }
     return true;
@@ -12601,7 +12627,7 @@ var init_types = __esm({
 // src/adapters/grok-path.ts
 import { accessSync, constants as constants2, existsSync, realpathSync as realpathSync2, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname as dirname2, isAbsolute as isAbsolute4, join as join3, resolve as resolve4, sep as sep2 } from "node:path";
+import { delimiter, dirname, isAbsolute as isAbsolute4, join as join4, resolve as resolve4, sep as sep3 } from "node:path";
 function executable(file) {
   try {
     accessSync(file, constants2.X_OK);
@@ -12615,11 +12641,11 @@ function trusted(file, home, cwd) {
   if (uid === void 0 || !executable(file)) return false;
   try {
     for (const candidate of [file, realpathSync2(file)]) {
-      if (!candidate.startsWith(home + sep2)) return false;
-      for (let entry = candidate; entry !== dirname2(entry); entry = dirname2(entry)) {
+      if (!candidate.startsWith(home + sep3)) return false;
+      for (let entry = candidate; entry !== dirname(entry); entry = dirname(entry)) {
         const stat = statSync(entry);
         if (stat.uid !== uid || stat.mode & 18) return false;
-        if (stat.isDirectory() && (existsSync(join3(entry, ".git")) || entry === cwd && cwd !== home)) return false;
+        if (stat.isDirectory() && (existsSync(join4(entry, ".git")) || entry === cwd && cwd !== home)) return false;
         if (entry === home) break;
       }
     }
@@ -12640,15 +12666,15 @@ function sameFile(a, b) {
 function grokPath(path2 = process.env.PATH ?? "", cwd = process.cwd(), home = homedir()) {
   if (!isAbsolute4(home) || home !== resolve4(home) || home === "/") return path2;
   const entries = path2.split(delimiter);
-  const dispatcher = join3(home, ".local/state/omarchy/agent-accounts/bin");
-  const user = join3(home, ".local/bin");
+  const dispatcher = join4(home, ".local/state/omarchy/agent-accounts/bin");
+  const user = join4(home, ".local/bin");
   if (!entries.includes(dispatcher)) return path2;
   const first = entries.findIndex((dir) => executable(resolve4(cwd, dir, "grok")));
   if (entries[first] !== dispatcher) return path2;
   const system = entries.findIndex((dir, index) => index > first && (dir === "/usr/bin" || dir === "/bin"));
   if (system < 0 || entries.slice(0, system).includes(user)) return path2;
-  const binary = join3(user, "grok");
-  if (!trusted(join3(dispatcher, "grok"), home, cwd) || !trusted(binary, home, cwd)) return path2;
+  const binary = join4(user, "grok");
+  if (!trusted(join4(dispatcher, "grok"), home, cwd) || !trusted(binary, home, cwd)) return path2;
   for (const dir of entries.slice(first + 1, system)) {
     const candidate = resolve4(cwd, dir, "grok");
     if (!executable(candidate)) continue;
@@ -12665,7 +12691,7 @@ var init_grok_path = __esm({
 // src/adapters/versions.ts
 import { execFile } from "node:child_process";
 import { accessSync as accessSync2, constants as constants3, statSync as statSync2 } from "node:fs";
-import { delimiter as delimiter2, isAbsolute as isAbsolute5, join as join4 } from "node:path";
+import { delimiter as delimiter2, isAbsolute as isAbsolute5, join as join5 } from "node:path";
 import { promisify } from "node:util";
 async function modelLauncher(adapter, availability) {
   const info = availability ?? await adapter.checkAvailability();
@@ -12680,7 +12706,7 @@ function launcher(binary, path2) {
   if (isAbsolute5(binary)) return binary;
   for (const dir of path2.split(delimiter2)) {
     if (!isAbsolute5(dir)) continue;
-    const file = join4(dir, binary);
+    const file = join5(dir, binary);
     try {
       accessSync2(file, constants3.X_OK);
       if (statSync2(file).isFile()) return file;
@@ -28191,7 +28217,7 @@ function runSignalsOf(values2) {
 // src/approval/actor.ts
 import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
-import { isAbsolute as isAbsolute3, join as join2, resolve as resolve3 } from "node:path";
+import { isAbsolute as isAbsolute3, join as join3, resolve as resolve3 } from "node:path";
 
 // src/routing/schema.ts
 init_types();
@@ -28268,7 +28294,7 @@ async function proofDirectory(root, create) {
   const uid = process.getuid?.();
   const base = await lstat(root);
   if (!base.isDirectory() || base.uid !== uid || base.mode & 18) throw new Error();
-  const dir = join2(root, "permission-actors");
+  const dir = join3(root, "permission-actors");
   if (create) await mkdir(dir, { recursive: true, mode: 448 });
   const stat = await lstat(dir);
   if (!stat.isDirectory() || stat.uid !== uid || stat.mode & 63) throw new Error();
@@ -28278,7 +28304,7 @@ async function consumeActor(tool, input, baseDir = process.env.FBE_ROUTE_DATA) {
   try {
     const key = digest(tool, schemas[tool].parse(input));
     const dir = await proofDirectory(baseDir, false);
-    const path2 = join2(dir, key);
+    const path2 = join3(dir, key);
     const claimed = `${path2}.${randomUUID2()}`;
     await rename(path2, claimed);
     try {
@@ -28313,7 +28339,7 @@ init_grok_path();
 init_versions2();
 import { execFile as execFile2 } from "node:child_process";
 import { accessSync as accessSync3, constants as constants4, existsSync as existsSync2, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
-import { basename, delimiter as delimiter3, dirname as dirname3, isAbsolute as isAbsolute6, join as join5, resolve as resolve5 } from "node:path";
+import { basename, delimiter as delimiter3, dirname as dirname2, isAbsolute as isAbsolute6, join as join6, resolve as resolve5 } from "node:path";
 var DEFAULT_PROVIDER = "antigravity";
 var NONE_AVAILABLE = "No supported ACP harnesses are available.";
 var UnavailableProvider = class extends Error {
@@ -28321,11 +28347,11 @@ var UnavailableProvider = class extends Error {
 var packageBin = "/usr/share/omarchy/bin";
 var launcher2 = "/omarchy/agent-accounts/bin/";
 function trustedPackageTool(name) {
-  const file = join5(packageBin, name);
+  const file = join6(packageBin, name);
   try {
     const stat = statSync3(file);
     const target = realpathSync3(file);
-    return stat.isFile() && stat.uid === 0 && !(stat.mode & 18) && (target === file || target === join5("/usr/bin", name));
+    return stat.isFile() && stat.uid === 0 && !(stat.mode & 18) && (target === file || target === join6("/usr/bin", name));
   } catch {
     return false;
   }
@@ -28334,7 +28360,7 @@ var checkOmarchy = async (binary, directory2) => {
   if (process.platform !== "linux" || !trustedPackageTool("omarchy") || !trustedPackageTool("omarchy-default-agent") || !trustedPackageTool("omarchy-install-ai-cli")) return null;
   return new Promise((done) => {
     const path2 = [packageBin, "/usr/bin", ...directory2 ? [directory2] : []].join(":");
-    execFile2(join5(packageBin, "omarchy"), ["default", "agent", "--installed", binary], {
+    execFile2(join6(packageBin, "omarchy"), ["default", "agent", "--installed", binary], {
       cwd: "/",
       env: { PATH: path2 },
       timeout: 1200,
@@ -28347,13 +28373,13 @@ var checkOmarchy = async (binary, directory2) => {
   });
 };
 function insideRepo(directory2) {
-  for (let dir = directory2; dirname3(dir) !== dir; dir = dirname3(dir)) {
-    if (existsSync2(join5(dir, ".git"))) return true;
+  for (let dir = directory2; dirname2(dir) !== dir; dir = dirname2(dir)) {
+    if (existsSync2(join6(dir, ".git"))) return true;
   }
   return false;
 }
 function locate(binary, cwd, path2) {
-  const directories = isAbsolute6(binary) ? [dirname3(binary)] : path2.split(delimiter3);
+  const directories = isAbsolute6(binary) ? [dirname2(binary)] : path2.split(delimiter3);
   for (const entry of directories) {
     const file = resolve5(cwd, entry, basename(binary));
     if (!isAbsolute6(entry) && existsSync2(resolve5(entry, basename(binary)))) return null;
@@ -28361,7 +28387,7 @@ function locate(binary, cwd, path2) {
       accessSync3(file, constants4.X_OK);
       if (!statSync3(file).isFile()) continue;
       const target = realpathSync3(file);
-      if (!isAbsolute6(entry) || dirname3(file) === cwd || dirname3(target) === cwd || insideRepo(dirname3(file)) || insideRepo(dirname3(target))) return null;
+      if (!isAbsolute6(entry) || dirname2(file) === cwd || dirname2(target) === cwd || insideRepo(dirname2(file)) || insideRepo(dirname2(target))) return null;
       if (file.includes(launcher2) || target.includes(launcher2)) continue;
       return file;
     } catch {
@@ -28379,7 +28405,7 @@ async function detectInstallation(binary, cwd = process.cwd(), path2 = process.e
   }
   if (file === null) return { installed: null, source: "path" };
   if (!isAbsolute6(binary)) {
-    const installed = await check2(name, file && dirname3(file)).catch(() => null);
+    const installed = await check2(name, file && dirname2(file)).catch(() => null);
     if (installed === false || installed && file) return { installed, source: "omarchy" };
   }
   return { installed: Boolean(file), source: "path" };
@@ -28441,7 +28467,7 @@ async function listProviderModels(registry2, provider, probe) {
 import { execFile as execFile3 } from "node:child_process";
 import { mkdtemp, rm, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 var RevisionConflictError = class extends Error {
   spaceId;
   path;
@@ -28647,8 +28673,8 @@ async function getSpaceDoc(spaceId, path2, options = {}) {
   };
 }
 async function writeSpaceDoc(spaceId, path2, content, optimistic, options = {}) {
-  const tempDir = await mkdtemp(join6(tmpdir(), "fbe-space-doc-"));
-  const tempFile = join6(tempDir, "payload.txt");
+  const tempDir = await mkdtemp(join7(tmpdir(), "fbe-space-doc-"));
+  const tempFile = join7(tempDir, "payload.txt");
   try {
     await writeFile2(tempFile, content, "utf8");
     const args = ["doc", "write", spaceId, path2, "--file", tempFile];
@@ -29297,7 +29323,7 @@ async function resolveModels(registry2, request, probe) {
 // src/routing/store.ts
 import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
 import { lstat as lstat2, mkdir as mkdir2, readFile as readFile2, readdir as readdir2, realpath as realpath2, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute7, join as join7, resolve as resolve6 } from "node:path";
+import { isAbsolute as isAbsolute7, join as join8, resolve as resolve6 } from "node:path";
 var snapshot = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var selection = snapshot.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
@@ -29318,7 +29344,7 @@ async function privateDirectory(root, segments, create = false) {
   try {
     if (await realpath2(path2) !== path2) throw storageError();
     for (const segment of ["", ...segments]) {
-      path2 = join7(path2, segment);
+      path2 = join8(path2, segment);
       if (create && segment) await mkdir2(path2, { recursive: true, mode: 448 });
       const stat = await lstat2(path2);
       if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & (segment ? 63 : 18)) {
@@ -29359,39 +29385,39 @@ var RouteStore = class {
   scope;
   async current() {
     const dir = await directory(this.root, this.scope);
-    return dir ? load(join7(dir, "default.json"), selection) : null;
+    return dir ? load(join8(dir, "default.json"), selection) : null;
   }
   async permissions() {
     const dir = await directory(this.root, this.scope);
-    const saved = dir && await load(join7(dir, "permissions.json"), policy);
+    const saved = dir && await load(join8(dir, "permissions.json"), policy);
     return saved || { mode: "orchestrator", revision: null };
   }
   async setPermissions(mode) {
     const dir = await directory(this.root, this.scope, true);
-    await save(join7(dir, "permissions.json"), policy.parse({ mode, revision: randomUUID3() }));
+    await save(join8(dir, "permissions.json"), policy.parse({ mode, revision: randomUUID3() }));
   }
   async set(route) {
     const dir = await directory(this.root, this.scope, true);
-    await save(join7(dir, "default.json"), selection.parse({ routeId: randomUUID3(), route }));
+    await save(join8(dir, "default.json"), selection.parse({ routeId: randomUUID3(), route }));
   }
   async clear() {
     const dir = await directory(this.root, this.scope);
-    if (dir) await rm2(join7(dir, "default.json"), { force: true });
+    if (dir) await rm2(join8(dir, "default.json"), { force: true });
   }
   async issue(taskId, route, defaultId) {
     const dir = await directory(this.root, this.scope, true);
     const routeId = randomUUID3();
-    await save(join7(dir, `${hash(taskId)}.json`), assignment.parse({ routeId, route, defaultId }));
+    await save(join8(dir, `${hash(taskId)}.json`), assignment.parse({ routeId, route, defaultId }));
     return routeId;
   }
   async hasAssignment(taskId) {
     const dir = await directory(this.root, this.scope);
-    return !!dir && !!await load(join7(dir, `${hash(taskId)}.json`), assignment);
+    return !!dir && !!await load(join8(dir, `${hash(taskId)}.json`), assignment);
   }
   async claim(taskId, routeId, request) {
     const dir = await directory(this.root, this.scope);
     if (!dir) throw storageError();
-    const path2 = join7(dir, `${hash(taskId)}.json`);
+    const path2 = join8(dir, `${hash(taskId)}.json`);
     const info = await load(path2, assignment);
     if (!info || info.routeId !== routeId || info.route.provider !== request.provider || info.route.model !== request.model || info.route.effort !== request.effort) {
       throw new RouteError("Missing, stale or mismatched task handoff. Ask the orchestrator to resolve it again.");
@@ -29589,7 +29615,7 @@ import {
   rmdirSync
 } from "node:fs";
 import { createConnection, createServer } from "node:net";
-import { isAbsolute as isAbsolute9, join as join8, resolve as resolve7 } from "node:path";
+import { isAbsolute as isAbsolute9, join as join9, resolve as resolve7 } from "node:path";
 var path = external_exports.string().min(1).max(4096).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 var actionSchema = external_exports.object({
   provider: external_exports.enum(["antigravity", "grok"]),
@@ -29606,10 +29632,10 @@ function reviewPath(root, ref, diagnostic = false) {
   if (!isAbsolute9(root) || root === "/" || resolve7(root) !== root || /[\x00-\x1f$]/.test(root) || ref.orchestratorSessionId === ref.agentSessionId || !ids.every((id2) => bindingId.safeParse(id2).success) || !uuid2.safeParse(ref.reviewId).success) throw unavailable();
   if (diagnostic) ids.unshift("terminal-diagnosis");
   const key = createHash4("sha256").update(JSON.stringify([...ids, ref.reviewId])).digest("hex");
-  return join8(root, "reviews", key);
+  return join9(root, "reviews", key);
 }
 function privateDirectory2(root, directory2, create) {
-  for (const dir of [root, join8(root, "reviews"), directory2]) {
+  for (const dir of [root, join9(root, "reviews"), directory2]) {
     if (create) mkdirSync(dir, { recursive: dir !== directory2, mode: 448 });
     const info = lstatSync3(dir);
     if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & (dir === root ? 18 : 63) || realpathSync4(dir) !== dir) throw unavailable();
@@ -29656,7 +29682,7 @@ async function publishReview(root, binding, action, signal, onReady, report) {
     const channel = privateDirectory2(root, key, true);
     directory2 = key;
     fd = channel.fd;
-    const endpoint = join8(channel.prefix, randomUUID4());
+    const endpoint = join9(channel.prefix, randomUUID4());
     return await new Promise((resolve11) => {
       deny = () => resolve11("deny");
       timer = setTimeout(deny, ms);
@@ -29713,7 +29739,7 @@ async function offerDiagnosis(root, scope, proof, signal, current2) {
   const snapshot3 = investigation.parse(proof);
   if (signal.aborted || !await current2() || signal.aborted) return;
   const channel = privateDirectory2(root, directory2, true);
-  const endpoint = join8(channel.prefix, randomUUID4());
+  const endpoint = join9(channel.prefix, randomUUID4());
   const expires = Date.now() + 12e4;
   const server = createServer();
   return new Promise((resolve11) => {
@@ -29770,7 +29796,7 @@ async function redeemDiagnosis(root, scope, ref, signal) {
   try {
     const names = readdirSync(channel.prefix);
     if (names.length !== 1) throw unavailable();
-    const endpoint = join8(channel.prefix, uuid2.parse(names[0]));
+    const endpoint = join9(channel.prefix, uuid2.parse(names[0]));
     const info = lstatSync3(endpoint);
     if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 63) throw unavailable();
     peer = createConnection(endpoint);
@@ -29803,7 +29829,7 @@ async function inspectReview(root, binding, ownerLifetimeSignal) {
     fd = channel.fd;
     const names = readdirSync(channel.prefix);
     if (names.length !== 1) throw unavailable();
-    const endpoint = join8(channel.prefix, uuid2.parse(names[0]));
+    const endpoint = join9(channel.prefix, uuid2.parse(names[0]));
     const info = lstatSync3(endpoint);
     if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 63) throw unavailable();
     const client = createConnection(endpoint);
@@ -30738,7 +30764,7 @@ function validateDroidCommitCommand(command) {
 import { createHash as createHash5 } from "node:crypto";
 import { chmod, mkdtemp as mkdtemp2, readFile as readFile3, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { delimiter as delimiter4, join as join9 } from "node:path";
+import { delimiter as delimiter4, join as join10 } from "node:path";
 var SAFE_PROBE = "factory-safe-probe";
 function buildShimScript(params) {
   const knownCommands = /* @__PURE__ */ new Set([...BLOCKED_GIT_SUBCOMMANDS, "config", SAFE_PROBE]);
@@ -30910,11 +30936,11 @@ process.exit(res.status ?? 0);
 }
 async function createGitGuardShim(options = {}) {
   const rootDir = await mkdtemp2(
-    join9(tmpdir2(), options.tempDirPrefix ?? "fbe-git-guard-")
+    join10(tmpdir2(), options.tempDirPrefix ?? "fbe-git-guard-")
   );
-  const binDir = join9(rootDir, "bin");
-  const shimPath = join9(binDir, "git");
-  const auditLogPath = join9(rootDir, "blocked-git.jsonl");
+  const binDir = join10(rootDir, "bin");
+  const shimPath = join10(binDir, "git");
+  const auditLogPath = join10(rootDir, "blocked-git.jsonl");
   const { mkdir: mkdir4 } = await import("node:fs/promises");
   await mkdir4(binDir, { recursive: true });
   const script = buildShimScript({
@@ -30982,7 +31008,7 @@ async function withGitGuard(fn, options) {
 import { execFile as execFile6 } from "node:child_process";
 import { createHash as createHash6 } from "node:crypto";
 import { accessSync as accessSync4, constants as constants6 } from "node:fs";
-import { delimiter as delimiter5, join as join10 } from "node:path";
+import { delimiter as delimiter5, join as join11 } from "node:path";
 import { promisify as promisify4 } from "node:util";
 var execFileAsync = promisify4(execFile6);
 function resolveRealGitBinary() {
@@ -30990,7 +31016,7 @@ function resolveRealGitBinary() {
   for (const dir of pathEntries) {
     if (!dir) continue;
     if (dir.includes("fbe-git-guard-")) continue;
-    const candidate = join10(dir, "git");
+    const candidate = join11(dir, "git");
     try {
       accessSync4(candidate, constants6.X_OK);
       return candidate;
@@ -31281,7 +31307,7 @@ import {
   writeFile as writeFile5
 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 // src/runner/selection.ts
@@ -31435,7 +31461,7 @@ function resolveDefaultRunStoreDir() {
   if (fromPluginData) {
     return fromPluginData;
   }
-  return join11(homedir2(), ".factory", "data", "factory-byok-extended");
+  return join12(homedir2(), ".factory", "data", "factory-byok-extended");
 }
 var RunStore = class {
   baseDir;
@@ -31443,16 +31469,16 @@ var RunStore = class {
   logsDir;
   constructor(options = {}) {
     this.baseDir = options.baseDir ?? resolveDefaultRunStoreDir();
-    this.runsDir = join11(this.baseDir, "runs");
-    this.logsDir = join11(this.baseDir, "logs");
+    this.runsDir = join12(this.baseDir, "runs");
+    this.logsDir = join12(this.baseDir, "logs");
   }
   getRunPath(runId) {
     assertRunId(runId);
-    return join11(this.runsDir, `${runId}.json`);
+    return join12(this.runsDir, `${runId}.json`);
   }
   getLogPath(runId) {
     assertRunId(runId);
-    return join11(this.logsDir, `${runId}.jsonl`);
+    return join12(this.logsDir, `${runId}.jsonl`);
   }
   async ensureDirectories() {
     await Promise.all([
@@ -31501,7 +31527,7 @@ var RunStore = class {
     for (const file of entries) {
       if (!file.endsWith(".json")) continue;
       try {
-        const raw = await readFile4(join11(this.runsDir, file), "utf8");
+        const raw = await readFile4(join12(this.runsDir, file), "utf8");
         const record2 = parseRecord(raw, target);
         if (record2) records.push(record2);
       } catch {
@@ -31613,10 +31639,10 @@ var RunStore = class {
   }
   async claim(identity, conflict, deadline = 0) {
     const key = createHash8("sha256").update(JSON.stringify(identity)).digest("hex");
-    const dir = join11(this.baseDir, "turns", key);
+    const dir = join12(this.baseDir, "turns", key);
     await mkdir3(dir, { recursive: true, mode: 448 });
     const ticket = `${process.pid}-${randomUUID5()}`;
-    const path2 = join11(dir, ticket);
+    const path2 = join12(dir, ticket);
     await writeFile5(path2, "", { flag: "wx", mode: 384 });
     const release = () => unlink2(path2);
     try {
@@ -31663,7 +31689,7 @@ init_types();
 
 // src/routing/switch-store.ts
 import { createHash as createHash9, randomUUID as randomUUID6 } from "node:crypto";
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 init_types();
 var choice = external_exports.object({
   model: external_exports.string().refine(isSafeModelId),
@@ -31686,7 +31712,7 @@ var bindingKey = (target, scope) => digest3(
 );
 async function switchSnapshot(baseDir, target, scope) {
   const dir = await privateDirectory(baseDir, ["switches"]);
-  const saved = dir ? await load(join12(dir, `${threadKey(target)}.json`), metadata) : null;
+  const saved = dir ? await load(join13(dir, `${threadKey(target)}.json`), metadata) : null;
   if (saved && scope && saved.binding !== bindingKey(target, scope)) {
     throw new RouteError("The pending selection belongs to a different Workstream binding.");
   }
@@ -31738,13 +31764,13 @@ async function writeSwitch(baseDir, target, scope, pending) {
     recovery: target.uncertain,
     pending
   });
-  await save(join12(dir, `${threadKey(target)}.json`), state);
+  await save(join13(dir, `${threadKey(target)}.json`), state);
 }
 
 // src/runner/changes.ts
 import { execFile as execFile7 } from "node:child_process";
 import { lstat as lstat3 } from "node:fs/promises";
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 import { promisify as promisify5 } from "node:util";
 var git = promisify5(execFile7);
 async function snapshotChanges(root) {
@@ -31763,7 +31789,7 @@ async function snapshotChanges(root) {
       const path2 = /^(?:1 (?:\S+ ){7}|u (?:\S+ ){9}|\? )(.+)$/s.exec(entry)?.[1];
       if (!path2 || path2.includes("\uFFFD")) return;
       try {
-        const stat = await lstat3(join13(root, path2), { bigint: true });
+        const stat = await lstat3(join14(root, path2), { bigint: true });
         state.set(path2, `${entry}:${stat.ino}:${stat.mtimeNs}:${stat.size}:${stat.mode}`);
       } catch (error2) {
         if (error2.code !== "ENOENT") throw error2;

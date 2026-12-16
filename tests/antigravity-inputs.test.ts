@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { link, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import type { Stream, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessPermissionRequest } from '../src/adapters/types.js';
-import { checkPreviewFields } from '../src/acp/antigravity-input.js';
+import type { PermissionDenialReason } from '../src/acp/diagnostics.js';
+import { checkPreviewFields, editIdentity } from '../src/acp/antigravity-input.js';
 import { decidePermission, inspectFileContent } from '../src/acp/permissions.js';
 
 async function fixture(t: TestContext) {
@@ -461,4 +462,256 @@ it('rejects hidden multi-hunk diff and location fields stripped by the ACP SDK a
     rawInput: { TargetFile: path, get ReplacementChunks(): unknown { throw new Error('PRIVATE_CHUNKS'); } },
     locations: [{ path }], content: [makeDiff()],
   }, 'file_shape', { target: 'invalid', location: 'matching', preview: 'same_target_diff', metadata: false });
+});
+
+it('allows native file creation inside single, nested missing and existing parent directories', async t => {
+  const { cwd } = await fixture(t);
+  const runCreate = async (
+    rawInput: Record<string, unknown>,
+    extra: Partial<ToolCallUpdate> = {},
+  ) => {
+    const seen = new Set<string>();
+    const reviews: HarnessPermissionRequest[] = [];
+    const reasons: PermissionDenialReason[] = [];
+    const request = {
+      sessionId: 'fixture',
+      options: [
+        { kind: 'allow_once' as const, optionId: 'yes', name: 'Once' },
+        { kind: 'reject_once' as const, optionId: 'no', name: 'No' },
+      ],
+      toolCall: { toolCallId: 'create-op', kind: 'edit' as const, rawInput, ...extra },
+    };
+    const decide = () => decidePermission(request, {
+      cwd,
+      prompt: '',
+      onPermission: async action => {
+        reviews.push(action);
+        return 'allow_once';
+      },
+    }, new AbortController().signal, seen, undefined, 'antigravity', reason => reasons.push(reason));
+    const reply = await decide();
+    const replay = await decide();
+    return { reply, replay, reviews, reasons };
+  };
+
+  // Single missing parent directory (absolute and relative, with and without Overwrite / diff preview).
+  const single = join(cwd, 'newdir/file.ts');
+  for (const raw of [
+    { Path: single, Content: 'PRIVATE\n' },
+    { Path: single, Content: 'PRIVATE\n', Overwrite: false },
+    { Path: single, Content: 'PRIVATE\n', Overwrite: true },
+    { Path: 'newdir/file.ts', Content: 'PRIVATE\n', Overwrite: false },
+  ]) {
+    const res = await runCreate(raw, {
+      locations: [{ path: raw.Path, line: 1 }],
+      content: [{ type: 'diff', path: raw.Path, oldText: null, newText: raw.Content }],
+    });
+    assert.deepEqual(res.reply.outcome, { outcome: 'selected', optionId: 'yes' });
+    assert.deepEqual(res.replay.outcome, { outcome: 'selected', optionId: 'no' });
+    assert.equal(res.reviews.length, 1);
+    assert.equal(res.reviews[0]!.kind, 'edit');
+    assert.deepEqual(res.reviews[0]!.paths, [raw.Path]);
+    assert.deepEqual(res.reasons, ['request_repeated']);
+    assert.doesNotMatch(JSON.stringify(res.reviews), /PRIVATE|create-op/);
+  }
+
+  // Nested missing parent directories when all parents are missing and when a prefix exists.
+  const nested = join(cwd, '.e2e/logs/nested/file.mjs');
+  const allMissing = await runCreate({ Path: nested, Content: 'export const ok = true;\n', Overwrite: false });
+  assert.deepEqual(allMissing.reply.outcome, { outcome: 'selected', optionId: 'yes' });
+  assert.equal(allMissing.reviews.length, 1);
+  assert.deepEqual(allMissing.reasons, ['request_repeated']);
+
+  await mkdir(join(cwd, '.e2e'));
+  const partialMissing = await runCreate({ Path: nested, Content: 'export const ok = true;\n', Overwrite: true });
+  assert.deepEqual(partialMissing.reply.outcome, { outcome: 'selected', optionId: 'yes' });
+  assert.equal(partialMissing.reviews.length, 1);
+  assert.deepEqual(partialMissing.reasons, ['request_repeated']);
+
+  // Replacement-only edits (create: false) on missing paths stay denied before review.
+  const replaceMissing = await runCreate({ Path: nested, Target: 'old', Replacement: 'new' });
+  assert.deepEqual(replaceMissing.reply.outcome, { outcome: 'selected', optionId: 'no' });
+  assert.equal(replaceMissing.reviews.length, 0);
+  assert.deepEqual(replaceMissing.reasons, ['request_ineligible', 'request_repeated']);
+
+  // Existing parent directory creation and Overwrite: false / true behavior remain unchanged.
+  await mkdir(join(cwd, 'existing'));
+  const inExisting = join(cwd, 'existing/created.ts');
+  for (const raw of [
+    { Path: inExisting, Content: 'first\n' },
+    { Path: inExisting, Content: 'first\n', Overwrite: false },
+    { Path: inExisting, Content: 'first\n', Overwrite: true },
+  ]) {
+    const res = await runCreate(raw);
+    assert.deepEqual(res.reply.outcome, { outcome: 'selected', optionId: 'yes' });
+    assert.equal(res.reviews.length, 1);
+  }
+  await writeFile(inExisting, 'exists\n');
+  for (const raw of [
+    { Path: inExisting, Content: 'second\n' },
+    { Path: inExisting, Content: 'second\n', Overwrite: false },
+  ]) {
+    const denied = await runCreate(raw);
+    assert.deepEqual(denied.reply.outcome, { outcome: 'selected', optionId: 'no' });
+    assert.equal(denied.reviews.length, 0);
+    assert.deepEqual(denied.reasons, ['request_ineligible', 'request_repeated']);
+  }
+  const overwritten = await runCreate({ Path: inExisting, Content: 'second\n', Overwrite: true });
+  assert.deepEqual(overwritten.reply.outcome, { outcome: 'selected', optionId: 'yes' });
+  assert.equal(overwritten.reviews.length, 1);
+  assert.deepEqual(overwritten.reasons, ['request_repeated']);
+});
+
+it('rejects missing-parent creation under non-directory ancestors, symlinks and sensitive paths', async t => {
+  const { cwd } = await fixture(t);
+  await writeFile(join(cwd, 'blocker'), 'regular file');
+  await mkdir(join(cwd, 'real-dir'));
+  await symlink(join(cwd, 'real-dir'), join(cwd, 'dir-link'));
+  await symlink(join(cwd, 'does-not-exist'), join(cwd, 'dangling-link'));
+  await symlink(join(cwd, 'real-dir'), join(cwd, 'real-dir/sub-link'));
+
+  const expectDeniedBeforeReview = async (target: string, checkDirectIdentity: boolean) => {
+    if (checkDirectIdentity) {
+      assert.equal(editIdentity(cwd, { path: target, create: true, replace: false }), undefined, target);
+      assert.equal(editIdentity(cwd, { path: target, create: true, replace: true }), undefined, target);
+    }
+    let reviews = 0;
+    const reasons: PermissionDenialReason[] = [];
+    const reply = await decidePermission({
+      sessionId: 'fixture',
+      options: [
+        { kind: 'allow_once', optionId: 'yes', name: 'Once' },
+        { kind: 'reject_once', optionId: 'no', name: 'No' },
+      ],
+      toolCall: {
+        toolCallId: `deny-${target}`,
+        kind: 'edit',
+        rawInput: { Path: target, Content: 'PRIVATE\n', Overwrite: false },
+      },
+    }, {
+      cwd,
+      prompt: '',
+      onPermission: async () => { reviews++; return 'allow_once'; },
+    }, new AbortController().signal, new Set(), undefined, 'antigravity', reason => reasons.push(reason));
+    assert.deepEqual(reply.outcome, { outcome: 'selected', optionId: 'no' }, target);
+    assert.equal(reviews, 0, target);
+    assert.deepEqual(reasons, ['request_ineligible'], target);
+  };
+
+  for (const unsafe of [
+    join(cwd, 'blocker/file.ts'),
+    join(cwd, 'blocker/nested/file.ts'),
+    join(cwd, 'dir-link/file.ts'),
+    join(cwd, 'dir-link/nested/file.ts'),
+    join(cwd, 'dangling-link/nested/file.ts'),
+    join(cwd, 'real-dir/sub-link/missing/file.ts'),
+    join(cwd, '../outside/newdir/file.ts'),
+    '../outside/newdir/file.ts',
+    '/outside/newdir/file.ts',
+  ]) {
+    await expectDeniedBeforeReview(unsafe, true);
+  }
+
+  for (const sensitiveTarget of [
+    join(cwd, '.git/new/file'),
+    join(cwd, '.ssh/new/file'),
+    join(cwd, '.env/new/file'),
+    '.git/new/file',
+    '.ssh/new/file',
+    '.env/new/file',
+  ]) {
+    await expectDeniedBeforeReview(sensitiveTarget, false);
+  }
+});
+
+it('rechecks missing-parent creation ancestor chains and missing segments after review', async t => {
+  const { cwd } = await fixture(t);
+  await mkdir(join(cwd, 'symlink-target'));
+
+  const expectToctouDenied = async (
+    target: string,
+    mutateDuringReview: () => Promise<void>,
+    overwrite = false,
+  ) => {
+    let reviews = 0;
+    const reasons: PermissionDenialReason[] = [];
+    const reply = await decidePermission({
+      sessionId: 'fixture',
+      options: [
+        { kind: 'allow_once', optionId: 'yes', name: 'Once' },
+        { kind: 'reject_once', optionId: 'no', name: 'No' },
+      ],
+      toolCall: {
+        toolCallId: `toctou-${target}-${overwrite}`,
+        kind: 'edit',
+        rawInput: { Path: target, Content: 'PRIVATE\n', Overwrite: overwrite },
+      },
+    }, {
+      cwd,
+      prompt: '',
+      onPermission: async () => {
+        reviews++;
+        await mutateDuringReview();
+        return 'allow_once';
+      },
+    }, new AbortController().signal, new Set(), undefined, 'antigravity', reason => reasons.push(reason));
+    assert.deepEqual(reply.outcome, { outcome: 'selected', optionId: 'no' }, target);
+    assert.equal(reviews, 1, target);
+    assert.deepEqual(reasons, ['request_ineligible'], target);
+  };
+
+  // Missing intermediate directory created during review.
+  await expectToctouDenied(
+    join(cwd, '.e2e/logs/nested/file.mjs'),
+    async () => { await mkdir(join(cwd, '.e2e/logs'), { recursive: true }); },
+  );
+
+  // Missing intermediate path created as a symlink during review.
+  await expectToctouDenied(
+    join(cwd, 'sym-race/nested/file.ts'),
+    async () => { await symlink(join(cwd, 'symlink-target'), join(cwd, 'sym-race')); },
+  );
+
+  // Missing intermediate path created as a regular file during review.
+  await expectToctouDenied(
+    join(cwd, 'file-race/nested/file.ts'),
+    async () => { await writeFile(join(cwd, 'file-race'), 'blocker'); },
+  );
+
+  // Nearest existing ancestor replaced/swapped during review.
+  const swapParent = join(cwd, 'swap-parent');
+  await mkdir(swapParent);
+  await expectToctouDenied(
+    join(swapParent, 'missing/file.ts'),
+    async () => {
+      await rename(swapParent, `${swapParent}.old`);
+      await mkdir(swapParent);
+    },
+  );
+
+  // Higher existing ancestor swapped while moving nearest existing ancestor intact (same inode).
+  const outer = join(cwd, 'outer');
+  const inner = join(outer, 'inner');
+  await mkdir(inner, { recursive: true });
+  await expectToctouDenied(
+    join(inner, 'missing/file.ts'),
+    async () => {
+      await rename(outer, `${outer}.old`);
+      await mkdir(outer);
+      await rename(join(`${outer}.old`, 'inner'), inner);
+    },
+  );
+
+  // Target file appears during review (denied for both Overwrite: false and Overwrite: true).
+  const appearFalse = join(cwd, 'appear-false/nested/file.ts');
+  await expectToctouDenied(appearFalse, async () => {
+    await mkdir(join(cwd, 'appear-false/nested'), { recursive: true });
+    await writeFile(appearFalse, 'appeared');
+  }, false);
+
+  const appearTrue = join(cwd, 'appear-true/nested/file.ts');
+  await expectToctouDenied(appearTrue, async () => {
+    await mkdir(join(cwd, 'appear-true/nested'), { recursive: true });
+    await writeFile(appearTrue, 'appeared');
+  }, true);
 });
