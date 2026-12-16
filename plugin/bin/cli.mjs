@@ -8645,7 +8645,7 @@ var init_rpc = __esm({
       }
       async initialize(capabilities) {
         const result = await this.request("initialize", {
-          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.3" },
+          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.4" },
           capabilities
         });
         identifier(result.userAgent);
@@ -9148,8 +9148,9 @@ ${stderr}`);
 });
 
 // src/acp/antigravity-input.ts
-import { lstatSync } from "node:fs";
-import { dirname as dirname3, resolve as resolve3 } from "node:path";
+import { createHash } from "node:crypto";
+import { closeSync, constants as constants4, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { dirname as dirname3, isAbsolute as isAbsolute4, resolve as resolve3 } from "node:path";
 function fields2(input, allowed) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   const proto = Object.getPrototypeOf(input);
@@ -9161,14 +9162,36 @@ function integer2(value, min = 0) {
 function text(value) {
   return typeof value === "string" && !/(?![\r\n\t])[\p{Cc}\p{Cs}]/u.test(value);
 }
+function dense(value, min, max) {
+  if (!Array.isArray(value) || value.length < min || value.length > max) return false;
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i)) return false;
+  }
+  return true;
+}
+function validDiffItem(diff, path) {
+  return fields2(diff, diffKeys) && diff.type === "diff" && diff.path === path && diff._meta == null && text(diff.oldText) && text(diff.newText);
+}
+function validLocationItem(loc, path) {
+  if (!fields2(loc, ["path", "line"]) || loc.path !== path) return false;
+  const { line } = loc;
+  return !Object.hasOwn(loc, "line") || line === null || typeof line === "number" && Number.isInteger(line) && line >= 1 && line <= 4294967295;
+}
 function checkPreviewFields(stream) {
   return { ...stream, readable: stream.readable.pipeThrough(new TransformStream({
     transform(message, controller) {
       if ("method" in message && message.method === "session/request_permission") {
         const call = message.params?.toolCall;
         const raw = call?.rawInput;
-        if (call?.kind === "edit" && raw && typeof raw === "object" && "Replacement" in raw && "Path" in raw && typeof raw.Path === "string" && !validReplacementPreview(call, raw.Path)) {
-          invalidPreviews.add(raw);
+        if (call?.kind === "edit" && raw && typeof raw === "object" && !Array.isArray(raw) && "Path" in raw && typeof raw.Path === "string") {
+          if ("Replacement" in raw && !("Edits" in raw) && !validReplacementPreview(call, raw.Path)) {
+            invalidPreviews.add(raw);
+          }
+          if ("Edits" in raw && !("Replacement" in raw) && !("Target" in raw)) {
+            const expected = Array.isArray(raw.Edits) ? raw.Edits.length : -1;
+            if (!validMultiPreview(call, raw.Path, expected)) invalidPreviews.add(raw);
+            if (!validMultiLocation(call, raw.Path)) invalidLocations.add(raw);
+          }
         }
       }
       controller.enqueue(message);
@@ -9182,13 +9205,35 @@ function validReplacementPreview(call, path) {
   if (!Array.isArray(content)) return false;
   if (!content.length) return true;
   const [diff] = content;
-  return call._meta == null && call.rawOutput == null && content.length === 1 && fields2(diff, diffKeys) && diff.type === "diff" && diff.path === path && diff._meta == null && text(diff.oldText) && text(diff.newText);
+  return call._meta == null && call.rawOutput == null && content.length === 1 && validDiffItem(diff, path);
+}
+function validMultiPreview(call, path, expectedCount) {
+  if (invalidPreviews.has(call.rawInput)) return false;
+  if (expectedCount < minMultiHunks || expectedCount > maxMultiHunks) return false;
+  if (call._meta != null || call.rawOutput != null) return false;
+  if (!dense(call.content, expectedCount, expectedCount)) return false;
+  return call.content.every((diff) => validDiffItem(diff, path));
+}
+function validMultiLocation(call, path) {
+  if (invalidLocations.has(call.rawInput)) return false;
+  if (!dense(call.locations, 1, 1)) return false;
+  return validLocationItem(call.locations[0], path);
 }
 function nativeEdit(call) {
   const raw = call.rawInput;
-  if (call.kind !== "edit" || !fields2(raw, ["Path", "Target", "Replacement", "Content", "Overwrite"]) || typeof raw.Path !== "string" || !raw.Path.trim()) return;
+  if (call.kind !== "edit" || !fields2(raw, ["Path", "Target", "Replacement", "Edits", "Content", "Overwrite"]) || typeof raw.Path !== "string" || !raw.Path.trim()) return;
   if (fields2(raw, ["Path", "Target", "Replacement"]) && text(raw.Target) && raw.Target && text(raw.Replacement)) {
     return { path: raw.Path, create: false, replace: true };
+  }
+  if (fields2(raw, ["Path", "Edits"]) && isAbsolute4(raw.Path) && dense(raw.Edits, minMultiHunks, maxMultiHunks)) {
+    const edits = [];
+    for (const item of raw.Edits) {
+      if (!fields2(item, ["Target", "Replacement"]) || !text(item.Target) || !item.Target.length || !text(item.Replacement)) {
+        return;
+      }
+      edits.push({ target: item.Target, replacement: item.Replacement });
+    }
+    return { path: raw.Path, create: false, replace: true, edits };
   }
   if (!fields2(raw, ["Path", "Content", "Overwrite"]) || !text(raw.Content) || "Overwrite" in raw && typeof raw.Overwrite !== "boolean") return;
   if (call.content?.length) {
@@ -9197,7 +9242,86 @@ function nativeEdit(call) {
   }
   return { path: raw.Path, create: true, replace: raw.Overwrite === true };
 }
-function editIdentity(cwd, edit) {
+function readValidatedFile(cwd, path) {
+  if (!isAbsolute4(path) || resolve3(cwd, path) !== path) return;
+  let fd;
+  try {
+    fd = openSync(path, constants4.O_RDONLY | (constants4.O_NOFOLLOW ?? 0) | (constants4.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(maxMultiFileBytes)) return;
+    const entry = lstatSync(path, { bigint: true });
+    if (!entry.isFile() || entry.dev !== stat.dev || entry.ino !== stat.ino || entry.nlink !== 1n) return;
+    const size = Number(stat.size);
+    const buf = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      const read = readSync(fd, buf, offset, size - offset, null);
+      if (read <= 0) return;
+      offset += read;
+    }
+    const probe = Buffer.allocUnsafe(1);
+    if (readSync(fd, probe, 0, 1, null) !== 0) return;
+    const fileText = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    const digest3 = createHash("sha256").update(buf).digest("hex");
+    return { fileText, identity: `file:${stat.dev}:${stat.ino}:${digest3}` };
+  } catch {
+    return;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync(fd);
+      } catch {
+      }
+    }
+  }
+}
+function matchesChunkDiff(diff, chunk, span, allSpans, fileText) {
+  if (diff.oldText === chunk.target && diff.newText === chunk.replacement) return true;
+  if (diff.oldText === fileText) {
+    if (chunk.target === chunk.replacement) return false;
+    return diff.newText.length === fileText.length - chunk.target.length + chunk.replacement.length && diff.newText.startsWith(fileText.slice(0, span.start)) && diff.newText.endsWith(fileText.slice(span.end)) && diff.newText.slice(span.start, span.start + chunk.replacement.length) === chunk.replacement;
+  }
+  if (!diff.oldText.length) return false;
+  const start = fileText.indexOf(diff.oldText);
+  if (start < 0 || fileText.indexOf(diff.oldText, start + 1) !== -1) return false;
+  const end = start + diff.oldText.length;
+  if (start > span.start || end < span.end) return false;
+  if (chunk.target === chunk.replacement && allSpans.some((other) => other !== span && start <= other.start && end >= other.end)) {
+    return false;
+  }
+  const relStart = span.start - start;
+  const relEnd = span.end - start;
+  return diff.newText === diff.oldText.slice(0, relStart) + chunk.replacement + diff.oldText.slice(relEnd);
+}
+function verifyMultiCorrespondence(fileText, edits, content) {
+  if (!Array.isArray(content) || content.length !== edits.length) return false;
+  const diffs = [];
+  for (let i = 0; i < content.length; i++) {
+    if (!Object.hasOwn(content, i)) return false;
+    const item = content[i];
+    if (!item || typeof item !== "object" || item.type !== "diff" || typeof item.oldText !== "string" || typeof item.newText !== "string") return false;
+    diffs.push({ oldText: item.oldText, newText: item.newText });
+  }
+  const spans = [];
+  for (const chunk of edits) {
+    const start = fileText.indexOf(chunk.target);
+    if (start < 0 || fileText.indexOf(chunk.target, start + 1) !== -1) return false;
+    spans.push({ start, end: start + chunk.target.length });
+  }
+  const entries = edits.map((chunk, i) => ({ chunk, span: spans[i] }));
+  const byOffset = [...entries].sort((a, b) => a.span.start - b.span.start);
+  for (let i = 1; i < byOffset.length; i++) {
+    if (byOffset[i - 1].span.end > byOffset[i].span.start) return false;
+  }
+  const matchesOrder = (ordered) => ordered.every((entry, i) => matchesChunkDiff(diffs[i], entry.chunk, entry.span, spans, fileText));
+  return matchesOrder(entries) || matchesOrder(byOffset);
+}
+function editIdentity(cwd, edit, call) {
+  if (edit.edits) {
+    const loaded = readValidatedFile(cwd, edit.path);
+    if (!loaded || !verifyMultiCorrespondence(loaded.fileText, edit.edits, call?.content)) return;
+    return loaded.identity;
+  }
   const path = resolve3(cwd, edit.path);
   try {
     const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -9227,26 +9351,30 @@ function nativeInput(call) {
   }
   return raw;
 }
-var diffKeys, invalidPreviews;
+var minMultiHunks, maxMultiHunks, maxMultiFileBytes, diffKeys, invalidPreviews, invalidLocations;
 var init_antigravity_input = __esm({
   "src/acp/antigravity-input.ts"() {
     "use strict";
+    minMultiHunks = 2;
+    maxMultiHunks = 64;
+    maxMultiFileBytes = 2 * 1024 * 1024;
     diffKeys = ["type", "path", "oldText", "newText", "_meta"];
     invalidPreviews = /* @__PURE__ */ new WeakSet();
+    invalidLocations = /* @__PURE__ */ new WeakSet();
   }
 });
 
 // src/acp/permissions.ts
 import { randomUUID } from "node:crypto";
 import { lstatSync as lstatSync2, realpathSync as realpathSync3 } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join4, relative, resolve as resolve4, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute5, join as join4, relative, resolve as resolve4, sep as sep2 } from "node:path";
 function isSafeDeniedLabel(value) {
   return typeof value === "string" && /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
 function workspaceRelative(cwd, path) {
   if (!path || path.length > 4096 || controls.test(path) || path.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return;
   const rel = relative(cwd, resolve4(cwd, path));
-  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute4(rel)) return;
+  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute5(rel)) return;
   return rel;
 }
 function safePath(cwd, path, rootRead = false) {
@@ -9372,7 +9500,7 @@ function safeCommand(cwd, command) {
 }
 function isEligiblePermission(request) {
   const { command, paths, cwd, kind } = request;
-  if (!isAbsolute4(cwd) || !Array.isArray(paths) || paths.length > 16 || ![request.conversationId, request.toolCallId, request.title].every(
+  if (!isAbsolute5(cwd) || !Array.isArray(paths) || paths.length > 16 || ![request.conversationId, request.toolCallId, request.title].every(
     (value) => typeof value === "string" && value.trim() && value.length <= 512 && !controls.test(value)
   ) || !paths.every((path) => typeof path === "string" && safePath(cwd, path, kind === "read"))) return false;
   if (kind === "execute") return paths.length === 0 && typeof command === "string" && safeCommand(cwd, command);
@@ -9386,23 +9514,62 @@ function matchesFileLocation(location, target) {
 function inspectFileContent(call, cwd, gate = "file_content") {
   try {
     const raw = call.rawInput;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
     const targets = [...fileFields, "Path"].filter((field) => Object.hasOwn(raw, field));
     const writeShape = targets[0] === "Path" && Object.hasOwn(raw, "Content") && Object.keys(raw).every((key) => ["Path", "Content", "Overwrite"].includes(key));
+    const multiShape = targets[0] === "Path" && Object.hasOwn(raw, "Edits") && Object.keys(raw).every((key) => ["Path", "Edits"].includes(key));
     const simpleShape = gate !== "file_shape" || writeShape || targets.length === 1 && Object.keys(raw).length === 2 && Object.hasOwn(raw, "content") && typeof raw.content === "string";
     const value = targets.length === 1 ? raw[targets[0]] : void 0;
     const { content, locations } = call;
     const target = typeof value === "string" && workspaceRelative(cwd, value) && value.trim() ? value : void 0;
-    if (!content?.length && gate === "file_content") return;
-    const item = content?.length === 1 ? content[0] : void 0;
-    const location = locations?.length === 1 ? locations[0] : void 0;
-    const matching = target && location && onlyFields(location, ["path", "line"]) && location.path === target;
+    if ((content == null || Array.isArray(content) && !content.length) && gate === "file_content" && !multiShape) return;
+    const locationStatus = () => {
+      if (locations == null || Array.isArray(locations) && !locations.length) return "absent";
+      if (!Array.isArray(locations) || locations.length > 1) return "conflicting";
+      if (!Object.hasOwn(locations, 0)) return "conflicting";
+      const loc = locations[0];
+      if (!target || !onlyFields(loc, ["path", "line"]) || loc.path !== target) return "conflicting";
+      return matchesFileLocation(loc, target) ? "matching" : loc.line === void 0 ? "unsupported_line" : "conflicting";
+    };
+    const previewStatus = () => {
+      if (content == null || Array.isArray(content) && !content.length) return "absent";
+      if (!Array.isArray(content)) return "other";
+      if (content.length > 1) {
+        if (!multiShape || content.length > 64) return "multiple";
+        let otherDiff = false;
+        for (let i = 0; i < content.length; i++) {
+          if (!Object.hasOwn(content, i)) return "other";
+          const item2 = content[i];
+          if (!item2 || typeof item2 !== "object" || item2.type !== "diff") return "other";
+          if (!target || item2.path !== target || !isAbsolute5(target) || typeof item2.oldText !== "string") {
+            otherDiff = true;
+          }
+        }
+        return otherDiff ? "other_diff" : "multiple";
+      }
+      if (!Object.hasOwn(content, 0)) return "other";
+      const item = content[0];
+      if (!item || typeof item !== "object" || item.type !== "diff") return "other";
+      return target && item.path === target && isAbsolute5(target) && typeof item.oldText === "string" ? "same_target_diff" : "other_diff";
+    };
+    const hasItemMeta = (list) => {
+      if (!Array.isArray(list)) return false;
+      const limit = Math.min(list.length, 65);
+      for (let i = 0; i < limit; i++) {
+        const entry = Object.hasOwn(list, i) ? list[i] : void 0;
+        if (entry != null && typeof entry === "object" && entry._meta != null) {
+          return true;
+        }
+      }
+      return false;
+    };
     return {
       gate,
       target: target && simpleShape ? "single" : "invalid",
-      location: !locations?.length ? "absent" : !matching ? "conflicting" : matchesFileLocation(location, target) ? "matching" : location.line === void 0 ? "unsupported_line" : "conflicting",
-      preview: !content?.length ? "absent" : !item ? "multiple" : item.type !== "diff" ? "other" : target && item.path === target && isAbsolute4(target) && typeof item.oldText === "string" ? "same_target_diff" : "other_diff",
+      location: locationStatus(),
+      preview: previewStatus(),
       output: call.rawOutput != null,
-      metadata: call._meta != null || item?._meta != null,
+      metadata: call._meta != null || hasItemMeta(content) || hasItemMeta(locations),
       directory: "Cwd" in raw || "cwd" in raw
     };
   } catch {
@@ -9508,15 +9675,19 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
   }
   const native = provider === "antigravity" && params._meta == null;
   const edit = native ? nativeEdit(toolCall) : void 0;
-  if (edit && !edit.create && !validReplacementPreview(toolCall, edit.path)) {
-    return deny("request_unrecognized", true, "file_content");
+  if (edit && !edit.create) {
+    const previewOk = edit.edits ? validMultiPreview(toolCall, edit.path, edit.edits.length) : validReplacementPreview(toolCall, edit.path);
+    if (!previewOk) return deny("request_unrecognized", true, "file_content");
+    if (edit.edits && !validMultiLocation(toolCall, edit.path)) {
+      return deny("request_unrecognized", true, "file_location");
+    }
   }
   const call = edit ? { ...toolCall, rawInput: { TargetFile: edit.path }, content: [] } : native ? { ...toolCall, rawInput: nativeInput(toolCall) } : toolCall;
   const request = provider === "grok" ? grokExecute(params, options.cwd) : describeAction(sessionId, options.cwd, call);
   if (!request) return deny("request_unrecognized");
   if (typeof request === "string") return deny("request_unrecognized", true, request);
   if (!isEligiblePermission(request)) return deny("request_ineligible");
-  const identity = edit && editIdentity(options.cwd, edit);
+  const identity = edit && editIdentity(options.cwd, edit, toolCall);
   if (edit && !identity) return deny("request_ineligible");
   if (!options.onPermission && request.kind === "execute" && !request.paths.length && isSafeDeniedLabel(request.command)) {
     onBlocked?.(request.command);
@@ -9541,7 +9712,7 @@ async function decidePermission(params, options, signal, seen, onBlocked, provid
       if (signal.aborted) return deny("request_cancelled");
       if (isPermissionExpiry(decision)) return deny("review_expired");
       if (answer === "allow_once" && !decision.aborted) {
-        if (edit && (!safePath(options.cwd, edit.path) || editIdentity(options.cwd, edit) !== identity)) {
+        if (edit && (!safePath(options.cwd, edit.path) || editIdentity(options.cwd, edit, toolCall) !== identity)) {
           return deny("request_ineligible");
         }
         return { outcome: { outcome: "selected", optionId: allow.optionId } };
@@ -9568,11 +9739,11 @@ var init_permissions = __esm({
 });
 
 // src/acp/settings.ts
-import { basename as basename2, isAbsolute as isAbsolute5, resolve as resolve5 } from "node:path";
+import { basename as basename2, isAbsolute as isAbsolute6, resolve as resolve5 } from "node:path";
 function launchArgs(adapter, options) {
   const expected = launches.get(adapter.id);
   const approved2 = expected?.launch;
-  if (!approved2 || adapter.agentLabel !== expected.agentLabel || adapter.protocol !== "acp" || adapter.launch?.command !== approved2.command || !Array.isArray(adapter.launch.args) || adapter.launch.args.length !== approved2.args.length || approved2.args.some((arg, i) => arg !== adapter.launch.args[i]) || adapter.binary !== approved2.command && !(isAbsolute5(adapter.binary) && basename2(adapter.binary) === approved2.command)) {
+  if (!approved2 || adapter.agentLabel !== expected.agentLabel || adapter.protocol !== "acp" || adapter.launch?.command !== approved2.command || !Array.isArray(adapter.launch.args) || adapter.launch.args.length !== approved2.args.length || approved2.args.some((arg, i) => arg !== adapter.launch.args[i]) || adapter.binary !== approved2.command && !(isAbsolute6(adapter.binary) && basename2(adapter.binary) === approved2.command)) {
     throw new TurnError("Requires an approved provider and exact ACP launch.");
   }
   if (options.allowShell !== void 0 || options.dangerouslySkipPermissions) {
@@ -10007,13 +10178,13 @@ var init_acp3 = __esm({
 });
 
 // src/cli/main.ts
-import { accessSync as accessSync5, constants as constants5, realpathSync as realpathSync4 } from "node:fs";
+import { accessSync as accessSync5, constants as constants6, realpathSync as realpathSync4 } from "node:fs";
 import { delimiter as delimiter7, join as join12, resolve as resolve8 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/adapters/registry.ts
 init_events();
-import { basename as basename3, isAbsolute as isAbsolute6 } from "node:path";
+import { basename as basename3, isAbsolute as isAbsolute7 } from "node:path";
 
 // src/discovery/index.ts
 init_grok_path();
@@ -10204,7 +10375,7 @@ function assertAcpAdapter(adapter) {
     throw new Error(`${expected.displayName} requires the exact agentLabel '${expected.agentLabel}'.`);
   }
   const launch = adapter.launch;
-  if (launch?.command !== expected.launch.command || typeof adapter.binary !== "string" || adapter.binary !== launch.command && (!isAbsolute6(adapter.binary) || basename3(adapter.binary) !== launch.command) || !Array.isArray(launch.args) || launch.args.length !== expected.launch.args.length || expected.launch.args.some((arg, index) => launch.args[index] !== arg)) {
+  if (launch?.command !== expected.launch.command || typeof adapter.binary !== "string" || adapter.binary !== launch.command && (!isAbsolute7(adapter.binary) || basename3(adapter.binary) !== launch.command) || !Array.isArray(launch.args) || launch.args.length !== expected.launch.args.length || expected.launch.args.some((arg, index) => launch.args[index] !== arg)) {
     const command = [expected.launch.command, ...expected.launch.args].join(" ");
     throw new Error(`${expected.displayName} requires the official ACP launch '${command}'.`);
   }
@@ -10260,11 +10431,11 @@ var HarnessRegistry = class {
     };
     if (signal?.aborted) return fail();
     const binary = adapter.binary;
-    if (!isAbsolute6(binary) && !(await detectInstallation(binary, options.cwd, incoming)).installed) {
+    if (!isAbsolute7(binary) && !(await detectInstallation(binary, options.cwd, incoming)).installed) {
       return fail();
     }
     const info = await adapter.checkAvailability({ path, cwd: options.cwd, signal });
-    if (signal?.aborted || !info.available || info.status !== "available" || info.protocol !== "acp" || !matchesRelease(adapter.id, info) || info.provider !== adapter.id || info.binary !== binary || !info.resolvedPath || !isAbsolute6(info.resolvedPath)) return fail();
+    if (signal?.aborted || !info.available || info.status !== "available" || info.protocol !== "acp" || !matchesRelease(adapter.id, info) || info.provider !== adapter.id || info.binary !== binary || !info.resolvedPath || !isAbsolute7(info.resolvedPath)) return fail();
     const { runAcpTurn: runAcpTurn2 } = await Promise.resolve().then(() => (init_acp3(), acp_exports));
     if (this.get(provider) !== adapter || adapter.binary !== binary) return fail();
     const worker = Object.create(adapter, { binary: { value: info.resolvedPath } });
@@ -10926,7 +11097,7 @@ function validateDroidCommitCommand(command) {
 }
 
 // src/git-guard/shim.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter as delimiter4, join as join5 } from "node:path";
@@ -11138,7 +11309,7 @@ async function createGitGuardShim(options = {}) {
           if (!trimmed) continue;
           try {
             const { probeCwdDigest, ...attempt } = JSON.parse(trimmed);
-            if (expectedProbeCwd && attempt.subcommand === SAFE_PROBE && probeCwdDigest === createHash("sha256").update(binDir).update(expectedProbeCwd).digest("hex")) {
+            if (expectedProbeCwd && attempt.subcommand === SAFE_PROBE && probeCwdDigest === createHash2("sha256").update(binDir).update(expectedProbeCwd).digest("hex")) {
               attempt.cwd = expectedProbeCwd;
             }
             attempts.push(attempt);
@@ -11171,8 +11342,8 @@ async function withGitGuard(fn, options) {
 
 // src/git-guard/audit.ts
 import { execFile as execFile5 } from "node:child_process";
-import { createHash as createHash2 } from "node:crypto";
-import { accessSync as accessSync4, constants as constants4 } from "node:fs";
+import { createHash as createHash3 } from "node:crypto";
+import { accessSync as accessSync4, constants as constants5 } from "node:fs";
 import { delimiter as delimiter5, join as join6 } from "node:path";
 import { promisify as promisify4 } from "node:util";
 var execFileAsync = promisify4(execFile5);
@@ -11183,7 +11354,7 @@ function resolveRealGitBinary() {
     if (dir.includes("fbe-git-guard-")) continue;
     const candidate = join6(dir, "git");
     try {
-      accessSync4(candidate, constants4.X_OK);
+      accessSync4(candidate, constants5.X_OK);
       return candidate;
     } catch {
     }
@@ -11227,7 +11398,7 @@ async function getCurrentHead(cwd) {
 }
 async function getRefDigest(cwd) {
   const refs = await runGit(cwd, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"]);
-  return refs.ok ? createHash2("sha256").update(refs.stdout).digest("hex") : null;
+  return refs.ok ? createHash3("sha256").update(refs.stdout).digest("hex") : null;
 }
 function parsePorcelainStatus(output) {
   const changedSet = /* @__PURE__ */ new Set();
@@ -11389,7 +11560,7 @@ async function capturePostRunGitAudit(cwd, before, blockedGitCommands = []) {
     refsChanged,
     // Two failed reads also compare equal. Only accept a missing HEAD on
     // a named, unborn branch when both successful scans found no refs.
-    refsVerified: !!before.branchBefore && !!branchAfter && !!before.refsBefore && !!refsAfter && (!!before.headBefore && !!headAfter || !before.headBefore && !headAfter && before.refsBefore === refsAfter && refsAfter === createHash2("sha256").digest("hex")),
+    refsVerified: !!before.branchBefore && !!branchAfter && !!before.refsBefore && !!refsAfter && (!!before.headBefore && !!headAfter || !before.headBefore && !headAfter && before.refsBefore === refsAfter && refsAfter === createHash3("sha256").digest("hex")),
     policyViolation,
     changedFiles: parsedStatus.changedFiles,
     diffStat,
@@ -11460,7 +11631,7 @@ async function auditRepoForDroidCommit(cwd, recentCommitsToScan = 5) {
 
 // src/runner/run-store.ts
 init_types();
-import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID2 } from "node:crypto";
 import {
   appendFile,
   mkdir,
@@ -15594,9 +15765,9 @@ function runSignalsOf(values2) {
 }
 
 // src/runner/selection.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 init_types();
-var digest = (value) => createHash3("sha256").update(JSON.stringify(value)).digest("hex");
+var digest = (value) => createHash4("sha256").update(JSON.stringify(value)).digest("hex");
 var hash = external_exports.string().regex(/^[a-f0-9]{64}$/);
 var selectionSchema = external_exports.object({
   version: external_exports.literal(1),
@@ -15921,7 +16092,7 @@ var RunStore = class {
     );
   }
   async claim(identity, conflict, deadline = 0) {
-    const key = createHash4("sha256").update(JSON.stringify(identity)).digest("hex");
+    const key = createHash5("sha256").update(JSON.stringify(identity)).digest("hex");
     const dir = join7(this.baseDir, "turns", key);
     await mkdir(dir, { recursive: true, mode: 448 });
     const ticket = `${process.pid}-${randomUUID2()}`;
@@ -15971,7 +16142,7 @@ import { delimiter as delimiter6 } from "node:path";
 init_types();
 
 // src/routing/switch-store.ts
-import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
 import { join as join9 } from "node:path";
 init_types();
 
@@ -16005,7 +16176,7 @@ var RouteError = class extends Error {
 
 // src/routing/store.ts
 import { lstat, mkdir as mkdir2, readFile as readFile3, readdir as readdir2, realpath as realpath2, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute7, join as join8, resolve as resolve7 } from "node:path";
+import { isAbsolute as isAbsolute8, join as join8, resolve as resolve7 } from "node:path";
 var snapshot2 = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var selection = snapshot2.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot2.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
@@ -16016,7 +16187,7 @@ function missing(error2) {
   return error2?.code === "ENOENT";
 }
 async function privateDirectory(root, segments, create = false) {
-  if (!isAbsolute7(root) || root === "/" || resolve7(root) !== root || /[\x00-\x1f$]/.test(root)) throw storageError();
+  if (!isAbsolute8(root) || root === "/" || resolve7(root) !== root || /[\x00-\x1f$]/.test(root)) throw storageError();
   let path = resolve7(root);
   if (create) await mkdir2(path, { recursive: true, mode: 448 });
   try {
@@ -16057,7 +16228,7 @@ var metadata = external_exports.object({
   recovery: external_exports.boolean(),
   pending: choice.nullable()
 }).strict();
-var digest2 = (...parts) => createHash5("sha256").update(JSON.stringify(parts)).digest("hex");
+var digest2 = (...parts) => createHash6("sha256").update(JSON.stringify(parts)).digest("hex");
 var threadKey = (target) => digest2(target.provider, target.conversationId, target.cwd);
 var bindingKey = (target, scope) => digest2(
   threadKey(target),
@@ -17357,7 +17528,7 @@ function publicRecord(record2) {
 }
 
 // src/cli/main.ts
-var CLI_VERSION = "0.5.3";
+var CLI_VERSION = "0.5.4";
 var DEFAULT_IO = {
   stdout: (text2) => process.stdout.write(text2),
   stderr: (text2) => process.stderr.write(text2)
@@ -17368,7 +17539,7 @@ function findBinaryOnPath(name) {
     if (!dir) continue;
     const candidate = join12(dir, name);
     try {
-      accessSync5(candidate, constants5.X_OK);
+      accessSync5(candidate, constants6.X_OK);
       return candidate;
     } catch {
     }

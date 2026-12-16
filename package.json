@@ -1,6 +1,6 @@
 {
   "name": "factory-byok-extended",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Multi-harness CLI delegation plugin and runner for Factory Droid with edit-only git guards and zero third-party attribution.",
   "type": "module",
   "engines": {

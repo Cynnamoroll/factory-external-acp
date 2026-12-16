@@ -3,8 +3,9 @@ import { link, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
-import type { ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
+import type { Stream, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessPermissionRequest } from '../src/adapters/types.js';
+import { checkPreviewFields } from '../src/acp/antigravity-input.js';
 import { decidePermission, inspectFileContent } from '../src/acp/permissions.js';
 
 async function fixture(t: TestContext) {
@@ -171,4 +172,293 @@ it('rechecks the exact write destination after review', async t => {
   await check('edit', write, false, {}, 'antigravity', () => link(path, `${path}.link`));
   await rm(path);
   await check('edit', write, false, {}, 'antigravity', () => writeFile(path, 'changed'));
+});
+
+it('reviews verified multi-hunk Antigravity edits once and rechecks identity before grant', async t => {
+  const { cwd, path, check } = await fixture(t);
+  const body = 'header\nALPHA_BEFORE\nmid\nBETA_BEFORE\nfooter\n';
+  await writeFile(path, body);
+  const chunkA = { Target: 'ALPHA_BEFORE', Replacement: 'PRIVATE_A' };
+  const chunkB = { Target: 'BETA_BEFORE', Replacement: 'PRIVATE_B' };
+  const diffA = { type: 'diff' as const, path, oldText: 'ALPHA_BEFORE', newText: 'PRIVATE_A' };
+  const diffB = { type: 'diff' as const, path, oldText: 'BETA_BEFORE', newText: 'PRIVATE_B' };
+  const raw = { Path: path, Edits: [chunkA, chunkB] };
+  const locations = [{ path }];
+
+  // Exact observed Antigravity 1.5.31 shape (no line on location, per-chunk snippet diffs).
+  await check('edit', raw, true, { locations, content: [diffA, diffB] });
+  // Contextual snippet diffs and independent full-file per-chunk diffs.
+  await check('edit', raw, true, {
+    locations: [{ path, line: null }],
+    content: [
+      { type: 'diff', path, oldText: 'header\nALPHA_BEFORE\nmid', newText: 'header\nPRIVATE_A\nmid' },
+      { type: 'diff', path, oldText: 'mid\nBETA_BEFORE\nfooter', newText: 'mid\nPRIVATE_B\nfooter' },
+    ],
+  });
+  await check('edit', raw, true, {
+    locations: [{ path, line: 1 }],
+    content: [
+      { type: 'diff', path, oldText: body, newText: body.replace('ALPHA_BEFORE', 'PRIVATE_A') },
+      { type: 'diff', path, oldText: body, newText: body.replace('BETA_BEFORE', 'PRIVATE_B') },
+    ],
+  });
+  // Reverse chunk order accepts both Edits-order and file-offset-order per-chunk diffs, plus deletion.
+  await check('edit', { Path: path, Edits: [chunkB, chunkA] }, true, { locations, content: [diffB, diffA] });
+  await check('edit', { Path: path, Edits: [chunkB, chunkA] }, true, { locations, content: [diffA, diffB] });
+  await check('edit', { Path: path, Edits: [{ Target: 'ALPHA_BEFORE', Replacement: '' }, chunkB] }, true, {
+    locations,
+    content: [{ type: 'diff', path, oldText: 'ALPHA_BEFORE', newText: '' }, diffB],
+  });
+
+  // Reviewer denial returns reject_once with review_not_approved after one review.
+  const deniedReasons: string[] = [];
+  let reviews = 0;
+  const denied = await decidePermission({
+    sessionId: 'fixture',
+    options: [{ kind: 'allow_once', optionId: 'yes', name: 'Once' }, { kind: 'reject_once', optionId: 'no', name: 'No' }],
+    toolCall: { toolCallId: 'multi-deny', kind: 'edit', rawInput: raw, locations, content: [diffA, diffB] },
+  }, { cwd, prompt: '', onPermission: async () => { reviews++; return 'deny'; } },
+  new AbortController().signal, new Set(), undefined, 'antigravity', reason => deniedReasons.push(reason));
+  assert.deepEqual(denied.outcome, { outcome: 'selected', optionId: 'no' });
+  assert.equal(reviews, 1);
+  assert.deepEqual(deniedReasons, ['review_not_approved']);
+
+  // Bounded 64-chunk upper boundary passes.
+  const manyLines = Array.from({ length: 64 }, (_, i) => `ITEM_${i}_OLD`).join('\n') + '\n';
+  await writeFile(path, manyLines);
+  await check('edit', {
+    Path: path,
+    Edits: Array.from({ length: 64 }, (_, i) => ({ Target: `ITEM_${i}_OLD`, Replacement: `PRIVATE_${i}` })),
+  }, true, {
+    locations,
+    content: Array.from({ length: 64 }, (_, i) => ({
+      type: 'diff' as const, path, oldText: `ITEM_${i}_OLD`, newText: `PRIVATE_${i}`,
+    })),
+  });
+
+  // Recheck before grant rejects inode swap, in-place modification, and hardlink creation during review.
+  await writeFile(path, body);
+  await check('edit', raw, false, { locations, content: [diffA, diffB] }, 'antigravity', async () => {
+    await rename(path, `${path}.orig`);
+    await writeFile(path, body);
+  });
+  await check('edit', raw, false, { locations, content: [diffA, diffB] }, 'antigravity', async () => {
+    await writeFile(path, body.replace('mid', 'changed'));
+  });
+  await writeFile(path, body);
+  await check('edit', raw, false, { locations, content: [diffA, diffB] }, 'antigravity', () => link(path, `${path}.link`));
+  // Pre-existing hardlink and symlink are rejected before review.
+  await check('edit', raw, false, { locations, content: [diffA, diffB] });
+  await rm(path);
+  await symlink(`${path}.link`, path);
+  await check('edit', raw, false, { locations, content: [diffA, diffB] });
+  await rm(path);
+  await check('edit', raw, false, { locations, content: [diffA, diffB] });
+});
+
+it('rejects ambiguous overlaps, non-corresponding diffs, malformed chunks and unsupported shapes', async t => {
+  const { cwd, path, check } = await fixture(t);
+  const body = 'header\nALPHA_BEFORE\nmid\nDUP\nDUP\nBETA_BEFORE\nfooter\n';
+  await writeFile(path, body);
+  const other = join(cwd, 'other.txt');
+  const chunkA = { Target: 'ALPHA_BEFORE', Replacement: 'PRIVATE_A' };
+  const chunkB = { Target: 'BETA_BEFORE', Replacement: 'PRIVATE_B' };
+  const diffA = { type: 'diff' as const, path, oldText: 'ALPHA_BEFORE', newText: 'PRIVATE_A' };
+  const diffB = { type: 'diff' as const, path, oldText: 'BETA_BEFORE', newText: 'PRIVATE_B' };
+  const edits = { Path: path, Edits: [chunkA, chunkB] };
+  const locations = [{ path }];
+  const replacementChunks = [{
+    TargetContent: 'ALPHA_BEFORE', ReplacementContent: 'PRIVATE_A', StartLine: 2, EndLine: 2, AllowMultiple: false,
+  }];
+
+  // Missing/multiple locations or missing/single/mismatched diff counts are rejected.
+  await check('edit', edits, false);
+  await check('edit', edits, false, { locations, content: [] });
+  await check('edit', edits, false, { locations, content: [diffA] });
+  await check('edit', edits, false, { locations, content: [diffA, diffB, diffB] });
+  await check('edit', edits, false, { content: [diffA, diffB] });
+  await check('edit', edits, false, { locations: [], content: [diffA, diffB] });
+  await check('edit', edits, false, { locations: [{ path }, { path }], content: [diffA, diffB] });
+  await check('edit', edits, false, { locations: [{ path: other }], content: [diffA, diffB] });
+  await check('edit', edits, false, { locations: [{ path: 'notes.txt' }], content: [diffA, diffB] });
+  await check('edit', edits, false, { locations: [{ path, line: 0 }], content: [diffA, diffB] });
+
+  // Correspondence rejections: missing target, duplicate target in file, duplicate chunks, overlaps,
+  // duplicate diffs, mismatched replacement, combined diff, sequential diff.
+  await check('edit', { Path: path, Edits: [chunkA, { Target: 'MISSING', Replacement: 'PRIVATE_B' }] }, false, {
+    locations, content: [diffA, { type: 'diff', path, oldText: 'MISSING', newText: 'PRIVATE_B' }],
+  });
+  await check('edit', { Path: path, Edits: [chunkA, { Target: 'DUP', Replacement: 'PRIVATE_B' }] }, false, {
+    locations, content: [diffA, { type: 'diff', path, oldText: 'DUP', newText: 'PRIVATE_B' }],
+  });
+  await check('edit', { Path: path, Edits: [chunkA, chunkA] }, false, { locations, content: [diffA, diffA] });
+  await check('edit', {
+    Path: path,
+    Edits: [
+      { Target: 'ALPHA_BEFORE\nmid', Replacement: 'PRIVATE_A\nmid' },
+      { Target: 'mid\nDUP', Replacement: 'mid\nPRIVATE_B' },
+    ],
+  }, false, {
+    locations,
+    content: [
+      { type: 'diff', path, oldText: 'ALPHA_BEFORE\nmid', newText: 'PRIVATE_A\nmid' },
+      { type: 'diff', path, oldText: 'mid\nDUP', newText: 'mid\nPRIVATE_B' },
+    ],
+  });
+  await check('edit', edits, false, { locations, content: [diffA, diffA] });
+  await check('edit', edits, false, {
+    locations, content: [diffA, { ...diffB, newText: 'OTHER_TEXT' }],
+  });
+  await check('edit', edits, false, {
+    locations,
+    content: [{
+      type: 'diff', path, oldText: body,
+      newText: body.replace('ALPHA_BEFORE', 'PRIVATE_A').replace('BETA_BEFORE', 'PRIVATE_B'),
+    }],
+  });
+  const afterAlpha = body.replace('ALPHA_BEFORE', 'PRIVATE_A');
+  await check('edit', edits, false, {
+    locations,
+    content: [
+      { type: 'diff', path, oldText: body, newText: afterAlpha },
+      { type: 'diff', path, oldText: afterAlpha, newText: afterAlpha.replace('BETA_BEFORE', 'PRIVATE_B') },
+    ],
+  });
+
+  // Unsupported alternatives, <2 or >64 chunks, malformed chunks, controls, mixed targets, metadata, non-Antigravity.
+  for (const raw of [
+    { Path: path, Edits: [] },
+    { Path: path, Edits: [chunkA] },
+    { Path: 'notes.txt', Edits: [chunkA, chunkB] },
+    { Path: `${cwd}//notes.txt`, Edits: [chunkA, chunkB] },
+    { Path: join(cwd, '.env'), Edits: [chunkA, chunkB] },
+    { Path: '/outside/notes.txt', Edits: [chunkA, chunkB] },
+    { Path: path, Edits: [{ Target: '', Replacement: 'PRIVATE_A' }, chunkB] },
+    { Path: path, Edits: [{ Target: 'ALPHA_BEFORE\0', Replacement: 'PRIVATE_A' }, chunkB] },
+    { Path: path, Edits: [chunkA, { Target: 'BETA_BEFORE', Replacement: '\u001b' }] },
+    { Path: path, Edits: [chunkA, { Target: '\ud800', Replacement: 'PRIVATE_B' }] },
+    { Path: path, Edits: [chunkA, { ...chunkB, StartLine: 6, EndLine: 6, AllowMultiple: false }] },
+    { Path: path, Edits: [chunkA, { ...chunkB, extra: true }] },
+    { Path: path, Edits: [chunkA, chunkB], ArtifactMetadata: {} },
+    { Path: path, Target: 'ALPHA_BEFORE', Replacement: 'PRIVATE_A', Edits: [chunkA, chunkB] },
+    { Path: path, TargetFile: other, Target: 'ALPHA_BEFORE', Replacement: 'PRIVATE_A' },
+    { Path: path, ReplacementChunks: replacementChunks },
+    { TargetFile: path, ReplacementChunks: replacementChunks },
+    { Path: path, Edits: Array.from({ length: 65 }, () => ({ ...chunkA })) },
+  ]) {
+    await check('edit', raw, false, { locations, content: [diffA, diffB] });
+  }
+  for (const unsafePath of [join(cwd, '.env'), '/outside/notes.txt', `${cwd}//notes.txt`]) {
+    await check('edit', { Path: unsafePath, Edits: [chunkA, chunkB] }, false, {
+      locations: [{ path: unsafePath }],
+      content: [{ ...diffA, path: unsafePath }, { ...diffB, path: unsafePath }],
+    });
+  }
+  await check('edit', edits, false, { locations, content: [diffA, { ...diffB, path: other }] });
+  await check('edit', edits, false, { locations, content: [diffA, { type: 'terminal', terminalId: 'other' }] });
+  await check('edit', edits, false, { locations, content: [diffA, { ...diffB, _meta: {} }] });
+  await check('edit', edits, false, { locations, content: [diffA, { ...diffB, oldText: '\0' }] });
+  await check('edit', edits, false, { locations, content: [diffA, { ...diffB, newText: '\udc00' }] });
+  await check('edit', edits, false, { locations, content: [diffA, diffB], _meta: {} });
+  await check('edit', edits, false, { locations, content: [diffA, diffB], rawOutput: {} });
+  await check('edit', edits, false, { locations, content: [diffA, diffB] }, 'other');
+});
+
+it('rejects hidden multi-hunk diff and location fields stripped by the ACP SDK and reports safe diagnostics', async t => {
+  const { cwd, path } = await fixture(t);
+  const body = 'header\nALPHA_BEFORE\nmid\nBETA_BEFORE\nfooter\n';
+  await writeFile(path, body);
+  const { zRequestPermissionRequest } = await import(new URL(
+    './schema/zod.gen.js', import.meta.resolve('@agentclientprotocol/sdk/unstable'),
+  ).href);
+  const chunkA = { Target: 'ALPHA_BEFORE', Replacement: 'PRIVATE_A' };
+  const chunkB = { Target: 'BETA_BEFORE', Replacement: 'PRIVATE_B' };
+  const diffA = { type: 'diff' as const, path, oldText: 'ALPHA_BEFORE', newText: 'PRIVATE_A' };
+  const diffB = { type: 'diff' as const, path, oldText: 'BETA_BEFORE', newText: 'PRIVATE_B' };
+
+  const throughSdk = async (
+    toolCall: Record<string, unknown>,
+    expected: 'allow' | 'file_content' | 'file_location',
+  ) => {
+    const rawMessage = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'fixture',
+        options: [{ kind: 'allow_once', optionId: 'yes', name: 'Once' }, { kind: 'reject_once', optionId: 'no', name: 'No' }],
+        toolCall,
+      },
+    };
+    const stream = checkPreviewFields({
+      readable: new ReadableStream({ start(controller) { controller.enqueue(rawMessage as never); controller.close(); } }),
+      writable: new WritableStream(),
+    } as Stream);
+    const next = await stream.readable.getReader().read();
+    assert.equal(next.done, false);
+    const parsed = zRequestPermissionRequest.parse((next.value as typeof rawMessage).params);
+    let reviews = 0;
+    const failures: string[][] = [];
+    const reply = await decidePermission(parsed, {
+      cwd, prompt: '', onPermission: async () => { reviews++; return 'allow_once'; },
+    }, new AbortController().signal, new Set(), undefined, 'antigravity',
+    (reason, gate) => failures.push([reason, gate ?? '']));
+    if (expected === 'allow') {
+      assert.deepEqual(reply.outcome, { outcome: 'selected', optionId: 'yes' });
+      assert.equal(reviews, 1);
+      assert.deepEqual(failures, []);
+    } else {
+      assert.deepEqual(reply.outcome, { outcome: 'selected', optionId: 'no' });
+      assert.equal(reviews, 0);
+      assert.deepEqual(failures, [['request_unrecognized', expected]]);
+    }
+  };
+
+  await throughSdk({
+    toolCallId: 'sdk-ok', kind: 'edit', rawInput: { Path: path, Edits: [chunkA, chunkB] },
+    locations: [{ path }], content: [diffA, diffB],
+  }, 'allow');
+  await throughSdk({
+    toolCallId: 'sdk-extra-diff', kind: 'edit', rawInput: { Path: path, Edits: [chunkA, chunkB] },
+    locations: [{ path }], content: [diffA, { ...diffB, extra: true }],
+  }, 'file_content');
+  await throughSdk({
+    toolCallId: 'sdk-extra-loc', kind: 'edit', rawInput: { Path: path, Edits: [chunkA, chunkB] },
+    locations: [{ path, extra: true }], content: [diffA, diffB],
+  }, 'file_location');
+
+  // Safe diagnostics never read newText or Edits getters and classify second-item conflicts without leaks.
+  const makeDiff = (extra: Record<string, unknown> = {}) => ({
+    type: 'diff' as const, path, oldText: 'PRIVATE_OLD', ...extra,
+    get newText(): string { throw new Error('PRIVATE_NEW'); },
+  });
+  const checkEvidence = (
+    call: ToolCallUpdate,
+    gate: 'file_shape' | 'file_content' | 'file_location',
+    expected: Record<string, unknown>,
+  ) => {
+    const evidence = inspectFileContent(call, cwd, gate);
+    assert.deepEqual(evidence, { gate, output: false, directory: false, ...expected });
+    assert.doesNotMatch(JSON.stringify(evidence), /PRIVATE|ALPHA|BETA|notes\.txt/);
+  };
+  checkEvidence({
+    toolCallId: 'opaque', kind: 'edit',
+    rawInput: { Path: path, get Edits(): unknown { throw new Error('PRIVATE_EDITS'); } },
+    locations: [{ path }], content: [makeDiff(), makeDiff({ path: join(cwd, 'other.txt') })],
+  }, 'file_content', { target: 'single', location: 'matching', preview: 'other_diff', metadata: false });
+  checkEvidence({
+    toolCallId: 'opaque', kind: 'edit',
+    rawInput: { Path: path, get Edits(): unknown { throw new Error('PRIVATE_EDITS'); } },
+    locations: [{ path }], content: [makeDiff(), { type: 'terminal', terminalId: 'PRIVATE' }],
+  }, 'file_content', { target: 'single', location: 'matching', preview: 'other', metadata: false });
+  checkEvidence({
+    toolCallId: 'opaque', kind: 'edit',
+    rawInput: { Path: path, get Edits(): unknown { throw new Error('PRIVATE_EDITS'); } },
+    locations: [{ path }], content: [makeDiff(), makeDiff({ _meta: {} })],
+  }, 'file_content', { target: 'single', location: 'matching', preview: 'multiple', metadata: true });
+  checkEvidence({
+    toolCallId: 'opaque', kind: 'edit',
+    rawInput: { TargetFile: path, get ReplacementChunks(): unknown { throw new Error('PRIVATE_CHUNKS'); } },
+    locations: [{ path }], content: [makeDiff()],
+  }, 'file_shape', { target: 'invalid', location: 'matching', preview: 'same_target_diff', metadata: false });
 });

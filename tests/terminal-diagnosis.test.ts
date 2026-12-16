@@ -74,7 +74,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const terminal = await run('diff');
   assert.equal(terminal.status, 'denied');
   assert.deepEqual(terminal.diagnosis, {
-    version: '0.5.3', provider: 'antigravity', issue: 'file_content', next: 'preserve_denial',
+    version: '0.5.4', provider: 'antigravity', issue: 'file_content', next: 'preserve_denial',
     audit: 'checked', permissions: ['request_unrecognized'], signals: [],
     file: { gate: 'file_content', preview: 'same_target_diff', target: 'single', location: 'matching',
       metadata: false, output: false, directory: false },
