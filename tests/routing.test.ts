@@ -950,7 +950,8 @@ it('lets the direct orchestrator own routing, review, continuation and switching
 it('transfers a legacy wrapper conversation once without losing its history', async t => {
   const { request, connect, docs, calls, env, runStore } = await fixture(t);
   const agent = await connect(wrapper);
-  const parent = await connect(owner);
+  // Factory launches MCP without FACTORY_SESSION_ID; the hook receipt verifies the direct owner.
+  const parent = await connect();
   const first = await agent.call('harness_run', request);
   assert.equal(first.status, 'success', first.error);
   await assert.rejects(runStore.resolveConversation({
@@ -986,7 +987,7 @@ it('transfers a legacy wrapper conversation once without losing its history', as
 it('preserves exact switching before and after a legacy ownership transfer', async t => {
   const { request, connect, docs, calls, env } = await fixture(t);
   const agent = await connect(wrapper);
-  const parent = await connect(owner);
+  const parent = await connect();
   const first = await agent.call('harness_run', request);
   assert.equal(first.status, 'success', first.error);
   const follow = {

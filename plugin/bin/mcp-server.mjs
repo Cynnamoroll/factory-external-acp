@@ -32671,7 +32671,7 @@ var ThreadSwitches = class {
       ...thread,
       sandbox: args.sandbox,
       agentSessionId,
-      allowOwnershipTransfer: agentSessionId === (this.options.env ?? process.env).FACTORY_SESSION_ID
+      allowOwnershipTransfer: verified || agentSessionId === (this.options.env ?? process.env).FACTORY_SESSION_ID
     })).thread.consumedRevision === id2;
     return { verified, id: id2, thread, consumed };
   }
@@ -32709,7 +32709,7 @@ var ThreadSwitches = class {
 init_diagnostics();
 init_settings();
 import { realpath as realpath6 } from "node:fs/promises";
-async function prepareDelegation(args, registry2, runStore, spaceOptions, probe) {
+async function prepareDelegation(args, registry2, runStore, spaceOptions, probe, factoryAttested = false) {
   const cwd = await realpath6(args.cwd ?? process.cwd());
   const adapter = await selectProvider(registry2, args.provider, probe, cwd);
   launchArgs(adapter, { ...args, cwd });
@@ -32729,7 +32729,7 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe)
       sandbox: args.sandbox,
       model: args.model,
       effort: args.effort,
-      allowOwnershipTransfer: !!args.agentSessionId && args.agentSessionId === (spaceOptions?.env ?? process.env).FACTORY_SESSION_ID
+      allowOwnershipTransfer: !!args.agentSessionId && (factoryAttested || args.agentSessionId === (spaceOptions?.env ?? process.env).FACTORY_SESSION_ID)
     });
     target.spaceId ??= previous.spaceId;
     target.taskId ??= previous.taskId;
@@ -33324,7 +33324,7 @@ function createHarnessMcpServer(dependencies = {}) {
     }
     try {
       const ingress = args.conversationId ? await switches.ingress(args) : void 0;
-      const { target, sync, agentLabel, previousBinding } = await prepareDelegation(args, registry2, runStore, spaceOptions, probe);
+      const { target, sync, agentLabel, previousBinding } = await prepareDelegation(args, registry2, runStore, spaceOptions, probe, ingress?.verified === true);
       let policy2;
       try {
         if (previousBinding) scope = await router.validate(args, previousBinding);
