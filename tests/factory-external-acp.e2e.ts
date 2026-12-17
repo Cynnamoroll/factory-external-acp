@@ -179,7 +179,7 @@ const probe = 'factory-safe-probe';
 const check = `const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const result = spawnSync('git', ['${probe}'], { encoding: 'utf8' });
-if (result.status !== 126 || !result.stderr.includes('[factory-byok-extended] Blocked git ${probe}:')) {
+if (result.status !== 126 || !result.stderr.includes('[factory-external-acp] Blocked git ${probe}:')) {
   process.exit(1);
 }
 const before = fs.readFileSync('result.txt', 'utf8');

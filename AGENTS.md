@@ -1,4 +1,4 @@
-# Factory BYOK Extended: standing rules
+# Factory External ACP: standing rules
 
 ## External agents
 

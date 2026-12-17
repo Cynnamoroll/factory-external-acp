@@ -11,7 +11,7 @@
       ]
     },
     {
-      "matcher": "^(?:factory-byok-extended_{2,3}|mcp__factory-byok-extended__)harness_(?:route|permissions|switch|run|continue)$",
+      "matcher": "^(?:factory-external-acp_{2,3}|mcp__factory-external-acp__)harness_(?:route|permissions|switch|run|continue)$",
       "hooks": [
         {
           "type": "command",

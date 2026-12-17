@@ -22,7 +22,7 @@ async function actorMatches(session: string | undefined): Promise<boolean> {
   const payload = await hookInput(2 * 1024 * 1024);
   if (payload.hook_event_name !== 'PreToolUse' || typeof payload.tool_name !== 'string') return false;
   // Native Script calls use two underscores; earlier clients used three.
-  const tool = /^(?:factory-byok-extended_{2,3}|mcp__factory-byok-extended__)harness_(route|permissions|switch|run|continue)$/.exec(payload.tool_name)?.[1];
+  const tool = /^(?:factory-external-acp_{2,3}|mcp__factory-external-acp__)harness_(route|permissions|switch|run|continue)$/.exec(payload.tool_name)?.[1];
   if (!tool) return true;
   const input = payload.tool_input;
   if (!input || typeof input !== 'object' || Array.isArray(input)) return false;

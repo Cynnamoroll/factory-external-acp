@@ -1,5 +1,5 @@
 {
-  "name": "factory-byok-extended",
+  "name": "factory-external-acp",
   "version": "0.5.5",
   "description": "Delegate to installed ACP harnesses by model and effort. Switch models on the next turn. Choose orchestrator or human review.",
   "license": "MIT",

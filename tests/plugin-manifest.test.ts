@@ -43,16 +43,17 @@ async function readGuide() {
 describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () => {
   it('validates marketplace.json and plugin.json manifests', async () => {
     const marketplace = await readJson('.factory-plugin/marketplace.json');
-    assert.equal(marketplace.name, 'factory-byok-extended');
+    assert.equal(marketplace.name, 'factory-external-acp');
     assert.equal(typeof marketplace.description, 'string');
     const plugins = marketplace.plugins as Array<Record<string, unknown>>;
     assert.ok(Array.isArray(plugins) && plugins.length === 1);
-    assert.equal(plugins[0]!.name, 'factory-byok-extended');
+    assert.equal(plugins[0]!.name, 'factory-external-acp');
     assert.equal(plugins[0]!.source, './plugin');
 
     const pluginManifest = await readJson('plugin/.factory-plugin/plugin.json');
-    assert.equal(pluginManifest.name, 'factory-byok-extended');
+    assert.equal(pluginManifest.name, 'factory-external-acp');
     assert.equal(pluginManifest.version, '0.5.5');
+    assert.equal((await readJson('package.json')).name, 'factory-external-acp');
     assert.equal((await readJson('package.json')).version, pluginManifest.version);
     assert.equal(marketplace.version, pluginManifest.version);
     assert.equal(plugins[0]!.version, pluginManifest.version);
@@ -71,12 +72,12 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       args: string[];
       env: Record<string, string>;
     }>;
-    assert.ok(servers && servers['factory-byok-extended']);
-    assert.equal(servers['factory-byok-extended']!.command, 'node');
-    assert.deepEqual(servers['factory-byok-extended']!.args, [
+    assert.ok(servers && servers['factory-external-acp']);
+    assert.equal(servers['factory-external-acp']!.command, 'node');
+    assert.deepEqual(servers['factory-external-acp']!.args, [
       '${DROID_PLUGIN_ROOT}/bin/mcp-server.mjs',
     ]);
-    assert.deepEqual(servers['factory-byok-extended']!.env, {
+    assert.deepEqual(servers['factory-external-acp']!.env, {
       FBE_ROUTE_DATA: '${DROID_PLUGIN_DATA}',
     });
 
@@ -104,7 +105,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
     const pre = hooks.PreToolUse as Array<{ matcher: string; hooks: unknown[] }>;
     const groups = pre.filter(group => group.matcher !== 'Execute');
     const matches = (name: string) => groups.filter(({ matcher }) => new RegExp(matcher).test(name));
-    for (const prefix of ['factory-byok-extended__', 'factory-byok-extended___', 'mcp__factory-byok-extended__']) {
+    for (const prefix of ['factory-external-acp__', 'factory-external-acp___', 'mcp__factory-external-acp__']) {
       for (const tool of ['harness_route', 'harness_permissions', 'harness_switch', 'harness_run', 'harness_continue']) {
         const name = prefix + tool;
         assert.equal(matches(name).length, 1, name);
@@ -116,8 +117,8 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       }
     }
     for (const name of ['Execute', 'Task', 'SpawnAgent', 'Script', 'harness_route', 'harness_run',
-      'another-plugin__harness_route', 'factory-byok-extended_harness_route',
-      'factory-byok-extended____harness_run', 'mcp__factory-byok-extended___harness_run']) {
+      'another-plugin__harness_route', 'factory-external-acp_harness_route',
+      'factory-external-acp____harness_run', 'mcp__factory-external-acp___harness_run']) {
       assert.equal(matches(name).length, 0, name);
     }
     assert.equal(groups.length, 1);
@@ -176,10 +177,10 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
 
   it('keeps installation, same-thread examples and essential limits on the front page', async () => {
     const readme = await readFile(join(repoRoot, 'README.md'), 'utf8');
-    assertMentions(readme, 'Factory Droid', 'Linux x86-64', 'Node.js 22+', 'Git', 'authorized CLI',
+    assertMentions(readme, '# Factory External ACP', 'Factory Droid', 'Linux x86-64', 'Node.js 22+', 'Git', 'authorized CLI',
       'Antigravity', 'unified Grok Build', 'Codex', 'no exact-version pin', 'actual version',
       'droid plugin marketplace add "$PWD"',
-      'droid plugin install factory-byok-extended@factory-byok-extended --scope user',
+      'droid plugin install factory-external-acp@factory-external-acp --scope user',
       '/harness', '/harness-models grok', '/harness-stop', 'Factory UI limitation',
       'model picker can’t change the external model', 'orchestrator’s displayed model', 'identifies the harness, not the model',
       'Use neon high for all subagents', 'Use Grok 4.7 for this task only',

@@ -56,7 +56,7 @@ function findBinaryOnPath(name: string): string | null {
 }
 
 function getHelpText(): string {
-  return `fbe (factory-byok-extended v${CLI_VERSION})
+  return `fbe (factory-external-acp v${CLI_VERSION})
 Delegate scoped edits over ACP with Git guards and Factory Workstreams task sync.
 Vendor rules may permit edits or commands without asking. CLI permission requests
 are denied. Only supported providers can request one-time decisions in Factory.
@@ -276,7 +276,7 @@ export async function runCli(
       if (asJson) {
         io.stdout(`${JSON.stringify(report, null, 2)}\n`);
       } else {
-        io.stdout(`factory-byok-extended v${CLI_VERSION} (Node ${process.version})\n`);
+        io.stdout(`factory-external-acp v${CLI_VERSION} (Node ${process.version})\n`);
         io.stdout(`  git:        ${gitPath ?? 'NOT FOUND'}\n`);
         io.stdout(`  droid:      ${droidPath ?? 'NOT FOUND'}\n`);
         io.stdout(

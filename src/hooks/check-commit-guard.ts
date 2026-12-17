@@ -56,7 +56,7 @@ export function evaluatePreToolUseHookInput(
 
   const reasonLines = result.violations.map((v) => `- ${v.message}`);
   const reason = [
-    '[factory-byok-extended] Blocked git commit:',
+    '[factory-external-acp] Blocked git commit:',
     ...reasonLines,
     `Use the configured Git identity and SSH signing. Omit third-party harness names and include only the Droid trailer: ${ALLOWED_DROID_TRAILER}`,
   ].join('\n');
@@ -103,7 +103,7 @@ if (
 ) {
   main().catch((err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`[factory-byok-extended] Hook error: ${msg}\n`);
+    process.stderr.write(`[factory-external-acp] Hook error: ${msg}\n`);
     process.exit(1);
   });
 }

@@ -44,7 +44,7 @@ it('does not create state, read prompt instructions, or use prompt-supplied rout
   assert.deepEqual(await readdir(dir), []);
 });
 
-const prefixes = ['factory-byok-extended__', 'factory-byok-extended___', 'mcp__factory-byok-extended__'];
+const prefixes = ['factory-external-acp__', 'factory-external-acp___', 'mcp__factory-external-acp__'];
 
 it('checks the owner on routes and wrapper on linked starts and continuations without rewriting calls', () => {
   const handoff = { orchestratorSessionId: owner, routeId: 'private-synthetic-route-id' };
@@ -71,8 +71,8 @@ it('checks the owner on routes and wrapper on linked starts and continuations wi
 });
 
 it('denies malformed matched actor checks but skips unrelated tools and ordinary runs', () => {
-  const tool_name = 'factory-byok-extended__harness_route';
-  const run = 'factory-byok-extended__harness_run';
+  const tool_name = 'factory-external-acp__harness_route';
+  const run = 'factory-external-acp__harness_run';
   const tool_input = { orchestratorSessionId: owner };
   for (const invalid of [
     '{', { tool_name }, { tool_name, tool_input: {} }, { tool_name, tool_input, session_id: other },
@@ -84,9 +84,9 @@ it('denies malformed matched actor checks but skips unrelated tools and ordinary
   assert.equal(runHook('', 'PreToolUse', { tool_name: run, tool_input: { agentSessionId: other } }, owner, true), '');
   for (const unrelated of [
     'another-plugin__harness_route', 'another-plugin___harness_route',
-    'another-plugin__harness_permissions', 'factory-byok-extended__harness_route_preview',
-    'factory-byok-extended__harness_permissions_preview',
-    'other-factory-byok-extended__harness_run',
+    'another-plugin__harness_permissions', 'factory-external-acp__harness_route_preview',
+    'factory-external-acp__harness_permissions_preview',
+    'other-factory-external-acp__harness_run',
   ]) {
     assert.equal(runHook('', 'PreToolUse', { tool_name: unrelated, tool_input: { handoff: {} } }), '');
   }
@@ -147,7 +147,7 @@ it('registers and verifies the distinct owner on show, set, replacement and clea
     assert.equal(await consumeSwitchActor(Object.fromEntries(Object.entries(request).reverse()), dir), true);
     assert.equal(await consumeSwitchActor(request, dir), false);
   }
-  for (const tool_name of ['other__harness_switch', 'factory-byok-extended__harness_switch_preview']) {
+  for (const tool_name of ['other__harness_switch', 'factory-external-acp__harness_switch_preview']) {
     assert.equal(matcher.test(tool_name), false);
     assert.equal(runHook(dir, 'PreToolUse', { tool_name, tool_input: selection }), '');
     assert.equal(await consumeSwitchActor(selection, dir), false);

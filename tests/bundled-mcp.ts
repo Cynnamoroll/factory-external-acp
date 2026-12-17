@@ -173,7 +173,7 @@ export function preToolUse(workspace: Workspace, actor: string, name: string, in
   const hook = spawnSync(process.execPath, [join(plugin, 'hooks', 'route-context.mjs')], {
     cwd: workspace.root, timeout: 2000, encoding: 'utf8',
     env: { ...workspace.env, ...payload, DROID_PLUGIN_DATA: workspace.env.FBE_ROUTE_DATA },
-    input: JSON.stringify({ ...payload, tool_name: `factory-byok-extended__${name}`, tool_input: input }),
+    input: JSON.stringify({ ...payload, tool_name: `factory-external-acp__${name}`, tool_input: input }),
   });
   expect(hook.status, 'Unexpected PreToolUse result').toBe(blocked ? 2 : 0);
   expect(hook.stdout.length).toBe(0);
