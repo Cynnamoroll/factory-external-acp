@@ -251,7 +251,7 @@ export function createHarnessMcpServer(
     try {
       const ingress = args.conversationId ? await switches.ingress(args) : undefined;
       const { target, sync, agentLabel, previousBinding } =
-        await prepareDelegation(args, registry, runStore, spaceOptions, probe);
+        await prepareDelegation(args, registry, runStore, spaceOptions, probe, ingress?.verified === true);
       let policy;
       try {
         if (previousBinding) scope = await router.validate(args, previousBinding);

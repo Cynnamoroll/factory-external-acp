@@ -17834,7 +17834,7 @@ ${previous}` : body;
 }
 
 // src/mcp/delegation.ts
-async function prepareDelegation(args, registry2, runStore, spaceOptions, probe) {
+async function prepareDelegation(args, registry2, runStore, spaceOptions, probe, factoryAttested = false) {
   const cwd = await realpath4(args.cwd ?? process.cwd());
   const adapter = await selectProvider(registry2, args.provider, probe, cwd);
   launchArgs(adapter, { ...args, cwd });
@@ -17854,7 +17854,7 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe)
       sandbox: args.sandbox,
       model: args.model,
       effort: args.effort,
-      allowOwnershipTransfer: !!args.agentSessionId && args.agentSessionId === (spaceOptions?.env ?? process.env).FACTORY_SESSION_ID
+      allowOwnershipTransfer: !!args.agentSessionId && (factoryAttested || args.agentSessionId === (spaceOptions?.env ?? process.env).FACTORY_SESSION_ID)
     });
     target.spaceId ??= previous.spaceId;
     target.taskId ??= previous.taskId;

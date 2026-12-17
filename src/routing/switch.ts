@@ -104,7 +104,8 @@ export class ThreadSwitches {
     // same file while discovery is in progress without changing its ID.
     const consumed = saved?.pending && (await this.store.resolveTurn({
       ...thread, sandbox: args.sandbox, agentSessionId,
-      allowOwnershipTransfer: agentSessionId === (this.options.env ?? process.env).FACTORY_SESSION_ID,
+      allowOwnershipTransfer: verified ||
+        agentSessionId === (this.options.env ?? process.env).FACTORY_SESSION_ID,
     })).thread.consumedRevision === id;
     return { verified, id, thread, consumed };
   }
