@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "factory-byok-extended": {
+    "factory-external-acp": {
       "command": "node",
       "args": ["${DROID_PLUGIN_ROOT}/bin/mcp-server.mjs"],
       "env": {

@@ -1,5 +1,5 @@
 {
-  "name": "factory-byok-extended",
+  "name": "factory-external-acp",
   "version": "0.5.5",
   "description": "Multi-harness CLI delegation plugin and runner for Factory Droid with edit-only git guards and zero third-party attribution.",
   "type": "module",

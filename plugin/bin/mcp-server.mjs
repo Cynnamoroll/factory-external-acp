@@ -31206,7 +31206,7 @@ const target = inspectArgs(argv);
 
 if (target !== null) {
   const subcommand = KNOWN.has(target) ? target : 'unknown';
-  const reason = '[factory-byok-extended] Blocked git ' + subcommand +
+  const reason = '[factory-external-acp] Blocked git ' + subcommand +
     ': third-party harnesses run edit-only; leave changes in the working tree for Droid to review and commit.';
   try {
     const isProbe = BLOCKED.has(CONFIG.safeProbe) && argv.length === 1 && argv[0] === CONFIG.safeProbe;
@@ -31245,7 +31245,7 @@ const res = spawnSync(realGit, argv, {
 });
 
 if (res.error) {
-  process.stderr.write('[factory-byok-extended] Failed to invoke real git.\\n');
+  process.stderr.write('[factory-external-acp] Failed to invoke real git.\\n');
   process.exit(127);
 }
 if (res.signal) {
@@ -33152,7 +33152,7 @@ var TerminalDiagnoses = class {
 };
 
 // src/mcp/server.ts
-var MCP_SERVER_NAME = "factory-byok-extended";
+var MCP_SERVER_NAME = "factory-external-acp";
 var MCP_SERVER_VERSION = "0.5.5";
 function readServerSha256(metaUrl) {
   try {
@@ -33738,7 +33738,7 @@ function isDirectEntry(metaUrl) {
 if (isDirectEntry(import.meta.url)) {
   startStdioMcpServer().catch((err) => {
     const msg = err instanceof Error ? err.stack ?? err.message : String(err);
-    process.stderr.write(`[factory-byok-extended] MCP server fatal error: ${msg}
+    process.stderr.write(`[factory-external-acp] MCP server fatal error: ${msg}
 `);
     process.exit(1);
   });

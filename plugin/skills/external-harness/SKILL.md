@@ -5,7 +5,7 @@ description: Use for an ACP diagnosis notice or reproducible plugin defect, to s
 
 # Delegate from Factory
 
-Use the `factory-byok-extended` MCP tools. A preference chooses how to delegate, not whether to delegate. Never turn a question, model selection or inventory request into work. Keep the user in Factory: no session IDs, terminal commands or protocol traffic needed to steer a task.
+Use the `factory-external-acp` MCP tools. A preference chooses how to delegate, not whether to delegate. Never turn a question, model selection or inventory request into work. Keep the user in Factory: no session IDs, terminal commands or protocol traffic needed to steer a task.
 
 ## Route the request
 

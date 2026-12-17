@@ -1,12 +1,12 @@
-# Factory BYOK Extended reference
+# Factory External ACP reference
 
 ## Update an existing installation
 
 With the new release at the registered local path, refresh the user installation:
 
 ```sh
-droid plugin marketplace update factory-byok-extended
-droid plugin update factory-byok-extended@factory-byok-extended --scope user
+droid plugin marketplace update factory-external-acp
+droid plugin update factory-external-acp@factory-external-acp --scope user
 ```
 
 Check `droid plugin list --scope user` and `droid mcp list`. Start a fresh session.

@@ -213,7 +213,7 @@ describe('withGitGuard real PATH shim execution', () => {
       const piped = spawnSync('git', [probe], { ...options, encoding: 'utf8' });
       assert.equal(piped.status, 126);
       assert.equal(piped.stdout, '');
-      assert.match(piped.stderr, /^\[factory-byok-extended\] Blocked git factory-safe-probe: [^\n]+\n$/);
+      assert.match(piped.stderr, /^\[factory-external-acp\] Blocked git factory-safe-probe: [^\n]+\n$/);
       assert.ok(Buffer.byteLength(piped.stderr) <= 256);
       assert.doesNotMatch(piped.stderr, /EISDIR|blocked-git.jsonl/);
 
@@ -300,7 +300,7 @@ describe('withGitGuard real PATH shim execution', () => {
           env,
         });
         assert.equal(commitRes.exitCode, 126);
-        assert.match(commitRes.stderr, /\[factory-byok-extended\] Blocked git commit:/);
+        assert.match(commitRes.stderr, /\[factory-external-acp\] Blocked git commit:/);
 
         // Blocked flag-prefixed commit
         const prefixedRes = await runCommandWithEnv(

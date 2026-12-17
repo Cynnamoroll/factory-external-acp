@@ -40,7 +40,7 @@ import { prepareDelegation, publicAudit, publicRecord, runWarnings } from './del
 import { Turn } from './turn.js';
 import { TerminalDiagnoses } from './diagnosis.js';
 
-export const MCP_SERVER_NAME = 'factory-byok-extended';
+export const MCP_SERVER_NAME = 'factory-external-acp';
 export const MCP_SERVER_VERSION = '0.5.5';
 
 function readServerSha256(metaUrl: string): string | null {
@@ -721,7 +721,7 @@ function isDirectEntry(metaUrl: string): boolean {
 if (isDirectEntry(import.meta.url)) {
   startStdioMcpServer().catch((err: unknown) => {
     const msg = err instanceof Error ? err.stack ?? err.message : String(err);
-    process.stderr.write(`[factory-byok-extended] MCP server fatal error: ${msg}\n`);
+    process.stderr.write(`[factory-external-acp] MCP server fatal error: ${msg}\n`);
     process.exit(1);
   });
 }

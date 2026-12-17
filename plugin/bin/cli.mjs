@@ -15654,7 +15654,7 @@ const target = inspectArgs(argv);
 
 if (target !== null) {
   const subcommand = KNOWN.has(target) ? target : 'unknown';
-  const reason = '[factory-byok-extended] Blocked git ' + subcommand +
+  const reason = '[factory-external-acp] Blocked git ' + subcommand +
     ': third-party harnesses run edit-only; leave changes in the working tree for Droid to review and commit.';
   try {
     const isProbe = BLOCKED.has(CONFIG.safeProbe) && argv.length === 1 && argv[0] === CONFIG.safeProbe;
@@ -15693,7 +15693,7 @@ const res = spawnSync(realGit, argv, {
 });
 
 if (res.error) {
-  process.stderr.write('[factory-byok-extended] Failed to invoke real git.\\n');
+  process.stderr.write('[factory-external-acp] Failed to invoke real git.\\n');
   process.exit(127);
 }
 if (res.signal) {
@@ -17950,7 +17950,7 @@ function findBinaryOnPath(name) {
   return null;
 }
 function getHelpText() {
-  return `fbe (factory-byok-extended v${CLI_VERSION})
+  return `fbe (factory-external-acp v${CLI_VERSION})
 Delegate scoped edits over ACP with Git guards and Factory Workstreams task sync.
 Vendor rules may permit edits or commands without asking. CLI permission requests
 are denied. Only supported providers can request one-time decisions in Factory.
@@ -18143,7 +18143,7 @@ async function runCli(argv, io = DEFAULT_IO, deps = {}) {
         io.stdout(`${JSON.stringify(report, null, 2)}
 `);
       } else {
-        io.stdout(`factory-byok-extended v${CLI_VERSION} (Node ${process.version})
+        io.stdout(`factory-external-acp v${CLI_VERSION} (Node ${process.version})
 `);
         io.stdout(`  git:        ${gitPath ?? "NOT FOUND"}
 `);

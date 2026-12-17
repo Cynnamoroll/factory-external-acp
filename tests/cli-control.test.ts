@@ -46,7 +46,7 @@ describe('Standalone ACP CLI', () => {
     }
     const help = await run('--help');
     assert.equal(help.code, 0);
-    assert.equal(help.out.split('\n')[0], `fbe (factory-byok-extended v${version})`);
+    assert.equal(help.out.split('\n')[0], `fbe (factory-external-acp v${version})`);
     assert.equal(turns.length, 0);
   });
 

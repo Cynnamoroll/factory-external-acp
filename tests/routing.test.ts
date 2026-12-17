@@ -147,7 +147,7 @@ function attest(root: string, args: Args, actor = owner, tool = 'harness_permiss
   const event = { hook_event_name: 'PreToolUse', session_id: actor };
   const proof = spawnSync(process.execPath, ['--import', 'tsx', hook], {
     env: { PATH: '', DROID_PLUGIN_DATA: root, ...event },
-    input: JSON.stringify({ ...event, tool_name: `factory-byok-extended__${tool}`, tool_input: args }),
+    input: JSON.stringify({ ...event, tool_name: `factory-external-acp__${tool}`, tool_input: args }),
     encoding: 'utf8', timeout: 5000,
   });
   assert.ifError(proof.error);

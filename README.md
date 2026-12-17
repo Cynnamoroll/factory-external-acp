@@ -1,4 +1,4 @@
-# Factory BYOK Extended
+# Factory External ACP
 
 Delegate coding tasks from Factory Droid to Antigravity, Grok Build or Codex through their official CLIs. The Workstream orchestrator owns each conversation directly; follow progress in its chat and **Tasks**.
 
@@ -9,11 +9,11 @@ Antigravity, unified Grok Build or Codex. Compatible older and newer clients can
 there is no exact-version pin. Discovery checks the CLI's protocol launch capabilities
 and reports its actual version. Required session and safety controls are checked before work.
 
-Name the release folder `factory-byok-extended`. From its root, run:
+Name the release folder `factory-external-acp`. From its root, run:
 
 ```sh
 droid plugin marketplace add "$PWD"
-droid plugin install factory-byok-extended@factory-byok-extended --scope user
+droid plugin install factory-external-acp@factory-external-acp --scope user
 ```
 
 Start a fresh Droid session. Use `/harness` to see available harnesses and `/harness-models grok` to list Grok models.

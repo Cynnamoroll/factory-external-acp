@@ -213,6 +213,7 @@ export function resolveDefaultRunStoreDir(): string {
   if (fromPluginData) {
     return fromPluginData;
   }
+  // Keep the original data path so the plugin rename cannot orphan conversation history.
   return join(homedir(), '.factory', 'data', 'factory-byok-extended');
 }
 
