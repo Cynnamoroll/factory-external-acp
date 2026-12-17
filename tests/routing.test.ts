@@ -847,24 +847,206 @@ it('never gives an unidentified standalone caller an orchestrator review or owne
   await call('harness_cancel', { runId: pending.runId });
 });
 
-it('retains the direct-owner human path on an unassigned task and restores its identity on follow-up', async t => {
-  const { request, connect, docs, decisions } = await fixture(t, true);
+it('retains the unassigned human start but requires full direct-owner binding on follow-up', async t => {
+  const { request, connect, docs, decisions, calls, env } = await fixture(t, true);
   const parent = await connect(owner);
   docs.set(`tasks/${task}/task.json`, JSON.stringify({ id: task, title: 'Direct', status: 'todo', links: [] }));
   const args = { provider: request.provider, cwd: request.cwd, prompt: request.prompt, interactive: true };
   const first = await parent.call('harness_run', { ...args, workstreamTaskId: task, workstreamSpaceId: space });
-  for (const turn of [0, 1]) {
-    const step = turn ? await parent.call('harness_continue', { ...args, conversationId: first.conversationId }) : first;
-    assert.equal(step.status, 'permission_required', step.error);
-    assert.equal(step.reviewId, undefined);
-    const { requestId, toolCallId, conversationId } = step.permission;
-    const result = await parent.call('harness_decide', {
-      runId: step.runId, requestId, toolCallId, conversationId, decision: 'allow_once',
-    });
-    const terminal = result.status === 'running' ? await parent.finish(step.runId) : result;
-    assert.equal(terminal.status, 'success');
+  assert.equal(first.status, 'permission_required', first.error);
+  assert.equal(first.reviewId, undefined);
+  const { requestId, toolCallId, conversationId } = first.permission;
+  const human = await parent.call('harness_decide', {
+    runId: first.runId, requestId, toolCallId, conversationId, decision: 'allow_once',
+  });
+  assert.equal((human.status === 'running' ? await parent.finish(first.runId) : human).status, 'success');
+  assert.equal(calls.length, 1);
+
+  const follow = {
+    ...args, conversationId: first.conversationId, agentSessionId: owner,
+    workstreamTaskId: task, workstreamSpaceId: space,
+  };
+  for (const omitted of ['agentSessionId', 'workstreamTaskId', 'workstreamSpaceId']) {
+    const rejected = await parent.call('harness_continue', { ...follow, [omitted]: undefined });
+    assert.equal(rejected.status, 'error', omitted);
   }
+  assert.equal(calls.length, 1);
+
+  attest(env.FBE_ROUTE_DATA!, follow, owner, 'harness_continue');
+  const pending = await parent.call('harness_continue', follow);
+  assert.equal(pending.status, 'permission_required', pending.error);
+  assert.ok(pending.reviewId);
+  const review = { workstreamTaskId: task, agentSessionId: owner, reviewId: pending.reviewId };
+  assert.equal((await parent.permissions('inspect', review)).status, 'pending');
+  assert.equal((await parent.permissions('decide', { ...review, decision: 'allow_once' })).status, 'submitted');
+  assert.equal((await parent.finish(pending.runId)).status, 'success');
+  assert.equal(calls.length, 2);
   assert.deepEqual(decisions, ['allow_once', 'allow_once']);
+});
+
+it('lets the direct orchestrator own routing, review, continuation and switching', async t => {
+  const { request, connect, route, link, docs, calls, decisions, env } = await fixture(t, true);
+  const parent = await connect(owner);
+  const bound = await route('resolve', { model: 'neon high', workstreamTaskId: task });
+  const args = {
+    ...request, agentSessionId: owner, handoff: bound.handoff, interactive: true,
+  };
+  assert.equal((await parent.call('harness_run', args)).status, 'error');
+  assert.equal(calls.length, 0);
+  link(owner);
+  const first = await parent.call('harness_run', args);
+  assert.equal(first.status, 'permission_required', first.error);
+  assert.equal(first.approvalMode, 'orchestrator');
+  assert.ok(first.reviewId);
+  assert.match(first.nextStep, /harness_permissions.*own agentSessionId/);
+  const review = { workstreamTaskId: task, agentSessionId: owner, reviewId: first.reviewId };
+  assert.equal((await parent.permissions('inspect', review)).status, 'pending');
+  assert.equal((await parent.permissions('decide', { ...review, decision: 'allow_once' })).status, 'submitted');
+  const initial = await parent.finish(first.runId);
+  assert.equal(initial.status, 'success', initial.error);
+  assert.equal((await parent.call('harness_status', { runId: first.runId })).run.agentSessionId, owner);
+  assert.equal((await parent.call('harness_run', args)).status, 'error');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(decisions, ['allow_once']);
+  assert.ok(JSON.parse(docs.get(`tasks/${task}/task.json`)!).links.some((link: Args) => link.session_id === owner));
+
+  const showInput = { action: 'show', ...scope, workstreamTaskId: task, agentSessionId: owner };
+  docs.set(`tasks/${task}/task.json`, JSON.stringify({
+    id: task, status: 'in_review', title: '[Antigravity] Fixture', links: [{ session_id: owner }, { session_id: wrapper }],
+  }));
+  attest(env.FBE_ROUTE_DATA!, showInput, owner, 'harness_switch');
+  assert.equal((await parent.call('harness_switch', showInput)).status, 'error');
+  link(owner);
+  attest(env.FBE_ROUTE_DATA!, showInput, owner, 'harness_switch');
+  const shown = await parent.call('harness_switch', showInput);
+  assert.equal(shown.status, 'current', shown.error);
+  const setInput = {
+    ...showInput, action: 'set', model: neon.model, effort: 'xhigh', expectedRevision: shown.revision,
+  };
+  attest(env.FBE_ROUTE_DATA!, setInput, owner, 'harness_switch');
+  assert.equal((await parent.call('harness_switch', setInput)).status, 'queued');
+
+  const nextInput = {
+    provider: request.provider, cwd: request.cwd, prompt: 'Direct follow-up', conversationId: first.conversationId,
+    workstreamSpaceId: space, workstreamTaskId: task, agentSessionId: owner, interactive: true,
+  };
+  attest(env.FBE_ROUTE_DATA!, nextInput, owner, 'harness_continue');
+  const pending = await parent.call('harness_continue', nextInput);
+  assert.equal(pending.status, 'permission_required', pending.error);
+  const nextReview = { workstreamTaskId: task, agentSessionId: owner, reviewId: pending.reviewId };
+  assert.equal((await parent.permissions('inspect', nextReview)).status, 'pending');
+  assert.equal((await parent.permissions('decide', { ...nextReview, decision: 'allow_once' })).status, 'submitted');
+  const next = await parent.finish(pending.runId);
+  assert.equal(next.status, 'success', next.error);
+  assert.equal(next.conversationId, first.conversationId);
+  assert.equal((await parent.call('harness_status', { runId: pending.runId })).run.agentSessionId, owner);
+  assert.equal(next.model, neon.model);
+  assert.equal(next.effort, 'xhigh');
+  assert.equal(calls[1]?.model, neon.model);
+  assert.equal(calls[1]?.effort, 'xhigh');
+  assert.deepEqual(decisions, ['allow_once', 'allow_once']);
+});
+
+it('transfers a legacy wrapper conversation once without losing its history', async t => {
+  const { request, connect, docs, calls, env, runStore } = await fixture(t);
+  const agent = await connect(wrapper);
+  const parent = await connect(owner);
+  const first = await agent.call('harness_run', request);
+  assert.equal(first.status, 'success', first.error);
+  await assert.rejects(runStore.resolveConversation({
+    provider: request.provider, cwd: request.cwd, conversationId: first.conversationId,
+    spaceId: space, taskId: task, agentSessionId: owner, allowOwnershipTransfer: false,
+  }), /original link/);
+  docs.set(`tasks/${task}/task.json`, JSON.stringify({
+    id: task, status: 'in_review', title: '[Antigravity] Fixture', links: [{ session_id: owner }],
+  }));
+  const follow = {
+    provider: request.provider, cwd: request.cwd, prompt: 'Owned follow-up', conversationId: first.conversationId,
+    workstreamSpaceId: space, workstreamTaskId: task, agentSessionId: owner,
+  };
+  for (let turn = 0; turn < 2; turn++) {
+    attest(env.FBE_ROUTE_DATA!, follow, owner, 'harness_continue');
+    const next = await parent.call('harness_continue', follow);
+    assert.equal(next.status, 'success', `turn ${turn}: ${next.error}`);
+    assert.equal(next.conversationId, first.conversationId);
+    assert.equal((await parent.call('harness_status', { runId: next.runId })).run.agentSessionId, owner);
+  }
+  attest(env.FBE_ROUTE_DATA!, { ...follow, agentSessionId: wrapper }, wrapper, 'harness_continue');
+  const old = await agent.call('harness_continue', { ...follow, agentSessionId: wrapper });
+  assert.equal(old.status, 'error');
+  await assert.rejects(runStore.resolveConversation({ ...follow, agentSessionId: 'third-party' }), /original link/);
+  const latest = (await runStore.listRuns(1))[0]!;
+  await runStore.saveRun({
+    ...latest, runId: 'ambiguous-transfer', agentSessionId: 'third-party', startedAt: '2099-01-01T00:00:00Z',
+  });
+  await assert.rejects(runStore.resolveConversation(follow), /ambiguous ownership history/);
+  assert.equal(calls.length, 3);
+});
+
+it('preserves exact switching before and after a legacy ownership transfer', async t => {
+  const { request, connect, docs, calls, env } = await fixture(t);
+  const agent = await connect(wrapper);
+  const parent = await connect(owner);
+  const first = await agent.call('harness_run', request);
+  assert.equal(first.status, 'success', first.error);
+  const follow = {
+    provider: request.provider, cwd: request.cwd, prompt: 'Switched follow-up', conversationId: first.conversationId,
+    workstreamSpaceId: space, workstreamTaskId: task, agentSessionId: wrapper,
+  };
+  const shown = await parent.selection('show');
+  assert.equal((await parent.selection('set', {
+    model: neon.model, effort: 'xhigh', expectedRevision: shown.revision,
+  })).status, 'queued');
+  attest(env.FBE_ROUTE_DATA!, follow, wrapper, 'harness_continue');
+  const legacySwitch = await agent.call('harness_continue', follow);
+  assert.equal(legacySwitch.status, 'success', legacySwitch.error);
+  assert.equal(legacySwitch.effort, 'xhigh');
+
+  docs.set(`tasks/${task}/task.json`, JSON.stringify({
+    id: task, status: 'in_review', title: '[Antigravity] Fixture', links: [{ session_id: owner }],
+  }));
+  const owned = { ...follow, agentSessionId: owner };
+  attest(env.FBE_ROUTE_DATA!, owned, owner, 'harness_continue');
+  const transferred = await parent.call('harness_continue', owned);
+  assert.equal(transferred.status, 'success', transferred.error);
+  assert.equal(transferred.effort, 'xhigh');
+
+  const showInput = { action: 'show', ...scope, workstreamTaskId: task, agentSessionId: owner };
+  attest(env.FBE_ROUTE_DATA!, showInput, owner, 'harness_switch');
+  const current = await parent.call('harness_switch', showInput);
+  assert.equal(current.status, 'current', current.error);
+  const setInput = {
+    ...showInput, action: 'set', model: neon.model, effort: 'high', expectedRevision: current.revision,
+  };
+  attest(env.FBE_ROUTE_DATA!, setInput, owner, 'harness_switch');
+  assert.equal((await parent.call('harness_switch', setInput)).status, 'queued');
+  attest(env.FBE_ROUTE_DATA!, owned, owner, 'harness_continue');
+  const switched = await parent.call('harness_continue', owned);
+  assert.equal(switched.status, 'success', switched.error);
+  assert.equal(switched.conversationId, first.conversationId);
+  assert.equal(switched.effort, 'high');
+  assert.deepEqual(calls.map(call => call.effort), ['high', 'xhigh', 'xhigh', 'high']);
+});
+
+it('rejects sessionless and partially attributed histories instead of fabricating an owner', async t => {
+  const { request, runStore } = await fixture(t);
+  const conversationId = 'sessionless-conversation';
+  const base = {
+    ...request, protocol: 'acp' as const, runId: 'sessionless', conversationId,
+    agentSessionId: undefined, sandbox: false, status: 'success' as const, startedAt: '2026-01-01T00:00:00.000Z',
+    toolCalls: [], logPath: runStore.getLogPath('sessionless'),
+  };
+  await runStore.saveRun(base);
+  const target = {
+    provider: request.provider, cwd: request.cwd, conversationId, spaceId: space, taskId: task,
+    agentSessionId: owner, allowOwnershipTransfer: true,
+  };
+  await assert.rejects(runStore.resolveConversation(target), /original link/);
+  await runStore.saveRun({
+    ...base, runId: 'attributed', agentSessionId: wrapper, startedAt: '2025-12-31T00:00:00.000Z',
+    logPath: runStore.getLogPath('attributed'),
+  });
+  await assert.rejects(runStore.resolveConversation(target), /original link/);
 });
 
 it('reserves only Neon High for a verified Antigravity catalog through handoff', async t => {

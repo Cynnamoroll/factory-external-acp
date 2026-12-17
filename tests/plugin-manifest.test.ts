@@ -166,7 +166,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
         assertMentions(content, 'defaultProvider', 'harness_models', 'advertised effort');
         assert.doesNotMatch(content, /harness_(run|continue|route|permissions|switch)/);
       } else {
-        assertMentions(content, 'agentLabel', 'SpawnAgent', 'taskId', 'session_id', 'UpdateTask',
+        assertMentions(content, 'agentLabel', 'do not use `SpawnAgent`', 'taskId', 'session_id', 'UpdateTask',
           'Contribution exception', 'harness_route', 'one-task override', 'harness_permissions',
           'human review', 'orchestrator review (default)', 'A message is never consent',
           'harness_switch', 'next explicit follow-up', 'Workstream default unchanged');
@@ -181,7 +181,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'droid plugin marketplace add "$PWD"',
       'droid plugin install factory-byok-extended@factory-byok-extended --scope user',
       '/harness', '/harness-models grok', '/harness-stop', 'Factory UI limitation',
-      'model picker can’t change the external model', 'Droid wrapper', 'identifies the harness, not the model',
+      'model picker can’t change the external model', 'orchestrator’s displayed model', 'identifies the harness, not the model',
       'Use neon high for all subagents', 'Use Grok 4.7 for this task only',
       'Switch the parser agent to Grok 4.6 on its next turn', 'same agent', 'doesn’t interrupt',
       'Ask me about ACP requests in this Workstream', 'trusted workspace', 'without asking Factory',
@@ -247,7 +247,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'stop work until the user explicitly chooses', 'recovery: true', 'revalidation',
       'Never report a queued choice as confirmed');
     const continuation = skill.split('4. Use `harness_continue`')[1]?.split('## Handle each response')[0];
-    assertMentions(continuation, 'Do not send `handoff`, `model` or `effort`', 'fresh wrapper verification',
+    assertMentions(continuation, 'Do not send `handoff`, `model` or `effort`', 'fresh owner verification',
       'same session before sending work', 'later turns', 'last verified settings', 'Stop on mismatch');
   });
 
@@ -256,11 +256,12 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
       readFile(join(repoRoot, 'plugin/droids/harness-worker.md'), 'utf8'),
     ]);
-    const orchestration = skill.split('## Native Factory Agents Pane')[1]?.split('## Start or continue')[0];
+    const orchestration = skill.split('## Direct Factory ownership')[1]?.split('## Start or continue')[0];
     assertMentions(orchestration, 'Resolve before naming the task', 'action: "resolve"',
-      '`workstreamTaskId` before `SpawnAgent`', 'orchestratorSessionId', 'routeId',
+      '`workstreamTaskId` before `harness_run`', 'orchestratorSessionId', 'routeId',
       'Bind each parallel task separately', 'Never put handoff IDs in an external prompt',
-      'Never launch a duplicate native worker');
+      'Never launch a duplicate native worker', 'your own `agentSessionId`', 'UpdateTask',
+      'Do not create a second Droid wrapper', 'Legacy wrapper transfer');
     const turns = skill.split('## Start or continue')[1]?.split('## Handle each response')[0];
     assertMentions(turns, 'handoff: {orchestratorSessionId, routeId}', 'Do not send `handoff`',
       'requestedModel', 'requestedEffort', '`model` and `effort` for confirmed values',
@@ -270,7 +271,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'On `harness_continue` omit `handoff`', 'requested and confirmed');
   });
 
-  it('routes natural requests to a linked ACP wrapper and preserves conversation ownership', async () => {
+  it('routes natural requests to an orchestrator-owned ACP conversation', async () => {
     const skill = await readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8');
     const fm = parseFrontmatter(skill);
     assert.equal(fm.name, 'external-harness');
@@ -332,7 +333,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'command', 'paths', 'same MCP connection', 'action: "decide"', 'decision: "allow_once"',
       'decision: "deny"', 'submitted, not executed');
     assert.ok(owner.indexOf('action: "inspect"') < owner.indexOf('action: "decide"'));
-    const wrapper = skill!.split('**Linked wrapper,')[1]!.split('**Human review only**')[0]!;
+    const wrapper = skill!.split('**Legacy linked wrapper:**')[1]!.split('**Human review only**')[0]!;
     assertMentions(wrapper, 'approvalMode: "orchestrator"', 'reviewId', 'expiresAt', 'SendMessage',
       'not a grant', 'never request details', 'bounded `harness_wait', 'Never self-approve');
     assert.doesNotMatch(wrapper, /AskUser|allow_once/);
@@ -340,7 +341,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
     assertMentions(safety, 'destructive actions', 'publication', 'purchases', 'separate human authorization');
   });
 
-  it('keeps human decisions and cancellation tied to the owning wrapper', async () => {
+  it('keeps human decisions and cancellation tied to the conversation owner', async () => {
     const skill = await readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8');
     assertMentions(skill, 'interactive: true', 'permission_required', 'permission.expiresAt',
       'AskUser', 'Allow once', 'Deny', 'allow_once', 'deny', 'Never offer forbidden Git',
@@ -352,7 +353,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
     assert.equal(fm.name, 'harness-worker');
     assert.equal(fm.model, 'inherit');
     assertMentions(fm.description, 'Non-interactive');
-    assertMentions(worker, 'external-harness', 'SpawnAgent', 'agentLabel', 'harness_list', 'ACP',
+    assertMentions(worker, 'external-harness', 'directly owns interactive ACP conversations', 'agentLabel', 'harness_list', 'ACP',
       'before every new or continued turn', 'protocol and capability compatibility', 'offline discovery',
       'No supported ACP harnesses are available.', 'without prompting, switching or invoking',
       'interactive: false', 'Never call `AskUser`', 'interactive parent', 'harness_continue',

@@ -26,9 +26,6 @@ export const switchInput = z.object({
 }).strict();
 
 export const switchRequest = switchInput.superRefine((request, ctx) => {
-  if (request.agentSessionId === request.orchestratorSessionId) {
-    ctx.addIssue({ code: 'custom', message: 'A switch requires a distinct linked wrapper.' });
-  }
   if ((request.action === 'set') !== (request.model !== undefined || request.effort !== undefined)) {
     ctx.addIssue({ code: 'custom', message: 'Only set accepts and requires a model, effort or both.' });
   }
@@ -91,8 +88,7 @@ export async function issueActor(tool: ActorTool, input: unknown, session: strin
   try {
     const request = schemas[tool].parse(input);
     if ('orchestratorSessionId' in request) {
-      if (request.orchestratorSessionId !== session ||
-          ('agentSessionId' in request && request.agentSessionId === session)) return false;
+      if (request.orchestratorSessionId !== session) return false;
     } else if (request.agentSessionId !== session) return false;
     const dir = await proofDirectory(baseDir, true);
     await discardExpired(dir);

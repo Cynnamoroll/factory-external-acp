@@ -103,7 +103,7 @@ function investigationProof(result: RunnerExecutionResult, proof: Diagnosis, sco
       record.provider !== adapterResult.provider || record.runId !== result.runId ||
       !record.finishedAt || record.policyViolation || record.authRequired || adapterResult.authRequired ||
       record.agentSessionId !== scope.agentSessionId || record.taskId !== scope.workstreamTaskId ||
-      record.spaceId !== scope.workstreamSpaceId || scope.orchestratorSessionId === scope.agentSessionId) return;
+      record.spaceId !== scope.workstreamSpaceId) return;
   const { provider, issue, file, permissions } = proof;
   if (provider !== 'antigravity' && provider !== 'grok') return;
   if (issue === 'session_missing' || issue === 'protocol_version') {

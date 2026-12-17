@@ -1,6 +1,6 @@
 # Factory BYOK Extended
 
-Delegate coding tasks from Factory Droid to Antigravity, Grok Build or Codex through their official CLIs. Follow progress in **Agents** and **Tasks**.
+Delegate coding tasks from Factory Droid to Antigravity, Grok Build or Codex through their official CLIs. The Workstream orchestrator owns each conversation directly; follow progress in its chat and **Tasks**.
 
 ## Install
 
@@ -18,7 +18,9 @@ droid plugin install factory-byok-extended@factory-byok-extended --scope user
 
 Start a fresh Droid session. Use `/harness` to see available harnesses and `/harness-models grok` to list Grok models.
 
-> **Factory UI limitation:** Factory’s model picker can’t change the external model. The Droid wrapper’s displayed model can differ from the one doing the work. A label like `[Grok]` identifies the harness, not the model.
+> **Factory UI limitation:** Factory’s model picker can’t change the external model. The orchestrator’s displayed model can differ from the one doing the work. A task label like `[Grok]` identifies the harness, not the model.
+
+ACP delegation adds no second Factory model-usage dependency. Factory exhaustion can still stop the orchestrator’s own turns.
 
 ## Try it in a Workstream
 

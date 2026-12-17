@@ -64,10 +64,14 @@ export class WrapperMismatch extends RouteError {}
 
 export async function verifyWrapper(options: SpaceClientOptions, scope: WrapperScope, version?: string) {
   const { workstreamSpaceId: space, orchestratorSessionId: owner, workstreamTaskId: taskId, agentSessionId: wrapper } = scope;
-  if (owner === wrapper || await missionOwner(options, wrapper, space) !== owner) {
-    throw new WrapperMismatch('Cannot verify the wrapper and Workstream owner.');
+  const verified = owner === wrapper
+    ? await verifySpace(options, owner, space)
+    : await missionOwner(options, wrapper, space);
+  if (verified !== owner) throw new WrapperMismatch('Cannot verify the conversation and Workstream owner.');
+  const current = await verifyTask(options, space, taskId, wrapper, version);
+  if (owner === wrapper && current.links?.some(link => link.session_id && link.session_id !== owner)) {
+    throw new WrapperMismatch('This task has another conversation owner. Resolve its link before reviewing or switching.');
   }
-  await verifyTask(options, space, taskId, wrapper, version);
 }
 
 const task = z.object({
@@ -161,14 +165,44 @@ export class Router {
     // owner run may rely on that fallback; it is never a wrapper handoff.
     const actor = wrapper ?? (this.options.sessionId?.trim() || env.FACTORY_SESSION_ID?.trim());
     if (!actor || !taskId || !space || args.createWorkstreamTask || !args.cwd || !isAbsolute(args.cwd)) {
-      throw new RouteError('Supply the real wrapper, Workstream, existing task and absolute workspace.');
+      throw new RouteError('Supply the real conversation owner, Workstream, existing task and absolute workspace.');
     }
     [actor, taskId, space].forEach(id => bindingId.parse(id));
-    if (previous && (previous.spaceId !== space || previous.taskId !== taskId || previous.agentSessionId !== actor)) {
-      throw new RouteError('Cannot change the original task or wrapper binding.');
+    if (previous && (previous.agentSessionId || wrapper) &&
+        (!wrapper || !args.workstreamSpaceId || !args.workstreamTaskId)) {
+      throw new RouteError('Repeat the original Workstream, task and conversation owner on follow-ups.');
     }
     const owner = await verifySpace(this.options, actor, space);
+    const direct = wrapper === owner;
+    if (previous && (previous.spaceId !== space || previous.taskId !== taskId ||
+        (!direct && previous.agentSessionId !== actor))) {
+      throw new RouteError('Cannot change the original task or conversation owner without a verified transfer.');
+    }
     const store = new RouteStore(this.data ?? '', owner, space);
+    const scope = { workstreamSpaceId: space, workstreamTaskId: taskId, agentSessionId: actor, orchestratorSessionId: owner };
+    const claim = async () => {
+      if (!handoff) return;
+      if (handoff.orchestratorSessionId !== owner) {
+        throw new RouteError('The conversation owner must belong to the selected Workstream orchestrator.');
+      }
+      const route = await store.claim(taskId, handoff.routeId, args);
+      const choices = await resolveModels(this.registry, route, this.probe);
+      if (choices.length !== 1 || choices[0]?.model !== route.model || choices[0]?.effort !== route.effort) {
+        throw new RouteError('The selected model or effort is no longer advertised.');
+      }
+    };
+    if (direct) {
+      const current = await verifyTask(this.options, space, taskId, owner);
+      if (current.links?.some(link => link.session_id && link.session_id !== owner)) {
+        throw new RouteError('This task has another conversation owner. Resolve its link before continuing.');
+      }
+      if (previous) return scope;
+      if (!handoff && (await store.current() || await store.hasAssignment(taskId))) {
+        throw new RouteError('A fresh task handoff from the orchestrator is required.');
+      }
+      await claim();
+      return scope;
+    }
     if (!wrapper) {
       if (handoff || actor !== owner || await store.hasAssignment(taskId)) {
         throw new RouteError('Supply the wrapper session and the task handoff from the orchestrator.');
@@ -179,26 +213,18 @@ export class Router {
       }
       return;
     }
-    if (owner === wrapper || (handoff && handoff.orchestratorSessionId !== owner)) {
+    if (handoff && handoff.orchestratorSessionId !== owner) {
       throw new RouteError('The wrapper must belong to the selected Workstream orchestrator.');
     }
     if (!args.workstreamSpaceId || !args.workstreamTaskId) {
-      throw new RouteError('Repeat the original Workstream, task and wrapper on follow-ups.');
+      throw new RouteError('Repeat the original Workstream, task and conversation owner on follow-ups.');
     }
     await verifyTask(this.options, space, taskId, wrapper);
-    const scope = { workstreamSpaceId: space, workstreamTaskId: taskId, agentSessionId: wrapper, orchestratorSessionId: owner };
     if (previous) return scope;
-    if (!handoff) {
-      if (await store.current() || await store.hasAssignment(taskId)) {
-        throw new RouteError('A fresh task handoff from the orchestrator is required.');
-      }
-      return scope;
+    if (!handoff && (await store.current() || await store.hasAssignment(taskId))) {
+      throw new RouteError('A fresh task handoff from the orchestrator is required.');
     }
-    const route = await store.claim(taskId, handoff.routeId, args);
-    const choices = await resolveModels(this.registry, route, this.probe);
-    if (choices.length !== 1 || choices[0]?.model !== route.model || choices[0]?.effort !== route.effort) {
-      throw new RouteError('The selected model or effort is no longer advertised.');
-    }
+    await claim();
     return scope;
   }
 }

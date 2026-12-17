@@ -37,6 +37,7 @@ interface TurnOptions {
   conversationId?: string;
   interactive?: boolean;
   review?: ReviewHandler;
+  directReview?: boolean;
   verifyHuman?: () => Promise<boolean>;
 }
 
@@ -271,7 +272,9 @@ export class Turn<T> {
       }),
       ...(pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } }),
       nextStep: pending?.reviewId
-        ? 'Notify the orchestrator once with the task and reviewId only. Use harness_wait while awaiting the decision.'
+        ? this.options.directReview
+          ? 'Inspect this reviewId with harness_permissions using your own agentSessionId, decide once, then use harness_wait.'
+          : 'Notify the orchestrator once with the task and reviewId only. Use harness_wait while awaiting the decision.'
         : pending
           ? 'Ask the user about this exact action and workspace. Use harness_decide once with the returned IDs. Deny if unanswered or unclear.'
           : 'Call harness_wait for this runId until the final result. Use harness_cancel to stop.',
