@@ -28560,9 +28560,6 @@ var switchInput = external_exports.object({
   expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("Required for set and clear. Copy the latest revision from show.")
 }).strict();
 var switchRequest = switchInput.superRefine((request, ctx) => {
-  if (request.agentSessionId === request.orchestratorSessionId) {
-    ctx.addIssue({ code: "custom", message: "A switch requires a distinct linked wrapper." });
-  }
   if (request.action === "set" !== (request.model !== void 0 || request.effort !== void 0)) {
     ctx.addIssue({ code: "custom", message: "Only set accepts and requires a model, effort or both." });
   }
@@ -29765,10 +29762,12 @@ var WrapperMismatch = class extends RouteError {
 };
 async function verifyWrapper(options, scope, version2) {
   const { workstreamSpaceId: space, orchestratorSessionId: owner2, workstreamTaskId: taskId, agentSessionId: wrapper } = scope;
-  if (owner2 === wrapper || await missionOwner(options, wrapper, space) !== owner2) {
-    throw new WrapperMismatch("Cannot verify the wrapper and Workstream owner.");
+  const verified = owner2 === wrapper ? await verifySpace(options, owner2, space) : await missionOwner(options, wrapper, space);
+  if (verified !== owner2) throw new WrapperMismatch("Cannot verify the conversation and Workstream owner.");
+  const current2 = await verifyTask(options, space, taskId, wrapper, version2);
+  if (owner2 === wrapper && current2.links?.some((link) => link.session_id && link.session_id !== owner2)) {
+    throw new WrapperMismatch("This task has another conversation owner. Resolve its link before reviewing or switching.");
   }
-  await verifyTask(options, space, taskId, wrapper, version2);
 }
 var task = external_exports.object({
   id: bindingId,
@@ -29858,14 +29857,42 @@ var Router = class {
     if (!args.interactive && !handoff && this.data === void 0 && (!taskId || previous)) return;
     const actor = wrapper ?? (this.options.sessionId?.trim() || env.FACTORY_SESSION_ID?.trim());
     if (!actor || !taskId || !space || args.createWorkstreamTask || !args.cwd || !isAbsolute8(args.cwd)) {
-      throw new RouteError("Supply the real wrapper, Workstream, existing task and absolute workspace.");
+      throw new RouteError("Supply the real conversation owner, Workstream, existing task and absolute workspace.");
     }
     [actor, taskId, space].forEach((id2) => bindingId.parse(id2));
-    if (previous && (previous.spaceId !== space || previous.taskId !== taskId || previous.agentSessionId !== actor)) {
-      throw new RouteError("Cannot change the original task or wrapper binding.");
+    if (previous && (previous.agentSessionId || wrapper) && (!wrapper || !args.workstreamSpaceId || !args.workstreamTaskId)) {
+      throw new RouteError("Repeat the original Workstream, task and conversation owner on follow-ups.");
     }
     const owner2 = await verifySpace(this.options, actor, space);
+    const direct = wrapper === owner2;
+    if (previous && (previous.spaceId !== space || previous.taskId !== taskId || !direct && previous.agentSessionId !== actor)) {
+      throw new RouteError("Cannot change the original task or conversation owner without a verified transfer.");
+    }
     const store = new RouteStore(this.data ?? "", owner2, space);
+    const scope = { workstreamSpaceId: space, workstreamTaskId: taskId, agentSessionId: actor, orchestratorSessionId: owner2 };
+    const claim = async () => {
+      if (!handoff) return;
+      if (handoff.orchestratorSessionId !== owner2) {
+        throw new RouteError("The conversation owner must belong to the selected Workstream orchestrator.");
+      }
+      const route = await store.claim(taskId, handoff.routeId, args);
+      const choices = await resolveModels(this.registry, route, this.probe);
+      if (choices.length !== 1 || choices[0]?.model !== route.model || choices[0]?.effort !== route.effort) {
+        throw new RouteError("The selected model or effort is no longer advertised.");
+      }
+    };
+    if (direct) {
+      const current2 = await verifyTask(this.options, space, taskId, owner2);
+      if (current2.links?.some((link) => link.session_id && link.session_id !== owner2)) {
+        throw new RouteError("This task has another conversation owner. Resolve its link before continuing.");
+      }
+      if (previous) return scope;
+      if (!handoff && (await store.current() || await store.hasAssignment(taskId))) {
+        throw new RouteError("A fresh task handoff from the orchestrator is required.");
+      }
+      await claim();
+      return scope;
+    }
     if (!wrapper) {
       if (handoff || actor !== owner2 || await store.hasAssignment(taskId)) {
         throw new RouteError("Supply the wrapper session and the task handoff from the orchestrator.");
@@ -29876,26 +29903,18 @@ var Router = class {
       }
       return;
     }
-    if (owner2 === wrapper || handoff && handoff.orchestratorSessionId !== owner2) {
+    if (handoff && handoff.orchestratorSessionId !== owner2) {
       throw new RouteError("The wrapper must belong to the selected Workstream orchestrator.");
     }
     if (!args.workstreamSpaceId || !args.workstreamTaskId) {
-      throw new RouteError("Repeat the original Workstream, task and wrapper on follow-ups.");
+      throw new RouteError("Repeat the original Workstream, task and conversation owner on follow-ups.");
     }
     await verifyTask(this.options, space, taskId, wrapper);
-    const scope = { workstreamSpaceId: space, workstreamTaskId: taskId, agentSessionId: wrapper, orchestratorSessionId: owner2 };
     if (previous) return scope;
-    if (!handoff) {
-      if (await store.current() || await store.hasAssignment(taskId)) {
-        throw new RouteError("A fresh task handoff from the orchestrator is required.");
-      }
-      return scope;
+    if (!handoff && (await store.current() || await store.hasAssignment(taskId))) {
+      throw new RouteError("A fresh task handoff from the orchestrator is required.");
     }
-    const route = await store.claim(taskId, handoff.routeId, args);
-    const choices = await resolveModels(this.registry, route, this.probe);
-    if (choices.length !== 1 || choices[0]?.model !== route.model || choices[0]?.effort !== route.effort) {
-      throw new RouteError("The selected model or effort is no longer advertised.");
-    }
+    await claim();
     return scope;
   }
 };
@@ -29930,7 +29949,7 @@ var unavailable = () => new Error("Review unavailable, expired or not inspected 
 var uuid2 = external_exports.string().uuid();
 function reviewPath(root, ref, diagnostic = false) {
   const ids = [ref.workstreamSpaceId, ref.orchestratorSessionId, ref.workstreamTaskId, ref.agentSessionId];
-  if (!isAbsolute9(root) || root === "/" || resolve7(root) !== root || /[\x00-\x1f$]/.test(root) || ref.orchestratorSessionId === ref.agentSessionId || !ids.every((id2) => bindingId.safeParse(id2).success) || !uuid2.safeParse(ref.reviewId).success) throw unavailable();
+  if (!isAbsolute9(root) || root === "/" || resolve7(root) !== root || /[\x00-\x1f$]/.test(root) || !ids.every((id2) => bindingId.safeParse(id2).success) || !uuid2.safeParse(ref.reviewId).success) throw unavailable();
   if (diagnostic) ids.unshift("terminal-diagnosis");
   const key = createHash4("sha256").update(JSON.stringify([...ids, ref.reviewId])).digest("hex");
   return join9(root, "reviews", key);
@@ -30185,8 +30204,8 @@ var permissionRequest = external_exports.object({
   orchestratorSessionId: bindingId,
   mode: approvalMode.optional().describe("Set only, on a direct human instruction."),
   workstreamTaskId: bindingId.optional(),
-  agentSessionId: bindingId.optional().describe("Real linked wrapper for inspect, decide or diagnose."),
-  reviewId: external_exports.string().uuid().optional().describe("Live review reference from that wrapper."),
+  agentSessionId: bindingId.optional().describe("Real linked conversation owner for inspect, decide or diagnose."),
+  reviewId: external_exports.string().uuid().optional().describe("Live review reference from that conversation owner."),
   decision: external_exports.enum(["allow_once", "deny"]).optional().describe("Decide only, after inspecting this exact action.")
 }).strict();
 var ApprovalPolicy = class {
@@ -30274,7 +30293,7 @@ var ApprovalPolicy = class {
       return decision === "allow_once" && await linked2() && !signal.aborted ? "allow_once" : "deny";
     };
     const offer = (proof, version2, signal, live) => offerDiagnosis(root, scope, proof, signal, async () => live() && await current2(version2) && live());
-    return { review: review2, offer };
+    return { review: review2, offer, directReview: scope.orchestratorSessionId === scope.agentSessionId };
   }
 };
 
@@ -31892,12 +31911,36 @@ var RunStore = class {
     if ((ownerLookup || last.selection) && acp.length !== turns.length) {
       throw new Error("Cannot verify a mixed legacy and ACP conversation.");
     }
-    for (const key of ["spaceId", "taskId", "agentSessionId"]) {
+    for (const key of ["spaceId", "taskId"]) {
       const bound = new Set(acp.map((r) => r[key]).filter(Boolean));
       if (bound.size > 1 || target[key] !== void 0 && bound.size && !bound.has(target[key]) || (ownerLookup || last.selection) && acp.some((r) => !r[key])) {
         throw new Error("This conversation belongs to another Workstream, task or agent. Use its original link.");
       }
       previous[key] = bound.values().next().value;
+    }
+    const agents = new Set(acp.map((r) => r.agentSessionId).filter(Boolean));
+    if (target.agentSessionId !== void 0) {
+      if (agents.size && !agents.has(target.agentSessionId)) {
+        if (agents.size !== 1 || !target.allowOwnershipTransfer) {
+          throw new Error("This conversation belongs to another Workstream, task or agent. Use its original link.");
+        }
+        previous.agentSessionId = agents.values().next().value;
+      } else {
+        if (agents.size > 1) {
+          const chronological = [...acp].reverse();
+          const transfers = chronological.slice(1).filter((r, index) => r.agentSessionId !== chronological[index]?.agentSessionId).length;
+          if (agents.size !== 2 || transfers !== 1 || acp[0]?.agentSessionId !== target.agentSessionId) {
+            throw new Error("This conversation has an ambiguous ownership history. Use its current link.");
+          }
+        }
+        previous.agentSessionId = target.agentSessionId;
+      }
+    } else {
+      if (agents.size > 1) throw new Error("This conversation has multiple owners. Supply its current owner.");
+      previous.agentSessionId = agents.values().next().value;
+    }
+    if ((ownerLookup || last.selection || target.agentSessionId !== void 0) && acp.some((r) => !r.agentSessionId)) {
+      throw new Error("This conversation belongs to another Workstream, task or agent. Use its original link.");
     }
     const active = acp.filter((r) => r.status === "running");
     if (active.length && (!ownerLookup || active.length > 1)) {
@@ -31931,7 +31974,9 @@ var RunStore = class {
   }
   async withSwitchTarget(scope, fn, expectedHead) {
     const { workstreamSpaceId: spaceId, workstreamTaskId: taskId, agentSessionId } = scope;
-    if (!spaceId || !taskId || !agentSessionId || !scope.orchestratorSessionId || scope.orchestratorSessionId === agentSessionId) throw new Error("Missing or invalid linked wrapper.");
+    if (!spaceId || !taskId || !agentSessionId || !scope.orchestratorSessionId) {
+      throw new Error("Missing or invalid linked conversation owner.");
+    }
     return this.withSelectionLock({ spaceId, taskId, agentSessionId }, async () => {
       const linked2 = await this.readRecords(0, scope);
       const first = linked2[0];
@@ -32047,10 +32092,11 @@ var bindingKey = (target, scope) => digest3(
 async function switchSnapshot(baseDir, target, scope) {
   const dir = await privateDirectory(baseDir, ["switches"]);
   const saved = dir ? await load(join13(dir, `${threadKey(target)}.json`), metadata) : null;
-  if (saved && scope && saved.binding !== bindingKey(target, scope)) {
+  const id2 = digest3(threadKey(target), saved);
+  const spent = !saved?.pending || target.consumedRevision === id2;
+  if (saved && scope && saved.binding !== bindingKey(target, scope) && !spent) {
     throw new RouteError("The pending selection belongs to a different Workstream binding.");
   }
-  const id2 = digest3(threadKey(target), saved);
   return { id: id2, saved };
 }
 async function readSwitchPending(baseDir, target, scope, ingress) {
@@ -32173,12 +32219,16 @@ function buildGuardedExtraEnv(guardBinDir, baseGuardedEnv, callerExtraEnv) {
   return result;
 }
 async function prepareContinuation(store, request, hooks) {
-  const { previous, thread, head, consumed } = await store.resolveTurn(request);
+  const { previous, thread, head, consumed } = await store.resolveTurn({
+    ...request,
+    allowOwnershipTransfer: !!hooks?.scope && hooks.scope.orchestratorSessionId === hooks.scope.agentSessionId
+  });
   const inherited = { model: previous.requestedModel, effort: previous.requestedEffort };
   const linked2 = previous.spaceId && previous.taskId && previous.agentSessionId;
   const scope = hooks?.scope;
-  if (scope && (!linked2 || scope.workstreamSpaceId !== previous.spaceId || scope.workstreamTaskId !== previous.taskId || scope.agentSessionId !== previous.agentSessionId)) {
-    throw new Error("Cannot change the linked wrapper or task for a follow-up.");
+  const ownershipTransfer = !!scope && scope.orchestratorSessionId === scope.agentSessionId && scope.agentSessionId !== previous.agentSessionId;
+  if (scope && (!linked2 || scope.workstreamSpaceId !== previous.spaceId || scope.workstreamTaskId !== previous.taskId || scope.agentSessionId !== previous.agentSessionId && !ownershipTransfer)) {
+    throw new Error("Cannot change the linked owner or task without a verified transfer.");
   }
   const pending = linked2 && await store.withSelectionLock(previous, () => hooks ? hooks.read(thread) : readSwitchPending(store.baseDir, thread));
   if (!pending) {
@@ -32617,7 +32667,12 @@ var ThreadSwitches = class {
     if (!provider || !conversationId || !cwd || !agentSessionId) return;
     const thread = { provider, conversationId, cwd: await realpath5(cwd) };
     const { id: id2, saved } = await switchSnapshot(this.store.baseDir, thread);
-    const consumed = saved?.pending && (await this.store.resolveTurn({ ...thread, sandbox: args.sandbox })).thread.consumedRevision === id2;
+    const consumed = saved?.pending && (await this.store.resolveTurn({
+      ...thread,
+      sandbox: args.sandbox,
+      agentSessionId,
+      allowOwnershipTransfer: agentSessionId === (this.options.env ?? process.env).FACTORY_SESSION_ID
+    })).thread.consumedRevision === id2;
     return { verified, id: id2, thread, consumed };
   }
   hooks(scope, args, ingress) {
@@ -32631,7 +32686,7 @@ var ThreadSwitches = class {
       },
       validate: async (target, pending) => {
         if (!ingress?.verified || ingress.thread.provider !== target.provider || ingress.thread.cwd !== target.cwd || ingress.thread.conversationId !== target.conversationId) {
-          throw new RouteError("A queued switch requires a verified follow-up from the original linked wrapper.");
+          throw new RouteError("A queued switch requires a verified follow-up from the original conversation owner.");
         }
         if (args.model !== void 0 || args.effort !== void 0) {
           throw new RouteError("Omit model and effort on a follow-up with a queued switch.");
@@ -32673,7 +32728,8 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe)
       conversationId,
       sandbox: args.sandbox,
       model: args.model,
-      effort: args.effort
+      effort: args.effort,
+      allowOwnershipTransfer: !!args.agentSessionId && args.agentSessionId === (spaceOptions?.env ?? process.env).FACTORY_SESSION_ID
     });
     target.spaceId ??= previous.spaceId;
     target.taskId ??= previous.taskId;
@@ -32948,7 +33004,7 @@ var Turn2 = class {
         expiresAt: pending.action.expiresAt
       },
       ...pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } },
-      nextStep: pending?.reviewId ? "Notify the orchestrator once with the task and reviewId only. Use harness_wait while awaiting the decision." : pending ? "Ask the user about this exact action and workspace. Use harness_decide once with the returned IDs. Deny if unanswered or unclear." : "Call harness_wait for this runId until the final result. Use harness_cancel to stop."
+      nextStep: pending?.reviewId ? this.options.directReview ? "Inspect this reviewId with harness_permissions using your own agentSessionId, decide once, then use harness_wait." : "Notify the orchestrator once with the task and reviewId only. Use harness_wait while awaiting the decision." : pending ? "Ask the user about this exact action and workspace. Use harness_decide once with the returned IDs. Deny if unanswered or unclear." : "Call harness_wait for this runId until the final result. Use harness_cancel to stop."
     };
   }
   async wait(seconds, signal) {
@@ -33027,7 +33083,7 @@ function diagnose(result) {
 }
 function investigationProof(result, proof, scope) {
   const { record: record2, status, adapterResult } = result;
-  if (!("file" in proof) || proof.audit !== "checked" || proof.signals.length || status !== record2.status || status !== adapterResult.status || record2.protocol !== "acp" || record2.provider !== adapterResult.provider || record2.runId !== result.runId || !record2.finishedAt || record2.policyViolation || record2.authRequired || adapterResult.authRequired || record2.agentSessionId !== scope.agentSessionId || record2.taskId !== scope.workstreamTaskId || record2.spaceId !== scope.workstreamSpaceId || scope.orchestratorSessionId === scope.agentSessionId) return;
+  if (!("file" in proof) || proof.audit !== "checked" || proof.signals.length || status !== record2.status || status !== adapterResult.status || record2.protocol !== "acp" || record2.provider !== adapterResult.provider || record2.runId !== result.runId || !record2.finishedAt || record2.policyViolation || record2.authRequired || adapterResult.authRequired || record2.agentSessionId !== scope.agentSessionId || record2.taskId !== scope.workstreamTaskId || record2.spaceId !== scope.workstreamSpaceId) return;
   const { provider, issue: issue2, file, permissions } = proof;
   if (provider !== "antigravity" && provider !== "grok") return;
   if (issue2 === "session_missing" || issue2 === "protocol_version") {
@@ -33187,7 +33243,7 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
 var waitSeconds = external_exports.number().min(0).max(25).default(15).describe("Wait up to 25 seconds for completion or a decision, then return progress.");
 var id = external_exports.string().min(1);
 var providerId2 = id.optional().describe("Use the requested provider ID from harness_list. Keep it for follow-ups; never substitute a different provider.");
-var runIdSchema = external_exports.string().uuid().describe("Live runId from this wrapper\u2019s MCP connection.");
+var runIdSchema = external_exports.string().uuid().describe("Live runId from this conversation owner\u2019s MCP connection.");
 var runSharedSchema = {
   provider: providerId2,
   prompt: external_exports.string().trim().min(1).describe("Scoped work for this agent turn."),
@@ -33203,8 +33259,8 @@ var runSharedSchema = {
   workstreamTaskId: external_exports.string().trim().min(1).optional().describe("Existing task for this conversation."),
   createWorkstreamTask: external_exports.boolean().optional().describe("Create one task if there is no existing task."),
   workstreamTaskTitle: id.optional(),
-  agentSessionId: id.optional().describe("Real Factory wrapper agent session to link to the task."),
-  interactive: external_exports.boolean().default(false).describe("Enable one-use review for eligible requests. Linked wrappers use orchestrator review by default. Standalone or opted-out chats require a human. False for workers and no-escalation providers."),
+  agentSessionId: id.optional().describe("Real Factory conversation owner session to link to the task: the orchestrator or a legacy wrapper."),
+  interactive: external_exports.boolean().default(false).describe("Enable one-use review for eligible requests. Direct orchestrator-owned conversations and legacy linked wrappers use orchestrator review by default. Standalone or opted-out chats require a human. False for workers and no-escalation providers."),
   waitSeconds
 };
 var startSchema = external_exports.object({
@@ -33272,6 +33328,7 @@ function createHarnessMcpServer(dependencies = {}) {
       let policy2;
       try {
         if (previousBinding) scope = await router.validate(args, previousBinding);
+        if (scope) target.agentSessionId = scope.agentSessionId;
         policy2 = await approvals2.forTurn(scope, target.provider, args.interactive);
       } catch (error2) {
         return jsonContent({ status: "error", error: routingError(error2) }, true);
@@ -33439,7 +33496,7 @@ function createHarnessMcpServer(dependencies = {}) {
   );
   server.registerTool("harness_route", {
     title: "Manage Workstream Model Routing",
-    description: "For the orchestrator only. Set, show or clear a human-selected preference, or resolve a new handoff. Resolve without model or provider inherits it. Explicit choices override only this task. Resolve again with the task ID before spawning the wrapper. No work starts or permissions change.",
+    description: "For the orchestrator only. Set, show or clear a human-selected preference, or resolve a new handoff. Resolve without model or provider inherits it. Explicit choices override only this task. Resolve again with the task ID before starting the orchestrator-owned conversation. No work starts or permissions change.",
     inputSchema: routeRequest
   }, async (args) => {
     try {
@@ -33478,7 +33535,7 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_run", {
     title: "Start an ACP Turn",
-    description: "Delegate scoped edits. First disclose any permissionNotice from harness_list and that edits or commands may run without prompting. Not read-only. Use harness_wait while running. For orchestrator review notify the owner with only task and reviewId. Never self-approve.",
+    description: "Delegate scoped edits. First disclose any permissionNotice from harness_list and that edits or commands may run without prompting. Not read-only. Use harness_wait while running. Direct orchestrators inspect and decide; legacy wrappers only notify the owner with task and reviewId. Providers never approve themselves.",
     inputSchema: startSchema
   }, (args, extra) => start(args, extra.signal));
   server.registerTool("harness_continue", {

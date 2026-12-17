@@ -86,6 +86,8 @@ export interface ConversationTarget {
   taskId?: string;
   spaceId?: string;
   agentSessionId?: string;
+  /** The Factory host may claim a transfer; Router still verifies its owner and task. */
+  allowOwnershipTransfer?: boolean;
 }
 
 type Choice = { model: string; effort?: string };
@@ -323,13 +325,38 @@ export class RunStore {
     if ((ownerLookup || last.selection) && acp.length !== turns.length) {
       throw new Error('Cannot verify a mixed legacy and ACP conversation.');
     }
-    for (const key of ['spaceId', 'taskId', 'agentSessionId'] as const) {
+    for (const key of ['spaceId', 'taskId'] as const) {
       const bound = new Set(acp.map((r) => r[key]).filter(Boolean));
       if (bound.size > 1 || (target[key] !== undefined && bound.size && !bound.has(target[key])) ||
           ((ownerLookup || last.selection) && acp.some(r => !r[key]))) {
         throw new Error('This conversation belongs to another Workstream, task or agent. Use its original link.');
       }
       previous[key] = bound.values().next().value;
+    }
+    const agents = new Set(acp.map(r => r.agentSessionId).filter(Boolean));
+    if (target.agentSessionId !== undefined) {
+      if (agents.size && !agents.has(target.agentSessionId)) {
+        if (agents.size !== 1 || !target.allowOwnershipTransfer) {
+          throw new Error('This conversation belongs to another Workstream, task or agent. Use its original link.');
+        }
+        previous.agentSessionId = agents.values().next().value;
+      } else {
+        if (agents.size > 1) {
+          const chronological = [...acp].reverse();
+          const transfers = chronological.slice(1).filter((r, index) =>
+            r.agentSessionId !== chronological[index]?.agentSessionId).length;
+          if (agents.size !== 2 || transfers !== 1 || acp[0]?.agentSessionId !== target.agentSessionId) {
+            throw new Error('This conversation has an ambiguous ownership history. Use its current link.');
+          }
+        }
+        previous.agentSessionId = target.agentSessionId;
+      }
+    } else {
+      if (agents.size > 1) throw new Error('This conversation has multiple owners. Supply its current owner.');
+      previous.agentSessionId = agents.values().next().value;
+    }
+    if ((ownerLookup || last.selection || target.agentSessionId !== undefined) && acp.some(r => !r.agentSessionId)) {
+      throw new Error('This conversation belongs to another Workstream, task or agent. Use its original link.');
     }
     const active = acp.filter(r => r.status === 'running');
     if (active.length && (!ownerLookup || active.length > 1)) {
@@ -363,8 +390,9 @@ export class RunStore {
     scope: WrapperScope, fn: (target: SwitchTarget) => Promise<T>, expectedHead?: string,
   ): Promise<T> {
     const { workstreamSpaceId: spaceId, workstreamTaskId: taskId, agentSessionId } = scope;
-    if (!spaceId || !taskId || !agentSessionId || !scope.orchestratorSessionId ||
-        scope.orchestratorSessionId === agentSessionId) throw new Error('Missing or invalid linked wrapper.');
+    if (!spaceId || !taskId || !agentSessionId || !scope.orchestratorSessionId) {
+      throw new Error('Missing or invalid linked conversation owner.');
+    }
     return this.withSelectionLock({ spaceId, taskId, agentSessionId }, async () => {
       const linked = await this.readRecords(0, scope);
       const first = linked[0];

@@ -1,6 +1,6 @@
 # An explicitly requested, unsupported ACP harness
 
-This is an alternative to an unavailable response, never a way to run the original task. Work only in the interactive Factory wrapper. The user can decline at any point.
+This is an alternative to an unavailable response, never a way to run the original task. Work only as the interactive Factory conversation owner. The user can decline at any point.
 
 ## Check eligibility quietly
 

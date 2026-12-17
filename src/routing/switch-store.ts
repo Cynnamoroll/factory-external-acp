@@ -19,7 +19,8 @@ const metadata = z.object({
 }).strict();
 
 const digest = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-type Thread = Pick<SwitchTarget, 'provider' | 'conversationId' | 'cwd'>;
+type Thread = Pick<SwitchTarget, 'provider' | 'conversationId' | 'cwd'> &
+  Partial<Pick<SwitchTarget, 'consumedRevision'>>;
 const threadKey = (target: Thread) => digest(target.provider, target.conversationId, target.cwd);
 const bindingKey = (target: Thread, scope: WrapperScope) => digest(threadKey(target), scope.workstreamSpaceId,
   scope.orchestratorSessionId, scope.workstreamTaskId, scope.agentSessionId);
@@ -27,12 +28,13 @@ const bindingKey = (target: Thread, scope: WrapperScope) => digest(threadKey(tar
 export async function switchSnapshot(baseDir: string, target: Thread, scope?: WrapperScope) {
   const dir = await privateDirectory(baseDir, ['switches']);
   const saved = dir ? await loadPrivate(join(dir, `${threadKey(target)}.json`), metadata) : null;
-  if (saved && scope && saved.binding !== bindingKey(target, scope)) {
-    throw new RouteError('The pending selection belongs to a different Workstream binding.');
-  }
   // The spent revision must stay stable across later confirmations and ordinary
   // turns. The owner's compare-and-set token also covers the live settings epoch.
   const id = digest(threadKey(target), saved);
+  const spent = !saved?.pending || target.consumedRevision === id;
+  if (saved && scope && saved.binding !== bindingKey(target, scope) && !spent) {
+    throw new RouteError('The pending selection belongs to a different Workstream binding.');
+  }
   return { id, saved };
 }
 

@@ -168,7 +168,7 @@ describe('private one-use approval broker', { timeout: 8000 }, () => {
       assert.equal(await publishReview(root, ref, request, new AbortController().signal, () => { announced++; }), 'deny');
     };
     await reject(first.ref, action());
-    await reject({ ...binding(), agentSessionId: 'owner' }, action());
+    await reject({ ...binding(), agentSessionId: '' }, action());
     await reject({ ...binding(), reviewId: '../bad' }, action());
     for (const invalid of [
       action(-1), action(130_000), { ...action(), provider: 'codex' }, { ...action(), provider: 'grok' },

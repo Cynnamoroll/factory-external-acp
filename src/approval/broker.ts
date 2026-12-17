@@ -44,7 +44,7 @@ const uuid = z.string().uuid();
 function reviewPath(root: string, ref: ReviewBinding, diagnostic = false) {
   const ids = [ref.workstreamSpaceId, ref.orchestratorSessionId, ref.workstreamTaskId, ref.agentSessionId];
   if (!isAbsolute(root) || root === '/' || resolve(root) !== root || /[\x00-\x1f$]/.test(root) ||
-      ref.orchestratorSessionId === ref.agentSessionId || !ids.every(id => bindingId.safeParse(id).success) ||
+      !ids.every(id => bindingId.safeParse(id).success) ||
       !uuid.safeParse(ref.reviewId).success) throw unavailable();
   if (diagnostic) ids.unshift('terminal-diagnosis');
   const key = createHash('sha256').update(JSON.stringify([...ids, ref.reviewId])).digest('hex');

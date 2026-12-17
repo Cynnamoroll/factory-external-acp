@@ -138,13 +138,20 @@ function buildGuardedExtraEnv(
 async function prepareContinuation(
   store: RunStore, request: HarnessExecutionRequest & { conversationId: string }, hooks?: SwitchHooks,
 ) {
-  const { previous, thread, head, consumed } = await store.resolveTurn(request);
+  const { previous, thread, head, consumed } = await store.resolveTurn({
+    ...request,
+    allowOwnershipTransfer: !!hooks?.scope &&
+      hooks.scope.orchestratorSessionId === hooks.scope.agentSessionId,
+  });
   const inherited = { model: previous.requestedModel, effort: previous.requestedEffort };
   const linked = previous.spaceId && previous.taskId && previous.agentSessionId;
   const scope = hooks?.scope;
+  const ownershipTransfer = !!scope && scope.orchestratorSessionId === scope.agentSessionId &&
+    scope.agentSessionId !== previous.agentSessionId;
   if (scope && (!linked || scope.workstreamSpaceId !== previous.spaceId ||
-      scope.workstreamTaskId !== previous.taskId || scope.agentSessionId !== previous.agentSessionId)) {
-    throw new Error('Cannot change the linked wrapper or task for a follow-up.');
+      scope.workstreamTaskId !== previous.taskId ||
+      (scope.agentSessionId !== previous.agentSessionId && !ownershipTransfer))) {
+    throw new Error('Cannot change the linked owner or task without a verified transfer.');
   }
   const pending = linked && await store.withSelectionLock(previous, () =>
     hooks ? hooks.read(thread) : readSwitchPending(store.baseDir, thread));

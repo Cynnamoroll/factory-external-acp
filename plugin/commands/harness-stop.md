@@ -6,4 +6,4 @@ Use the `external-harness` skill to **stop**, never to start or continue. The op
 
 $ARGUMENTS
 
-Route to the linked wrapper or use the current chat's active turn. Clarify ambiguous targets. Only the owner should call `harness_cancel` for the exact run. If still cancelling, use `harness_wait` until terminal. Audit any edits. If the owner is unreachable, report the last confirmed status, not a successful stop. Never send a prompt to the provider.
+For a direct conversation, the owning orchestrator uses the current chat's active turn. For a legacy wrapper conversation, route to its original linked wrapper; only terminal, audited conversations can be transferred. Clarify ambiguous targets. Only the verified owner should call `harness_cancel` for the exact run. If still cancelling, use `harness_wait` until terminal. Audit any edits. If the owner is unreachable, report the last confirmed status, not a successful stop. Never send a prompt to the provider.

@@ -4108,9 +4108,6 @@ var switchInput = external_exports.object({
   expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("Required for set and clear. Copy the latest revision from show.")
 }).strict();
 var switchRequest = switchInput.superRefine((request, ctx) => {
-  if (request.agentSessionId === request.orchestratorSessionId) {
-    ctx.addIssue({ code: "custom", message: "A switch requires a distinct linked wrapper." });
-  }
   if (request.action === "set" !== (request.model !== void 0 || request.effort !== void 0)) {
     ctx.addIssue({ code: "custom", message: "Only set accepts and requires a model, effort or both." });
   }
@@ -4160,7 +4157,7 @@ async function issueActor(tool, input, session, baseDir) {
   try {
     const request = schemas[tool].parse(input);
     if ("orchestratorSessionId" in request) {
-      if (request.orchestratorSessionId !== session || "agentSessionId" in request && request.agentSessionId === session) return false;
+      if (request.orchestratorSessionId !== session) return false;
     } else if (request.agentSessionId !== session) return false;
     const dir = await proofDirectory(baseDir, true);
     await discardExpired(dir);
@@ -4239,7 +4236,7 @@ async function readSessionRoute(sessionId, baseDir = process.env.DROID_PLUGIN_DA
 // src/hooks/route-context.ts
 var reminder = [
   "Before a new coding handoff, even without a harness name, use the external-harness skill.",
-  "Verify the saved default with harness_route for this orchestrator and current Workstream. Resolve before naming the task and again with its task ID before spawning one labeled wrapper.",
+  "Verify the saved default with harness_route for this orchestrator and current Workstream. Resolve before naming the task and again with its task ID before starting one labeled orchestrator-owned conversation.",
   "Respect one-off overrides, keep existing conversations pinned, and never silently fall back."
 ].join(" ");
 async function hookInput(limit) {

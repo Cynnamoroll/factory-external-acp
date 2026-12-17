@@ -116,7 +116,7 @@ it('advertises only switch fields and requires a revision exactly when changing 
     { ...target, action: 'clear' }, { ...selection, action: 'clear' },
     { ...target, action: 'set', expectedRevision }, { ...selection, expectedRevision: undefined },
     { ...selection, expectedRevision: 'A'.repeat(64) }, { ...selection, expectedRevision: 'a'.repeat(63) },
-    { ...selection, agentSessionId: owner }, { ...selection, workstreamSpaceId: '' },
+    { ...selection, workstreamSpaceId: '' },
     { ...selection, workstreamTaskId: undefined }, { ...selection, effort: 'ultra' },
     { ...selection, model: ' x' }, { ...selection, provider: 'grok' }, { ...selection, cwd: '/tmp' },
     { ...selection, conversationId: 'private' }, { ...selection, runId: 'private' },
@@ -273,11 +273,11 @@ it('binds every operation field and permits exactly one consumer, even under con
   assert.deepEqual(await readdir(proofs), []);
 });
 
-it('denies malformed or self-issued permission proofs, untrusted stores and missing actor context', async t => {
+it('denies malformed permission proofs, untrusted stores and missing actor context', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'fbe-actor-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const invalid of [
-    { ...decision, prompt: 'private-marker' }, { ...decision, agentSessionId: owner },
+    { ...decision, prompt: 'private-marker' },
     { ...scope, action: 'set' }, { ...scope, action: 'show', decision: 'deny' },
     { ...decision, reviewId: 'not-a-review' }, { ...decision, decision: 'always' },
   ]) {

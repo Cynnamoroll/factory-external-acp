@@ -155,7 +155,7 @@ const waitSeconds = z.number().min(0).max(25).default(15)
 const id = z.string().min(1);
 const providerId = id.optional()
   .describe('Use the requested provider ID from harness_list. Keep it for follow-ups; never substitute a different provider.');
-const runIdSchema = z.string().uuid().describe('Live runId from this wrapper’s MCP connection.');
+const runIdSchema = z.string().uuid().describe('Live runId from this conversation owner’s MCP connection.');
 const runSharedSchema = {
   provider: providerId,
   prompt: z.string().trim().min(1).describe('Scoped work for this agent turn.'),
@@ -171,8 +171,8 @@ const runSharedSchema = {
   workstreamTaskId: z.string().trim().min(1).optional().describe('Existing task for this conversation.'),
   createWorkstreamTask: z.boolean().optional().describe('Create one task if there is no existing task.'),
   workstreamTaskTitle: id.optional(),
-  agentSessionId: id.optional().describe('Real Factory wrapper agent session to link to the task.'),
-  interactive: z.boolean().default(false).describe('Enable one-use review for eligible requests. Linked wrappers use orchestrator review by default. Standalone or opted-out chats require a human. False for workers and no-escalation providers.'),
+  agentSessionId: id.optional().describe('Real Factory conversation owner session to link to the task: the orchestrator or a legacy wrapper.'),
+  interactive: z.boolean().default(false).describe('Enable one-use review for eligible requests. Direct orchestrator-owned conversations and legacy linked wrappers use orchestrator review by default. Standalone or opted-out chats require a human. False for workers and no-escalation providers.'),
   waitSeconds,
 };
 const startSchema = z.object({
@@ -255,6 +255,7 @@ export function createHarnessMcpServer(
       let policy;
       try {
         if (previousBinding) scope = await router.validate(args, previousBinding);
+        if (scope) target.agentSessionId = scope.agentSessionId;
         policy = await approvals.forTurn(scope, target.provider, args.interactive);
       } catch (error) {
         return jsonContent({ status: 'error', error: routingError(error) }, true);
@@ -422,7 +423,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_route', {
     title: 'Manage Workstream Model Routing',
-    description: 'For the orchestrator only. Set, show or clear a human-selected preference, or resolve a new handoff. Resolve without model or provider inherits it. Explicit choices override only this task. Resolve again with the task ID before spawning the wrapper. No work starts or permissions change.',
+    description: 'For the orchestrator only. Set, show or clear a human-selected preference, or resolve a new handoff. Resolve without model or provider inherits it. Explicit choices override only this task. Resolve again with the task ID before starting the orchestrator-owned conversation. No work starts or permissions change.',
     inputSchema: routeRequest,
   }, async args => {
     try {
@@ -465,7 +466,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_run', {
     title: 'Start an ACP Turn',
-    description: 'Delegate scoped edits. First disclose any permissionNotice from harness_list and that edits or commands may run without prompting. Not read-only. Use harness_wait while running. For orchestrator review notify the owner with only task and reviewId. Never self-approve.',
+    description: 'Delegate scoped edits. First disclose any permissionNotice from harness_list and that edits or commands may run without prompting. Not read-only. Use harness_wait while running. Direct orchestrators inspect and decide; legacy wrappers only notify the owner with task and reviewId. Providers never approve themselves.',
     inputSchema: startSchema,
   }, (args, extra) => start(args, extra.signal));
 

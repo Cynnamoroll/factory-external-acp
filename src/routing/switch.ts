@@ -102,8 +102,10 @@ export class ThreadSwitches {
     const { id, saved } = await switchSnapshot(this.store.baseDir, thread);
     // A consumed selection stays on disk. Another follow-up can spend the
     // same file while discovery is in progress without changing its ID.
-    const consumed = saved?.pending && (await this.store.resolveTurn({ ...thread, sandbox: args.sandbox }))
-      .thread.consumedRevision === id;
+    const consumed = saved?.pending && (await this.store.resolveTurn({
+      ...thread, sandbox: args.sandbox, agentSessionId,
+      allowOwnershipTransfer: agentSessionId === (this.options.env ?? process.env).FACTORY_SESSION_ID,
+    })).thread.consumedRevision === id;
     return { verified, id, thread, consumed };
   }
 
@@ -119,7 +121,7 @@ export class ThreadSwitches {
       validate: async (target, pending) => {
         if (!ingress?.verified || ingress.thread.provider !== target.provider ||
             ingress.thread.cwd !== target.cwd || ingress.thread.conversationId !== target.conversationId) {
-          throw new RouteError('A queued switch requires a verified follow-up from the original linked wrapper.');
+          throw new RouteError('A queued switch requires a verified follow-up from the original conversation owner.');
         }
         if (args.model !== undefined || args.effort !== undefined) {
           throw new RouteError('Omit model and effort on a follow-up with a queued switch.');

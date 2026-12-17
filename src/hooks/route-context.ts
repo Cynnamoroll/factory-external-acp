@@ -5,7 +5,7 @@ import { readSessionRoute } from '../routing/store.js';
 
 const reminder = [
   'Before a new coding handoff, even without a harness name, use the external-harness skill.',
-  'Verify the saved default with harness_route for this orchestrator and current Workstream. Resolve before naming the task and again with its task ID before spawning one labeled wrapper.',
+  'Verify the saved default with harness_route for this orchestrator and current Workstream. Resolve before naming the task and again with its task ID before starting one labeled orchestrator-owned conversation.',
   'Respect one-off overrides, keep existing conversations pinned, and never silently fall back.',
 ].join(' ');
 

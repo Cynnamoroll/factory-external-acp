@@ -15,8 +15,8 @@ export const permissionRequest = z.object({
   orchestratorSessionId: bindingId,
   mode: approvalMode.optional().describe('Set only, on a direct human instruction.'),
   workstreamTaskId: bindingId.optional(),
-  agentSessionId: bindingId.optional().describe('Real linked wrapper for inspect, decide or diagnose.'),
-  reviewId: z.string().uuid().optional().describe('Live review reference from that wrapper.'),
+  agentSessionId: bindingId.optional().describe('Real linked conversation owner for inspect, decide or diagnose.'),
+  reviewId: z.string().uuid().optional().describe('Live review reference from that conversation owner.'),
   decision: z.enum(['allow_once', 'deny']).optional().describe('Decide only, after inspecting this exact action.'),
 }).strict();
 
@@ -101,6 +101,6 @@ export class ApprovalPolicy {
     };
     const offer = (proof: Investigation, version: string, signal: AbortSignal, live: () => boolean) =>
       offerDiagnosis(root, scope, proof, signal, async () => live() && await current(version) && live());
-    return { review, offer };
+    return { review, offer, directReview: scope.orchestratorSessionId === scope.agentSessionId };
   }
 }

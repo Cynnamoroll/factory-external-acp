@@ -51,6 +51,8 @@ export async function prepareDelegation(
   if (conversationId !== undefined) {
     const previous = await runStore.resolveConversation({
       ...target, conversationId, sandbox: args.sandbox, model: args.model, effort: args.effort,
+      allowOwnershipTransfer: !!args.agentSessionId &&
+        args.agentSessionId === (spaceOptions?.env ?? process.env).FACTORY_SESSION_ID,
     });
     target.spaceId ??= previous.spaceId;
     target.taskId ??= previous.taskId;
