@@ -94,25 +94,25 @@ function buildRunResponsePayload(
   });
   let nextStep: string;
   if (gitAudit.policyViolation) {
-    nextStep = 'Stop: Git policy violation. Inspect audit with user; do not reset.';
+    nextStep = 'Git policy violation. Inspect audit with user; do not reset.';
   } else if (noEscalation && (result.status === 'denied' || result.status === 'partial')) {
-    nextStep = 'Report denials. Do not seek approval or replay blocked actions.';
+    nextStep = 'Denied. Do not seek approval or replay.';
   } else if (result.status === 'denied' || result.status === 'partial') {
     nextStep = deniedActions.some(action => action.displayName)
-      ? 'Report denied action to parent; summary is not approval. Fresh interactive decision required.'
-      : 'Review denials. Do not retry forbidden Git actions or infer permission.';
+      ? 'Relay denied action to parent (not approval); fresh interactive decision required.'
+      : 'Review denials; do not retry forbidden Git or infer permission.';
   } else if (result.status === 'auth_required') {
-    nextStep = `${agentLabel} requires authentication. Have user verify CLI; do not switch providers.`;
+    nextStep = `${agentLabel} requires authentication. Verify CLI; do not switch providers.`;
   } else if (result.status === 'cancelled' || result.status === 'timeout') {
-    nextStep = 'Turn stopped. Check partial edits; continue same conversation only if requested.';
+    nextStep = 'Stopped. Check partial edits; continue same conversation only if asked.';
   } else if (result.status !== 'success') {
-    nextStep = 'Inspect failure and working tree. Do not silently start a new conversation.';
+    nextStep = 'Inspect failure and working tree; do not start a new conversation.';
   } else if (!record.changesVerified || !gitAudit.isGitRepo) {
     nextStep = 'Changes unverified; review workspace.';
   } else if (gitAudit.isGitRepo && gitAudit.changedFiles.length > 0) {
-    nextStep = 'Review diffs, run harness_audit_git, then commit via Droid (SSH-signed, zero third-party attribution).';
+    nextStep = 'Review diffs, run harness_audit_git, commit via Droid (SSH-signed, no third-party attribution).';
   } else {
-    nextStep = 'No working-tree changes to commit.';
+    nextStep = 'No changes to commit.';
   }
 
   const warnings = runWarnings(record.provider, adapterResult.warnings);
@@ -135,14 +135,13 @@ function buildRunResponsePayload(
     durationSeconds: adapterResult.durationSeconds,
     ...(adapterResult.numTurns != null && { numTurns: adapterResult.numTurns }),
     ...(adapterResult.usage != null && { usage: adapterResult.usage }),
-    toolCallsCount: adapterResult.toolCalls.length,
     ...(record.toolCalls.length > 0 && { toolCalls: record.toolCalls }),
     deniedActions,
     ...(record.runSignals?.length && { runSignals: record.runSignals }),
     ...(warnings.length > 0 && { warnings }),
     ...(adapterResult.structuredOutput != null && { structuredOutput: adapterResult.structuredOutput }),
     changesVerified: record.changesVerified === true,
-    gitAudit: publicAudit(gitAudit),
+    gitAudit: publicAudit(gitAudit, record.cwd),
     workstreamSync,
     logPath: result.logPath,
     nextStep,
@@ -373,9 +372,6 @@ export function createHarnessMcpServer(
         providers,
         ...(!providers.length ? { message: NONE_AVAILABLE } : {}),
         policy: {
-          cliOnly: true,
-          protocol: 'acp',
-          permissions: 'Vendor rules may act without prompting. Disclose permissionNotice; no read-only.',
           editOnlyGitGuard: true,
           thirdPartyAttributionAllowed: false,
           mandatoryAgentLabeling: true,
@@ -568,7 +564,7 @@ export function createHarnessMcpServer(
           const warnings = runWarnings(r.provider);
           return {
             runId: r.runId,
-            ...(r.protocol != null && { protocol: r.protocol }),
+            ...(r.protocol !== 'acp' && { protocol: r.protocol ?? null }),
             ...(r.agentSessionId != null && { agentSessionId: r.agentSessionId }),
             ...(r.spaceId != null && { spaceId: r.spaceId }),
             provider: r.provider,
@@ -583,14 +579,12 @@ export function createHarnessMcpServer(
             ...(r.conversationId != null && { conversationId: r.conversationId }),
             cwd: r.cwd,
             startedAt: r.startedAt,
-            ...(r.finishedAt != null && { finishedAt: r.finishedAt }),
-            ...(r.durationMs != null && { durationMs: r.durationMs }),
+            ...(r.durationMs != null ? { durationMs: r.durationMs } : r.finishedAt != null ? { finishedAt: r.finishedAt } : {}),
             ...(r.taskId != null && { taskId: r.taskId }),
             ...(r.policyViolation && { policyViolation: true }),
             recordedBlockedGitAttempts: r.gitAudit?.blockedGitCommands?.length ?? null,
             ...(warnings.length > 0 && { warnings }),
             ...(r.changesVerified && { changedFilesCount: r.gitAudit?.changedFiles.length ?? 0 }),
-            logPath: r.logPath,
           };
         }),
       });
@@ -626,13 +620,20 @@ export function createHarnessMcpServer(
         commitMessage !== undefined
           ? (() => {
               const findings = findForbiddenAttribution(commitMessage);
-              return { clean: findings.length === 0, findings };
+              return { clean: findings.length === 0, ...(findings.length > 0 ? { findings } : {}) };
             })()
           : undefined;
 
       const commitCommandAudit =
         commitCommand !== undefined
-          ? validateDroidCommitCommand(commitCommand)
+          ? (() => {
+              const v = validateDroidCommitCommand(commitCommand);
+              return {
+                isGitCommit: v.isGitCommit,
+                allowed: v.allowed,
+                ...(v.violations.length > 0 ? { violations: v.violations } : {}),
+              };
+            })()
           : undefined;
 
       const allChecksPassed =
@@ -640,10 +641,19 @@ export function createHarnessMcpServer(
         (commitMessageAudit?.clean ?? true) &&
         (commitCommandAudit?.allowed ?? true);
 
+      const { repoRoot, stagedFiles, unstagedFiles, untrackedFiles, diffStat, recentCommitFindings, ...compactRepoAudit } = repoAudit;
       return jsonContent({
         cwd: resolvedCwd,
         allChecksPassed,
-        repoAudit,
+        repoAudit: {
+          ...compactRepoAudit,
+          ...(repoRoot && repoRoot !== resolvedCwd ? { repoRoot } : {}),
+          ...(stagedFiles.length > 0 ? { stagedFiles } : {}),
+          ...(unstagedFiles.length > 0 ? { unstagedFiles } : {}),
+          ...(untrackedFiles.length > 0 ? { untrackedFiles } : {}),
+          ...(diffStat ? { diffStat } : {}),
+          ...(recentCommitFindings.length > 0 ? { recentCommitFindings } : {}),
+        },
         ...(commitMessageAudit ? { commitMessageAudit } : {}),
         ...(commitCommandAudit ? { commitCommandAudit } : {}),
       });

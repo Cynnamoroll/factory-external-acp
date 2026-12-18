@@ -270,14 +270,19 @@ export class Turn<T> {
       ...(pending?.reviewId && {
         approvalMode: 'orchestrator' as const, reviewId: pending.reviewId, expiresAt: pending.action.expiresAt,
       }),
-      ...(pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } }),
+      ...(pending && !pending.reviewId && {
+        permission: (() => {
+          const { paths, ...rest } = pending.action;
+          return { ...rest, ...(paths.length > 0 ? { paths: [...paths] } : {}) };
+        })(),
+      }),
       nextStep: pending?.reviewId
         ? this.options.directReview
           ? 'Use harness_permissions (inspect, then decide once) with your own agentSessionId, then harness_wait.'
-          : 'Send task and reviewId only to orchestrator; poll with harness_wait.'
+          : 'Send task and reviewId to orchestrator; poll harness_wait.'
         : pending
-          ? 'Ask user on this exact action, call harness_decide once with IDs, or deny if unclear.'
-          : 'Poll with harness_wait; use harness_cancel to stop.',
+          ? 'Ask user, then call harness_decide once with IDs, or deny.'
+          : 'Poll harness_wait; harness_cancel to stop.',
     };
   }
 

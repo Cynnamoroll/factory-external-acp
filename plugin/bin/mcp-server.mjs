@@ -28746,7 +28746,7 @@ function approvalRestrictions(provider) {
   if (provider !== "codex") return;
   return {
     approvalPolicy: "no-escalation",
-    permissionNotice: "Requires workspace-write with sandbox networking disabled. Workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
+    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied."
   };
 }
 async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd()) {
@@ -32792,14 +32792,17 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe,
   }) : void 0;
   return { target, sync, agentLabel: adapter.agentLabel, previousBinding };
 }
-var CODEX_LOG_WARNING = "The Codex sandbox can prevent the Git guard from writing its temporary log. An empty log is inconclusive about attempted or blocked Git commands.";
+var CODEX_LOG_WARNING = "Codex sandbox may block the temporary guard log; an empty log is inconclusive.";
 function runWarnings(provider, warnings = []) {
   return provider === "codex" && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
 }
-function publicAudit(audit) {
-  const { diffStat, unauthorizedCommits, dirtyBefore, ...rest } = audit;
+function publicAudit(audit, cwd) {
+  const { diffStat, unauthorizedCommits, dirtyBefore, repoRoot, headBefore, headAfter, ...rest } = audit;
+  const showHeads = audit.headChanged || audit.policyViolation;
   return {
     ...rest,
+    ...repoRoot && repoRoot !== cwd ? { repoRoot } : {},
+    ...showHeads ? { headBefore, headAfter } : {},
     ...dirtyBefore ? { dirtyBefore: true } : {},
     ...diffStat ? { diffStat } : {},
     ...unauthorizedCommits?.length ? { unauthorizedCommits } : {},
@@ -32822,7 +32825,7 @@ function publicRecord(record2) {
       nextStep: "Legacy logs preserved. Start a new ACP conversation explicitly."
     };
   }
-  const { ownerPid, prompt, response, initialSettings, selection: selection2, ...summary } = record2;
+  const { ownerPid, prompt, response, initialSettings, selection: selection2, finishedAt, policyViolation, sandbox, ...summary } = record2;
   const deniedActions = Array.isArray(summary.deniedActions) ? summary.deniedActions.map(({ action, reason, check: check2, editShape }) => {
     const safeReason = isPermissionDenialReason(reason) ? reason : void 0;
     const detail = permissionDenialDetailOf(
@@ -32840,9 +32843,12 @@ function publicRecord(record2) {
   const warnings = runWarnings(record2.provider, record2.warnings);
   return {
     ...summary,
+    ...sandbox ? { sandbox: true } : {},
+    ...policyViolation ? { policyViolation: true } : {},
+    ...finishedAt && summary.durationMs == null ? { finishedAt } : {},
     ...deniedActions !== void 0 && { deniedActions },
     ...warnings.length > 0 && { warnings },
-    ...record2.gitAudit && { gitAudit: publicAudit(record2.gitAudit) }
+    ...record2.gitAudit && { gitAudit: publicAudit(record2.gitAudit, record2.cwd) }
   };
 }
 
@@ -33044,8 +33050,13 @@ var Turn2 = class {
         reviewId: pending.reviewId,
         expiresAt: pending.action.expiresAt
       },
-      ...pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } },
-      nextStep: pending?.reviewId ? this.options.directReview ? "Use harness_permissions (inspect, then decide once) with your own agentSessionId, then harness_wait." : "Send task and reviewId only to orchestrator; poll with harness_wait." : pending ? "Ask user on this exact action, call harness_decide once with IDs, or deny if unclear." : "Poll with harness_wait; use harness_cancel to stop."
+      ...pending && !pending.reviewId && {
+        permission: (() => {
+          const { paths, ...rest } = pending.action;
+          return { ...rest, ...paths.length > 0 ? { paths: [...paths] } : {} };
+        })()
+      },
+      nextStep: pending?.reviewId ? this.options.directReview ? "Use harness_permissions (inspect, then decide once) with your own agentSessionId, then harness_wait." : "Send task and reviewId to orchestrator; poll harness_wait." : pending ? "Ask user, then call harness_decide once with IDs, or deny." : "Poll harness_wait; harness_cancel to stop."
     };
   }
   async wait(seconds, signal) {
@@ -33231,23 +33242,23 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
   });
   let nextStep;
   if (gitAudit.policyViolation) {
-    nextStep = "Stop: Git policy violation. Inspect audit with user; do not reset.";
+    nextStep = "Git policy violation. Inspect audit with user; do not reset.";
   } else if (noEscalation && (result.status === "denied" || result.status === "partial")) {
-    nextStep = "Report denials. Do not seek approval or replay blocked actions.";
+    nextStep = "Denied. Do not seek approval or replay.";
   } else if (result.status === "denied" || result.status === "partial") {
-    nextStep = deniedActions.some((action) => action.displayName) ? "Report denied action to parent; summary is not approval. Fresh interactive decision required." : "Review denials. Do not retry forbidden Git actions or infer permission.";
+    nextStep = deniedActions.some((action) => action.displayName) ? "Relay denied action to parent (not approval); fresh interactive decision required." : "Review denials; do not retry forbidden Git or infer permission.";
   } else if (result.status === "auth_required") {
-    nextStep = `${agentLabel} requires authentication. Have user verify CLI; do not switch providers.`;
+    nextStep = `${agentLabel} requires authentication. Verify CLI; do not switch providers.`;
   } else if (result.status === "cancelled" || result.status === "timeout") {
-    nextStep = "Turn stopped. Check partial edits; continue same conversation only if requested.";
+    nextStep = "Stopped. Check partial edits; continue same conversation only if asked.";
   } else if (result.status !== "success") {
-    nextStep = "Inspect failure and working tree. Do not silently start a new conversation.";
+    nextStep = "Inspect failure and working tree; do not start a new conversation.";
   } else if (!record2.changesVerified || !gitAudit.isGitRepo) {
     nextStep = "Changes unverified; review workspace.";
   } else if (gitAudit.isGitRepo && gitAudit.changedFiles.length > 0) {
-    nextStep = "Review diffs, run harness_audit_git, then commit via Droid (SSH-signed, zero third-party attribution).";
+    nextStep = "Review diffs, run harness_audit_git, commit via Droid (SSH-signed, no third-party attribution).";
   } else {
-    nextStep = "No working-tree changes to commit.";
+    nextStep = "No changes to commit.";
   }
   const warnings = runWarnings(record2.provider, adapterResult.warnings);
   return {
@@ -33269,14 +33280,13 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
     durationSeconds: adapterResult.durationSeconds,
     ...adapterResult.numTurns != null && { numTurns: adapterResult.numTurns },
     ...adapterResult.usage != null && { usage: adapterResult.usage },
-    toolCallsCount: adapterResult.toolCalls.length,
     ...record2.toolCalls.length > 0 && { toolCalls: record2.toolCalls },
     deniedActions,
     ...record2.runSignals?.length && { runSignals: record2.runSignals },
     ...warnings.length > 0 && { warnings },
     ...adapterResult.structuredOutput != null && { structuredOutput: adapterResult.structuredOutput },
     changesVerified: record2.changesVerified === true,
-    gitAudit: publicAudit(gitAudit),
+    gitAudit: publicAudit(gitAudit, record2.cwd),
     workstreamSync,
     logPath: result.logPath,
     nextStep
@@ -33495,9 +33505,6 @@ function createHarnessMcpServer(dependencies = {}) {
         providers,
         ...!providers.length ? { message: NONE_AVAILABLE } : {},
         policy: {
-          cliOnly: true,
-          protocol: "acp",
-          permissions: "Vendor rules may act without prompting. Disclose permissionNotice; no read-only.",
           editOnlyGitGuard: true,
           thirdPartyAttributionAllowed: false,
           mandatoryAgentLabeling: true
@@ -33677,7 +33684,7 @@ function createHarnessMcpServer(dependencies = {}) {
           const warnings = runWarnings(r.provider);
           return {
             runId: r.runId,
-            ...r.protocol != null && { protocol: r.protocol },
+            ...r.protocol !== "acp" && { protocol: r.protocol ?? null },
             ...r.agentSessionId != null && { agentSessionId: r.agentSessionId },
             ...r.spaceId != null && { spaceId: r.spaceId },
             provider: r.provider,
@@ -33692,14 +33699,12 @@ function createHarnessMcpServer(dependencies = {}) {
             ...r.conversationId != null && { conversationId: r.conversationId },
             cwd: r.cwd,
             startedAt: r.startedAt,
-            ...r.finishedAt != null && { finishedAt: r.finishedAt },
-            ...r.durationMs != null && { durationMs: r.durationMs },
+            ...r.durationMs != null ? { durationMs: r.durationMs } : r.finishedAt != null ? { finishedAt: r.finishedAt } : {},
             ...r.taskId != null && { taskId: r.taskId },
             ...r.policyViolation && { policyViolation: true },
             recordedBlockedGitAttempts: r.gitAudit?.blockedGitCommands?.length ?? null,
             ...warnings.length > 0 && { warnings },
-            ...r.changesVerified && { changedFilesCount: r.gitAudit?.changedFiles.length ?? 0 },
-            logPath: r.logPath
+            ...r.changesVerified && { changedFilesCount: r.gitAudit?.changedFiles.length ?? 0 }
           };
         })
       });
@@ -33731,14 +33736,30 @@ function createHarnessMcpServer(dependencies = {}) {
       );
       const commitMessageAudit = commitMessage !== void 0 ? (() => {
         const findings = findForbiddenAttribution(commitMessage);
-        return { clean: findings.length === 0, findings };
+        return { clean: findings.length === 0, ...findings.length > 0 ? { findings } : {} };
       })() : void 0;
-      const commitCommandAudit = commitCommand !== void 0 ? validateDroidCommitCommand(commitCommand) : void 0;
+      const commitCommandAudit = commitCommand !== void 0 ? (() => {
+        const v = validateDroidCommitCommand(commitCommand);
+        return {
+          isGitCommit: v.isGitCommit,
+          allowed: v.allowed,
+          ...v.violations.length > 0 ? { violations: v.violations } : {}
+        };
+      })() : void 0;
       const allChecksPassed = repoAudit.recentCommitFindings.length === 0 && (commitMessageAudit?.clean ?? true) && (commitCommandAudit?.allowed ?? true);
+      const { repoRoot, stagedFiles, unstagedFiles, untrackedFiles, diffStat, recentCommitFindings, ...compactRepoAudit } = repoAudit;
       return jsonContent({
         cwd: resolvedCwd,
         allChecksPassed,
-        repoAudit,
+        repoAudit: {
+          ...compactRepoAudit,
+          ...repoRoot && repoRoot !== resolvedCwd ? { repoRoot } : {},
+          ...stagedFiles.length > 0 ? { stagedFiles } : {},
+          ...unstagedFiles.length > 0 ? { unstagedFiles } : {},
+          ...untrackedFiles.length > 0 ? { untrackedFiles } : {},
+          ...diffStat ? { diffStat } : {},
+          ...recentCommitFindings.length > 0 ? { recentCommitFindings } : {}
+        },
         ...commitMessageAudit ? { commitMessageAudit } : {},
         ...commitCommandAudit ? { commitCommandAudit } : {}
       });

@@ -14735,7 +14735,7 @@ function approvalRestrictions(provider) {
   if (provider !== "codex") return;
   return {
     approvalPolicy: "no-escalation",
-    permissionNotice: "Requires workspace-write with sandbox networking disabled. Workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
+    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied."
   };
 }
 async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd()) {
@@ -17917,14 +17917,17 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe,
   }) : void 0;
   return { target, sync, agentLabel: adapter.agentLabel, previousBinding };
 }
-var CODEX_LOG_WARNING = "The Codex sandbox can prevent the Git guard from writing its temporary log. An empty log is inconclusive about attempted or blocked Git commands.";
+var CODEX_LOG_WARNING = "Codex sandbox may block the temporary guard log; an empty log is inconclusive.";
 function runWarnings(provider, warnings = []) {
   return provider === "codex" && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
 }
-function publicAudit(audit) {
-  const { diffStat, unauthorizedCommits, dirtyBefore, ...rest } = audit;
+function publicAudit(audit, cwd) {
+  const { diffStat, unauthorizedCommits, dirtyBefore, repoRoot, headBefore, headAfter, ...rest } = audit;
+  const showHeads = audit.headChanged || audit.policyViolation;
   return {
     ...rest,
+    ...repoRoot && repoRoot !== cwd ? { repoRoot } : {},
+    ...showHeads ? { headBefore, headAfter } : {},
     ...dirtyBefore ? { dirtyBefore: true } : {},
     ...diffStat ? { diffStat } : {},
     ...unauthorizedCommits?.length ? { unauthorizedCommits } : {},
@@ -17947,7 +17950,7 @@ function publicRecord(record2) {
       nextStep: "Legacy logs preserved. Start a new ACP conversation explicitly."
     };
   }
-  const { ownerPid, prompt, response, initialSettings, selection: selection2, ...summary } = record2;
+  const { ownerPid, prompt, response, initialSettings, selection: selection2, finishedAt, policyViolation, sandbox, ...summary } = record2;
   const deniedActions = Array.isArray(summary.deniedActions) ? summary.deniedActions.map(({ action, reason, check: check2, editShape }) => {
     const safeReason = isPermissionDenialReason(reason) ? reason : void 0;
     const detail = permissionDenialDetailOf(
@@ -17965,9 +17968,12 @@ function publicRecord(record2) {
   const warnings = runWarnings(record2.provider, record2.warnings);
   return {
     ...summary,
+    ...sandbox ? { sandbox: true } : {},
+    ...policyViolation ? { policyViolation: true } : {},
+    ...finishedAt && summary.durationMs == null ? { finishedAt } : {},
     ...deniedActions !== void 0 && { deniedActions },
     ...warnings.length > 0 && { warnings },
-    ...record2.gitAudit && { gitAudit: publicAudit(record2.gitAudit) }
+    ...record2.gitAudit && { gitAudit: publicAudit(record2.gitAudit, record2.cwd) }
   };
 }
 

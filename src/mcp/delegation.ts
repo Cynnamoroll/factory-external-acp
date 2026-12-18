@@ -87,16 +87,19 @@ export async function prepareDelegation(
 }
 
 export const CODEX_LOG_WARNING =
-  'The Codex sandbox can prevent the Git guard from writing its temporary log. An empty log is inconclusive about attempted or blocked Git commands.';
+  'Codex sandbox may block the temporary guard log; an empty log is inconclusive.';
 
 export function runWarnings(provider: string, warnings: string[] = []) {
   return provider === 'codex' && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
 }
 
-export function publicAudit(audit: NonNullable<RunRecord['gitAudit']>) {
-  const { diffStat, unauthorizedCommits, dirtyBefore, ...rest } = audit;
+export function publicAudit(audit: NonNullable<RunRecord['gitAudit']>, cwd?: string) {
+  const { diffStat, unauthorizedCommits, dirtyBefore, repoRoot, headBefore, headAfter, ...rest } = audit;
+  const showHeads = audit.headChanged || audit.policyViolation;
   return {
     ...rest,
+    ...(repoRoot && repoRoot !== cwd ? { repoRoot } : {}),
+    ...(showHeads ? { headBefore, headAfter } : {}),
     ...(dirtyBefore ? { dirtyBefore: true } : {}),
     ...(diffStat ? { diffStat } : {}),
     ...(unauthorizedCommits?.length ? { unauthorizedCommits } : {}),
@@ -112,7 +115,7 @@ export function publicRecord(record: RunRecord) {
       warnings: runWarnings(provider),
       nextStep: 'Legacy logs preserved. Start a new ACP conversation explicitly.' };
   }
-  const { ownerPid, prompt, response, initialSettings, selection, ...summary } = record;
+  const { ownerPid, prompt, response, initialSettings, selection, finishedAt, policyViolation, sandbox, ...summary } = record;
   const deniedActions = Array.isArray(summary.deniedActions)
     ? summary.deniedActions.map(({ action, reason, check, editShape }) => {
         const safeReason = isPermissionDenialReason(reason) ? reason : undefined;
@@ -132,8 +135,11 @@ export function publicRecord(record: RunRecord) {
   const warnings = runWarnings(record.provider, record.warnings);
   return {
     ...summary,
+    ...(sandbox ? { sandbox: true } : {}),
+    ...(policyViolation ? { policyViolation: true } : {}),
+    ...(finishedAt && summary.durationMs == null ? { finishedAt } : {}),
     ...(deniedActions !== undefined && { deniedActions }),
     ...(warnings.length > 0 && { warnings }),
-    ...(record.gitAudit && { gitAudit: publicAudit(record.gitAudit) }),
+    ...(record.gitAudit && { gitAudit: publicAudit(record.gitAudit, record.cwd) }),
   };
 }
