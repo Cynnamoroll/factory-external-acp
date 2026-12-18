@@ -20,10 +20,10 @@ export const routeRequest = z.object({
   action: z.enum(['set', 'show', 'clear', 'resolve']),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  workstreamTaskId: bindingId.optional().describe('Resolve only: issue a single-use handoff for this existing task.'),
+  workstreamTaskId: bindingId.optional().describe('Resolve only: bind one-use handoff to task.'),
   provider: providerId.optional(),
   model: z.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional()
-    .describe('Exact advertised model or unambiguous shorthand, e.g. "neon high". Required for set.'),
+    .describe('Advertised model or unique shorthand (required for set).'),
   effort: effortId.optional(),
 }).strict();
 

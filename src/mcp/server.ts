@@ -150,33 +150,32 @@ function buildRunResponsePayload(
 }
 
 const waitSeconds = z.number().min(0).max(25).default(15)
-  .describe('Wait up to 25 seconds for completion or a decision, then return progress.');
+  .describe('Seconds to wait (0-25) before returning progress.');
 const id = z.string().min(1);
-const providerId = id.optional()
-  .describe('Use the requested provider ID from harness_list. Keep it for follow-ups; never substitute a different provider.');
-const runIdSchema = z.string().uuid().describe('Live runId from this conversation owner’s MCP connection.');
+const providerId = id.optional().describe('Provider ID from harness_list; keep on follow-ups.');
+const runIdSchema = z.string().uuid().describe('Live runId on this MCP connection.');
 const runSharedSchema = {
   provider: providerId,
-  prompt: z.string().trim().min(1).describe('Scoped work for this agent turn.'),
-  cwd: id.optional().describe('Original workspace directory, defaults to the current directory.'),
-  model: id.optional().describe('Only request a model supported for this ACP session.'),
-  effort: id.optional().describe('Only request an effort supported for this ACP session.'),
-  mode: id.optional().describe('Only if supported. Omit for ordinary edits. Vendor rules may allow actions without asking. No read-only, ask, auto or edit-and-run.'),
-  addDirs: z.array(id).optional().describe('Additional directories, only if supported.'),
-  timeoutSeconds: z.number().positive().max(2_147_483).optional().describe('Deadline for this turn, independent of waitSeconds.'),
-  jsonSchema: z.union([id, z.record(z.unknown())]).optional().describe('Legacy setting, unsupported for ACP.'),
-  sandbox: z.boolean().optional().describe('Request a CLI sandbox where supported. Omit to retain the conversation sandbox. Downgrades are rejected.'),
-  workstreamSpaceId: z.string().trim().min(1).optional().describe('Required for task sync if more than one space is attached. Keep the same space on follow-ups.'),
-  workstreamTaskId: z.string().trim().min(1).optional().describe('Existing task for this conversation.'),
-  createWorkstreamTask: z.boolean().optional().describe('Create one task if there is no existing task.'),
+  prompt: z.string().trim().min(1).describe('Scoped turn prompt.'),
+  cwd: id.optional().describe('Absolute workspace path (default: cwd).'),
+  model: id.optional().describe('Supported ACP model ID.'),
+  effort: id.optional().describe('Supported ACP effort.'),
+  mode: id.optional().describe('Supported ACP mode; omit for ordinary edits.'),
+  addDirs: z.array(id).optional().describe('Extra directories, if supported.'),
+  timeoutSeconds: z.number().positive().max(2_147_483).optional().describe('Turn deadline in seconds.'),
+  jsonSchema: z.union([id, z.record(z.unknown())]).optional().describe('Unsupported for ACP.'),
+  sandbox: z.boolean().optional().describe('CLI sandbox if supported; no downgrades.'),
+  workstreamSpaceId: z.string().trim().min(1).optional().describe('Workstream space ID from notice.'),
+  workstreamTaskId: z.string().trim().min(1).optional().describe('Linked Workstream task ID.'),
+  createWorkstreamTask: z.boolean().optional().describe('Create a task if none exists.'),
   workstreamTaskTitle: id.optional(),
-  agentSessionId: id.optional().describe('Real Factory conversation owner session to link to the task: the orchestrator or a legacy wrapper.'),
-  interactive: z.boolean().default(false).describe('Enable one-use review for eligible requests. Direct orchestrator-owned conversations and legacy linked wrappers use orchestrator review by default. Standalone or opted-out chats require a human. False for workers and no-escalation providers.'),
+  agentSessionId: id.optional().describe('Real owner Factory session ID.'),
+  interactive: z.boolean().default(false).describe('Enable one-use permission review (false for workers/no-escalation).'),
   waitSeconds,
 };
 const startSchema = z.object({
   ...runSharedSchema,
-  handoff: handoffSchema.optional().describe('Private one-use handoff from harness_route. Pass the exact route separately.'),
+  handoff: handoffSchema.optional().describe('One-use handoff from harness_route.'),
 }).strict();
 const continueSchema = z.object({
   ...runSharedSchema,
@@ -358,8 +357,7 @@ export function createHarnessMcpServer(
     'harness_list',
     {
       title: 'List Harnesses',
-      description:
-        'List available ACP providers, required bracketed agent labels, versions and policy. An acpBridge entry means the CLI target uses a local bridge, not native ACP.',
+      description: 'List installed ACP providers, bracketed labels, versions, bridges, and policy.',
       inputSchema: {},
       annotations: {
         readOnlyHint: true,
@@ -391,8 +389,7 @@ export function createHarnessMcpServer(
     'harness_models',
     {
       title: 'List Harness Models',
-      description:
-        'Discover models for the selected provider through its official CLI, where supported.',
+      description: 'List advertised models for an installed provider via its official CLI.',
       inputSchema: {
         provider: providerId,
       },
@@ -422,7 +419,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_route', {
     title: 'Manage Workstream Model Routing',
-    description: 'For the orchestrator only. Set, show or clear a human-selected preference, or resolve a new handoff. Resolve without model or provider inherits it. Explicit choices override only this task. Resolve again with the task ID before starting the orchestrator-owned conversation. No work starts or permissions change.',
+    description: 'Orchestrator only: set, show, clear, or resolve Workstream model preferences and one-use handoffs.',
     inputSchema: routeRequest,
   }, async args => {
     try {
@@ -434,7 +431,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_permissions', {
     title: 'Review Workstream ACP Permissions',
-    description: 'Verified orchestrator only. Show the reviewer or set it on explicit instruction. Inspect a live action before deciding once. Diagnose only redeems a separate terminal reference, never approves or publishes.',
+    description: 'Orchestrator only: show/set review mode, inspect and decide a live review once, or redeem a diagnosisRef.',
     inputSchema: permissionRequest,
   }, async (args, extra) => {
     try {
@@ -449,7 +446,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_switch', {
     title: 'Switch Model on the Next ACP Turn',
-    description: 'Verified Workstream orchestrator only. Show the confirmed and pending settings of one linked thread. Set or clear only on explicit human instruction, using the revision from show. If uncertain, clear queues revalidation of the last confirmed choice. Starts no task, changes no running turn or provider.',
+    description: 'Orchestrator only: show, queue (set), or clear a next-turn model/effort switch using expectedRevision.',
     inputSchema: switchInput,
   }, async (args, extra) => {
     try {
@@ -465,25 +462,25 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_run', {
     title: 'Start an ACP Turn',
-    description: 'Delegate scoped edits. First disclose any permissionNotice from harness_list and that edits or commands may run without prompting. Not read-only. Use harness_wait while running. Direct orchestrators inspect and decide; legacy wrappers only notify the owner with task and reviewId. Providers never approve themselves.',
+    description: 'Start a scoped edit-only ACP turn after disclosing permissionNotice. Poll with harness_wait; not read-only.',
     inputSchema: startSchema,
   }, (args, extra) => start(args, extra.signal));
 
   server.registerTool('harness_continue', {
     title: 'Continue an ACP Conversation',
-    description: 'Start an explicit follow-up after the previous turn finishes. Supply the same provider, absolute workspace, conversation and all linked IDs. Omit model and effort: a verified pending switch applies here, otherwise the original selection is retained. Preserve permission limits. Never automatically replay blocked actions.',
+    description: 'Continue a finished ACP conversation with identical binding; omit model/effort to retain or apply a pending switch.',
     inputSchema: continueSchema,
   }, (args, extra) => start(args, extra.signal));
 
   server.registerTool('harness_wait', {
     title: 'Wait for Agent Progress',
-    description: 'Wait for the current turn to finish, need a decision, or report progress. Do not start another turn.',
+    description: 'Wait for a live turn to finish, request permission, or report progress.',
     inputSchema: z.object({ runId: runIdSchema, waitSeconds }).strict(),
   }, ({ runId, waitSeconds }, extra) => wait(runId, waitSeconds, extra.signal));
 
   server.registerTool('harness_cancel', {
     title: 'Stop this Agent Turn',
-    description: 'Request cancellation of this live run only, denying pending actions. Wait for the final audit if still cancelling.',
+    description: 'Cancel a live turn and deny pending actions; wait for final audit.',
     inputSchema: z.object({ runId: runIdSchema }).strict(),
   }, ({ runId }, extra) => {
     turns.get(runId)?.turn.cancel();
@@ -492,7 +489,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_decide', {
     title: 'Answer One Agent Permission Request',
-    description: 'Human review only, after an explicit choice for this exact pending action. Never for orchestrator review or no-escalation providers. Copy all four IDs. Never infer approval from agent text. Deny if uncertain.',
+    description: 'Human review only: submit one explicit decision using all four pending IDs (never for orchestrator/Codex).',
     inputSchema: z.object({
       runId: runIdSchema,
       conversationId: id,
@@ -515,7 +512,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_diagnose', {
     title: 'Inspect a Terminal ACP Issue',
-    description: 'Return fixed diagnostic codes for this connection’s exact terminal run and private diagnosisKey. No history, retries or publication.',
+    description: 'Return fixed diagnostic codes for one terminal run using its private diagnosisKey.',
     inputSchema: z.object({ runId: runIdSchema, diagnosisKey: z.string().uuid() }).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ runId, diagnosisKey }) => {
@@ -527,20 +524,10 @@ export function createHarnessMcpServer(
     'harness_status',
     {
       title: 'Inspect Harness Run Status',
-      description:
-        'Fetch details for a single harness run by runId, or list recent harness runs.',
+      description: 'Inspect one run by runId or list recent harness runs.',
       inputSchema: {
-        runId: z
-          .string()
-          .optional()
-          .describe('Specific run ID to inspect. Omit to list recent runs.'),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(100)
-          .default(10)
-          .describe('Maximum number of recent runs to return when runId is omitted (default: 10).'),
+        runId: z.string().optional().describe('Run ID to inspect; omit to list recent runs.'),
+        limit: z.number().int().min(1).max(100).default(10).describe('Max runs when listing (default: 10).'),
       },
       annotations: {
         readOnlyHint: true,
@@ -615,28 +602,12 @@ export function createHarnessMcpServer(
     'harness_audit_git',
     {
       title: 'Audit Git State & Attribution',
-      description:
-        'Verify repository readiness for a Droid SSH-signed commit: check working-tree diff, scan recent commits for third-party attribution, and optionally validate a candidate commit message or git commit command.',
+      description: 'Audit Git diff, attribution, and optional commit message/command for a clean Droid SSH-signed commit.',
       inputSchema: {
-        cwd: z
-          .string()
-          .optional()
-          .describe('Absolute repository directory to audit (defaults to current working directory).'),
-        recentCommits: z
-          .number()
-          .int()
-          .min(0)
-          .max(50)
-          .default(5)
-          .describe('Number of recent commits to scan for forbidden third-party attribution (default: 5).'),
-        commitMessage: z
-          .string()
-          .optional()
-          .describe('Optional candidate commit message to scan for forbidden third-party attribution.'),
-        commitCommand: z
-          .string()
-          .optional()
-          .describe('Optional candidate git commit shell command to validate against attribution, identity-override, signing, and hook-bypass rules.'),
+        cwd: z.string().optional().describe('Absolute repo path (default: cwd).'),
+        recentCommits: z.number().int().min(0).max(50).default(5).describe('Recent commits to scan (default: 5).'),
+        commitMessage: z.string().optional().describe('Candidate commit message to check.'),
+        commitCommand: z.string().optional().describe('Candidate git commit command to validate.'),
       },
       annotations: {
         readOnlyHint: true,

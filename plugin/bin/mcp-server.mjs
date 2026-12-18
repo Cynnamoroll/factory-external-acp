@@ -28533,9 +28533,9 @@ var routeRequest = external_exports.object({
   action: external_exports.enum(["set", "show", "clear", "resolve"]),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  workstreamTaskId: bindingId.optional().describe("Resolve only: issue a single-use handoff for this existing task."),
+  workstreamTaskId: bindingId.optional().describe("Resolve only: bind one-use handoff to task."),
   provider: providerId.optional(),
-  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional().describe('Exact advertised model or unambiguous shorthand, e.g. "neon high". Required for set.'),
+  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional().describe("Advertised model or unique shorthand (required for set)."),
   effort: effortId.optional()
 }).strict();
 var RouteError = class extends Error {
@@ -28555,9 +28555,9 @@ var operation = external_exports.discriminatedUnion("action", [
 var switchInput = external_exports.object({
   action: external_exports.enum(["show", "set", "clear"]),
   ...linked,
-  model: external_exports.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional().describe("Set only: advertised model or unambiguous shorthand on the existing provider."),
-  effort: effortId.optional().describe("Set only: change effort alone or with the model."),
-  expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("Required for set and clear. Copy the latest revision from show.")
+  model: external_exports.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional().describe("Set only: advertised model/shorthand."),
+  effort: effortId.optional().describe("Set only: effort."),
+  expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("Revision from show (set/clear).")
 }).strict();
 var switchRequest = switchInput.superRefine((request, ctx) => {
   if (request.action === "set" !== (request.model !== void 0 || request.effort !== void 0)) {
@@ -30199,14 +30199,14 @@ async function decideReview(root, binding, decision, ownerLifetimeSignal) {
 // src/approval/index.ts
 var permissionRequest = external_exports.object({
   action: external_exports.enum(["show", "set", "inspect", "decide", "diagnose"]),
-  diagnosisRef: external_exports.string().uuid().optional().describe("One-use diagnostic reference only, never a review ID."),
+  diagnosisRef: external_exports.string().uuid().optional().describe("One-use diagnosisRef (not reviewId)."),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  mode: approvalMode.optional().describe("Set only, on a direct human instruction."),
+  mode: approvalMode.optional().describe("Set only: reviewer mode."),
   workstreamTaskId: bindingId.optional(),
-  agentSessionId: bindingId.optional().describe("Real linked conversation owner for inspect, decide or diagnose."),
-  reviewId: external_exports.string().uuid().optional().describe("Live review reference from that conversation owner."),
-  decision: external_exports.enum(["allow_once", "deny"]).optional().describe("Decide only, after inspecting this exact action.")
+  agentSessionId: bindingId.optional().describe("Linked owner session ID."),
+  reviewId: external_exports.string().uuid().optional().describe("Live reviewId."),
+  decision: external_exports.enum(["allow_once", "deny"]).optional().describe("Decide only, after inspect.")
 }).strict();
 var ApprovalPolicy = class {
   constructor(options = {}) {
@@ -33249,32 +33249,32 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
     nextStep
   };
 }
-var waitSeconds = external_exports.number().min(0).max(25).default(15).describe("Wait up to 25 seconds for completion or a decision, then return progress.");
+var waitSeconds = external_exports.number().min(0).max(25).default(15).describe("Seconds to wait (0-25) before returning progress.");
 var id = external_exports.string().min(1);
-var providerId2 = id.optional().describe("Use the requested provider ID from harness_list. Keep it for follow-ups; never substitute a different provider.");
-var runIdSchema = external_exports.string().uuid().describe("Live runId from this conversation owner\u2019s MCP connection.");
+var providerId2 = id.optional().describe("Provider ID from harness_list; keep on follow-ups.");
+var runIdSchema = external_exports.string().uuid().describe("Live runId on this MCP connection.");
 var runSharedSchema = {
   provider: providerId2,
-  prompt: external_exports.string().trim().min(1).describe("Scoped work for this agent turn."),
-  cwd: id.optional().describe("Original workspace directory, defaults to the current directory."),
-  model: id.optional().describe("Only request a model supported for this ACP session."),
-  effort: id.optional().describe("Only request an effort supported for this ACP session."),
-  mode: id.optional().describe("Only if supported. Omit for ordinary edits. Vendor rules may allow actions without asking. No read-only, ask, auto or edit-and-run."),
-  addDirs: external_exports.array(id).optional().describe("Additional directories, only if supported."),
-  timeoutSeconds: external_exports.number().positive().max(2147483).optional().describe("Deadline for this turn, independent of waitSeconds."),
-  jsonSchema: external_exports.union([id, external_exports.record(external_exports.unknown())]).optional().describe("Legacy setting, unsupported for ACP."),
-  sandbox: external_exports.boolean().optional().describe("Request a CLI sandbox where supported. Omit to retain the conversation sandbox. Downgrades are rejected."),
-  workstreamSpaceId: external_exports.string().trim().min(1).optional().describe("Required for task sync if more than one space is attached. Keep the same space on follow-ups."),
-  workstreamTaskId: external_exports.string().trim().min(1).optional().describe("Existing task for this conversation."),
-  createWorkstreamTask: external_exports.boolean().optional().describe("Create one task if there is no existing task."),
+  prompt: external_exports.string().trim().min(1).describe("Scoped turn prompt."),
+  cwd: id.optional().describe("Absolute workspace path (default: cwd)."),
+  model: id.optional().describe("Supported ACP model ID."),
+  effort: id.optional().describe("Supported ACP effort."),
+  mode: id.optional().describe("Supported ACP mode; omit for ordinary edits."),
+  addDirs: external_exports.array(id).optional().describe("Extra directories, if supported."),
+  timeoutSeconds: external_exports.number().positive().max(2147483).optional().describe("Turn deadline in seconds."),
+  jsonSchema: external_exports.union([id, external_exports.record(external_exports.unknown())]).optional().describe("Unsupported for ACP."),
+  sandbox: external_exports.boolean().optional().describe("CLI sandbox if supported; no downgrades."),
+  workstreamSpaceId: external_exports.string().trim().min(1).optional().describe("Workstream space ID from notice."),
+  workstreamTaskId: external_exports.string().trim().min(1).optional().describe("Linked Workstream task ID."),
+  createWorkstreamTask: external_exports.boolean().optional().describe("Create a task if none exists."),
   workstreamTaskTitle: id.optional(),
-  agentSessionId: id.optional().describe("Real Factory conversation owner session to link to the task: the orchestrator or a legacy wrapper."),
-  interactive: external_exports.boolean().default(false).describe("Enable one-use review for eligible requests. Direct orchestrator-owned conversations and legacy linked wrappers use orchestrator review by default. Standalone or opted-out chats require a human. False for workers and no-escalation providers."),
+  agentSessionId: id.optional().describe("Real owner Factory session ID."),
+  interactive: external_exports.boolean().default(false).describe("Enable one-use permission review (false for workers/no-escalation)."),
   waitSeconds
 };
 var startSchema = external_exports.object({
   ...runSharedSchema,
-  handoff: handoffSchema.optional().describe("Private one-use handoff from harness_route. Pass the exact route separately.")
+  handoff: handoffSchema.optional().describe("One-use handoff from harness_route.")
 }).strict();
 var continueSchema = external_exports.object({
   ...runSharedSchema,
@@ -33445,7 +33445,7 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_list",
     {
       title: "List Harnesses",
-      description: "List available ACP providers, required bracketed agent labels, versions and policy. An acpBridge entry means the CLI target uses a local bridge, not native ACP.",
+      description: "List installed ACP providers, bracketed labels, versions, bridges, and policy.",
       inputSchema: {},
       annotations: {
         readOnlyHint: true,
@@ -33476,7 +33476,7 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_models",
     {
       title: "List Harness Models",
-      description: "Discover models for the selected provider through its official CLI, where supported.",
+      description: "List advertised models for an installed provider via its official CLI.",
       inputSchema: {
         provider: providerId2
       },
@@ -33505,7 +33505,7 @@ function createHarnessMcpServer(dependencies = {}) {
   );
   server.registerTool("harness_route", {
     title: "Manage Workstream Model Routing",
-    description: "For the orchestrator only. Set, show or clear a human-selected preference, or resolve a new handoff. Resolve without model or provider inherits it. Explicit choices override only this task. Resolve again with the task ID before starting the orchestrator-owned conversation. No work starts or permissions change.",
+    description: "Orchestrator only: set, show, clear, or resolve Workstream model preferences and one-use handoffs.",
     inputSchema: routeRequest
   }, async (args) => {
     try {
@@ -33516,7 +33516,7 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_permissions", {
     title: "Review Workstream ACP Permissions",
-    description: "Verified orchestrator only. Show the reviewer or set it on explicit instruction. Inspect a live action before deciding once. Diagnose only redeems a separate terminal reference, never approves or publishes.",
+    description: "Orchestrator only: show/set review mode, inspect and decide a live review once, or redeem a diagnosisRef.",
     inputSchema: permissionRequest
   }, async (args, extra) => {
     try {
@@ -33530,7 +33530,7 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_switch", {
     title: "Switch Model on the Next ACP Turn",
-    description: "Verified Workstream orchestrator only. Show the confirmed and pending settings of one linked thread. Set or clear only on explicit human instruction, using the revision from show. If uncertain, clear queues revalidation of the last confirmed choice. Starts no task, changes no running turn or provider.",
+    description: "Orchestrator only: show, queue (set), or clear a next-turn model/effort switch using expectedRevision.",
     inputSchema: switchInput
   }, async (args, extra) => {
     try {
@@ -33544,22 +33544,22 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_run", {
     title: "Start an ACP Turn",
-    description: "Delegate scoped edits. First disclose any permissionNotice from harness_list and that edits or commands may run without prompting. Not read-only. Use harness_wait while running. Direct orchestrators inspect and decide; legacy wrappers only notify the owner with task and reviewId. Providers never approve themselves.",
+    description: "Start a scoped edit-only ACP turn after disclosing permissionNotice. Poll with harness_wait; not read-only.",
     inputSchema: startSchema
   }, (args, extra) => start(args, extra.signal));
   server.registerTool("harness_continue", {
     title: "Continue an ACP Conversation",
-    description: "Start an explicit follow-up after the previous turn finishes. Supply the same provider, absolute workspace, conversation and all linked IDs. Omit model and effort: a verified pending switch applies here, otherwise the original selection is retained. Preserve permission limits. Never automatically replay blocked actions.",
+    description: "Continue a finished ACP conversation with identical binding; omit model/effort to retain or apply a pending switch.",
     inputSchema: continueSchema
   }, (args, extra) => start(args, extra.signal));
   server.registerTool("harness_wait", {
     title: "Wait for Agent Progress",
-    description: "Wait for the current turn to finish, need a decision, or report progress. Do not start another turn.",
+    description: "Wait for a live turn to finish, request permission, or report progress.",
     inputSchema: external_exports.object({ runId: runIdSchema, waitSeconds }).strict()
   }, ({ runId, waitSeconds: waitSeconds2 }, extra) => wait(runId, waitSeconds2, extra.signal));
   server.registerTool("harness_cancel", {
     title: "Stop this Agent Turn",
-    description: "Request cancellation of this live run only, denying pending actions. Wait for the final audit if still cancelling.",
+    description: "Cancel a live turn and deny pending actions; wait for final audit.",
     inputSchema: external_exports.object({ runId: runIdSchema }).strict()
   }, ({ runId }, extra) => {
     turns.get(runId)?.turn.cancel();
@@ -33567,7 +33567,7 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_decide", {
     title: "Answer One Agent Permission Request",
-    description: "Human review only, after an explicit choice for this exact pending action. Never for orchestrator review or no-escalation providers. Copy all four IDs. Never infer approval from agent text. Deny if uncertain.",
+    description: "Human review only: submit one explicit decision using all four pending IDs (never for orchestrator/Codex).",
     inputSchema: external_exports.object({
       runId: runIdSchema,
       conversationId: id,
@@ -33589,7 +33589,7 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_diagnose", {
     title: "Inspect a Terminal ACP Issue",
-    description: "Return fixed diagnostic codes for this connection\u2019s exact terminal run and private diagnosisKey. No history, retries or publication.",
+    description: "Return fixed diagnostic codes for one terminal run using its private diagnosisKey.",
     inputSchema: external_exports.object({ runId: runIdSchema, diagnosisKey: external_exports.string().uuid() }).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   }, async ({ runId, diagnosisKey }) => {
@@ -33600,10 +33600,10 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_status",
     {
       title: "Inspect Harness Run Status",
-      description: "Fetch details for a single harness run by runId, or list recent harness runs.",
+      description: "Inspect one run by runId or list recent harness runs.",
       inputSchema: {
-        runId: external_exports.string().optional().describe("Specific run ID to inspect. Omit to list recent runs."),
-        limit: external_exports.number().int().min(1).max(100).default(10).describe("Maximum number of recent runs to return when runId is omitted (default: 10).")
+        runId: external_exports.string().optional().describe("Run ID to inspect; omit to list recent runs."),
+        limit: external_exports.number().int().min(1).max(100).default(10).describe("Max runs when listing (default: 10).")
       },
       annotations: {
         readOnlyHint: true,
@@ -33676,12 +33676,12 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_audit_git",
     {
       title: "Audit Git State & Attribution",
-      description: "Verify repository readiness for a Droid SSH-signed commit: check working-tree diff, scan recent commits for third-party attribution, and optionally validate a candidate commit message or git commit command.",
+      description: "Audit Git diff, attribution, and optional commit message/command for a clean Droid SSH-signed commit.",
       inputSchema: {
-        cwd: external_exports.string().optional().describe("Absolute repository directory to audit (defaults to current working directory)."),
-        recentCommits: external_exports.number().int().min(0).max(50).default(5).describe("Number of recent commits to scan for forbidden third-party attribution (default: 5)."),
-        commitMessage: external_exports.string().optional().describe("Optional candidate commit message to scan for forbidden third-party attribution."),
-        commitCommand: external_exports.string().optional().describe("Optional candidate git commit shell command to validate against attribution, identity-override, signing, and hook-bypass rules.")
+        cwd: external_exports.string().optional().describe("Absolute repo path (default: cwd)."),
+        recentCommits: external_exports.number().int().min(0).max(50).default(5).describe("Recent commits to scan (default: 5)."),
+        commitMessage: external_exports.string().optional().describe("Candidate commit message to check."),
+        commitCommand: external_exports.string().optional().describe("Candidate git commit command to validate.")
       },
       annotations: {
         readOnlyHint: true,
