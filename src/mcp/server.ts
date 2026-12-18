@@ -65,7 +65,7 @@ function jsonContent(payload: unknown, isError = false) {
     content: [
       {
         type: 'text' as const,
-        text: JSON.stringify(payload, null, 2),
+        text: JSON.stringify(payload),
       },
     ],
     ...(isError ? { isError: true } : {}),

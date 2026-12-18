@@ -33167,7 +33167,7 @@ function jsonContent(payload, isError = false) {
     content: [
       {
         type: "text",
-        text: JSON.stringify(payload, null, 2)
+        text: JSON.stringify(payload)
       }
     ],
     ...isError ? { isError: true } : {}
