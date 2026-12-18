@@ -135,7 +135,7 @@ function buildRunResponsePayload(
     durationSeconds: adapterResult.durationSeconds,
     ...(adapterResult.numTurns != null && { numTurns: adapterResult.numTurns }),
     ...(adapterResult.usage != null && { usage: adapterResult.usage }),
-    ...(record.toolCalls.length > 0 && { toolCalls: record.toolCalls }),
+    toolCalls: record.toolCalls,
     deniedActions,
     ...(record.runSignals?.length && { runSignals: record.runSignals }),
     ...(warnings.length > 0 && { warnings }),
@@ -148,7 +148,7 @@ function buildRunResponsePayload(
   };
 }
 
-const waitSeconds = () => z.number().min(0).max(25).default(15);
+const waitSeconds = () => z.number().min(0).max(60).default(25);
 const id = () => z.string().min(1);
 const providerId = () => id().optional();
 const runIdSchema = () => z.string().uuid();
@@ -384,9 +384,10 @@ export function createHarnessMcpServer(
     'harness_models',
     {
       title: 'List Harness Models',
-      description: 'List advertised models for an installed provider via its official CLI.',
+      description: 'List advertised models for an installed provider via its official CLI; pass query to filter.',
       inputSchema: {
         provider: providerId(),
+        query: z.string().trim().min(1).max(128).optional().describe('Case-insensitive id/name filter.'),
       },
       annotations: {
         readOnlyHint: true,
@@ -395,15 +396,20 @@ export function createHarnessMcpServer(
         openWorldHint: false,
       },
     },
-    async ({ provider }) => {
+    async ({ provider, query }) => {
       try {
         const { adapter, models } = await listProviderModels(registry, provider, probe);
+        const needle = query?.toLowerCase();
+        const filtered = needle
+          ? models.filter(m => m.id.toLowerCase().includes(needle) || m.displayName.toLowerCase().includes(needle))
+          : models;
         return jsonContent({
           provider: adapter.id,
           displayName: adapter.displayName,
           agentLabel: adapter.agentLabel,
-          count: models.length,
-          models: models.map(({ raw, ...model }) => model),
+          count: filtered.length,
+          ...(needle ? { totalCount: models.length } : {}),
+          models: filtered.map(({ raw, ...model }) => model),
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

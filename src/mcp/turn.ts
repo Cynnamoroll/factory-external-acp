@@ -270,12 +270,7 @@ export class Turn<T> {
       ...(pending?.reviewId && {
         approvalMode: 'orchestrator' as const, reviewId: pending.reviewId, expiresAt: pending.action.expiresAt,
       }),
-      ...(pending && !pending.reviewId && {
-        permission: (() => {
-          const { paths, ...rest } = pending.action;
-          return { ...rest, ...(paths.length > 0 ? { paths: [...paths] } : {}) };
-        })(),
-      }),
+      ...(pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } }),
       nextStep: pending?.reviewId
         ? this.options.directReview
           ? 'Use harness_permissions (inspect, then decide once) with your own agentSessionId, then harness_wait.'

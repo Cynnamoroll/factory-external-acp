@@ -256,4 +256,46 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     assert.equal(violated.headBefore, 'a'.repeat(40));
     assert.equal(violated.headAfter, 'b'.repeat(40));
   });
+
+  it('filters harness_models catalogs via query and raises waitSeconds default/cap to cut polling round-trips', async t => {
+    const peer = `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') { console.log('${SUPPORTED_VERSIONS.antigravity}'); process.exit(0); }
+if (args === 'acp --help') { console.log('Usage: agy acp [flags]'); process.exit(0); }
+if (args === 'models') {
+  console.log('gemini-4-neon\tGemini 4 Neon');
+  console.log('gemini-4-neon-high\tGemini 4 Neon High');
+  console.log('gemini-4-pro\tGemini 4 Pro');
+  console.log('gemini-4-flash\tGemini 4 Flash');
+  process.exit(0);
+}
+process.exit(2);
+`;
+    const { binaryPath } = await writePeer(t, 'agy', peer);
+    const server = createHarnessMcpServer({
+      registry: createDefaultRegistry({ binaryPath }),
+      probe: async b => ({ installed: b === binaryPath, source: 'path' }),
+    });
+    const client = new Client({ name: 'discovery-check', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    t.after(async () => {
+      await client.close();
+      await server.close();
+    });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const { tools } = await client.listTools();
+    const waitTool = tools.find(x => x.name === 'harness_wait')!;
+    const waitProp = (waitTool.inputSchema.properties as Record<string, { default?: number; maximum?: number }>).waitSeconds!;
+    assert.equal(waitProp.default, 25);
+    assert.equal(waitProp.maximum, 60);
+
+    const filteredRes = await client.callTool({ name: 'harness_models', arguments: { provider: 'antigravity', query: 'neon' } });
+    const filtered = JSON.parse((filteredRes.content as Array<{ type: string; text: string }>)[0]!.text) as {
+      count: number; totalCount: number; models: Array<{ id: string }>;
+    };
+    assert.equal(filtered.count, 2);
+    assert.equal(filtered.totalCount, 4);
+    assert.deepEqual(filtered.models.map(m => m.id), ['gemini-4-neon', 'gemini-4-neon-high']);
+  });
 });

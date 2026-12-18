@@ -14735,7 +14735,7 @@ function approvalRestrictions(provider) {
   if (provider !== "codex") return;
   return {
     approvalPolicy: "no-escalation",
-    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied."
+    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
   };
 }
 async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd()) {

@@ -28746,7 +28746,7 @@ function approvalRestrictions(provider) {
   if (provider !== "codex") return;
   return {
     approvalPolicy: "no-escalation",
-    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied."
+    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
   };
 }
 async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd()) {
@@ -33050,12 +33050,7 @@ var Turn2 = class {
         reviewId: pending.reviewId,
         expiresAt: pending.action.expiresAt
       },
-      ...pending && !pending.reviewId && {
-        permission: (() => {
-          const { paths, ...rest } = pending.action;
-          return { ...rest, ...paths.length > 0 ? { paths: [...paths] } : {} };
-        })()
-      },
+      ...pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } },
       nextStep: pending?.reviewId ? this.options.directReview ? "Use harness_permissions (inspect, then decide once) with your own agentSessionId, then harness_wait." : "Send task and reviewId to orchestrator; poll harness_wait." : pending ? "Ask user, then call harness_decide once with IDs, or deny." : "Poll harness_wait; harness_cancel to stop."
     };
   }
@@ -33280,7 +33275,7 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
     durationSeconds: adapterResult.durationSeconds,
     ...adapterResult.numTurns != null && { numTurns: adapterResult.numTurns },
     ...adapterResult.usage != null && { usage: adapterResult.usage },
-    ...record2.toolCalls.length > 0 && { toolCalls: record2.toolCalls },
+    toolCalls: record2.toolCalls,
     deniedActions,
     ...record2.runSignals?.length && { runSignals: record2.runSignals },
     ...warnings.length > 0 && { warnings },
@@ -33292,7 +33287,7 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
     nextStep
   };
 }
-var waitSeconds = () => external_exports.number().min(0).max(25).default(15);
+var waitSeconds = () => external_exports.number().min(0).max(60).default(25);
 var id = () => external_exports.string().min(1);
 var providerId2 = () => id().optional();
 var runIdSchema = () => external_exports.string().uuid();
@@ -33516,9 +33511,10 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_models",
     {
       title: "List Harness Models",
-      description: "List advertised models for an installed provider via its official CLI.",
+      description: "List advertised models for an installed provider via its official CLI; pass query to filter.",
       inputSchema: {
-        provider: providerId2()
+        provider: providerId2(),
+        query: external_exports.string().trim().min(1).max(128).optional().describe("Case-insensitive id/name filter.")
       },
       annotations: {
         readOnlyHint: true,
@@ -33527,15 +33523,18 @@ function createHarnessMcpServer(dependencies = {}) {
         openWorldHint: false
       }
     },
-    async ({ provider }) => {
+    async ({ provider, query }) => {
       try {
         const { adapter, models } = await listProviderModels(registry2, provider, probe);
+        const needle = query?.toLowerCase();
+        const filtered = needle ? models.filter((m) => m.id.toLowerCase().includes(needle) || m.displayName.toLowerCase().includes(needle)) : models;
         return jsonContent({
           provider: adapter.id,
           displayName: adapter.displayName,
           agentLabel: adapter.agentLabel,
-          count: models.length,
-          models: models.map(({ raw, ...model }) => model)
+          count: filtered.length,
+          ...needle ? { totalCount: models.length } : {},
+          models: filtered.map(({ raw, ...model }) => model)
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

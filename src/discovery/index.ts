@@ -111,7 +111,7 @@ export function approvalRestrictions(provider: string) {
   if (provider !== 'codex') return;
   return {
     approvalPolicy: 'no-escalation' as const,
-    permissionNotice: 'workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied.',
+    permissionNotice: 'workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed.',
   };
 }
 
