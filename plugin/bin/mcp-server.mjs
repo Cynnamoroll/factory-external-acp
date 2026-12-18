@@ -22354,6 +22354,9 @@ async function configure(provider, agent, sessionId, config2, options, signal) {
     if (setting.currentValue !== value) {
       signal.throwIfAborted();
       const reply = await agent.request("session/set_config_option", { sessionId, configId: setting.id, value });
+      if (!Array.isArray(reply?.configOptions)) {
+        throw new TurnError(`The ACP server did not apply the requested ${id2}.`);
+      }
       config2 = reply.configOptions;
       if (current(config2, id2) !== value) throw new TurnError(`The ACP server did not apply the requested ${id2}.`);
     }
@@ -22472,7 +22475,21 @@ async function session(agent, options, events, signal) {
     config2 = created.configOptions ?? [];
   } else {
     const resume = { ...params, sessionId };
-    const restored = caps?.sessionCapabilities?.resume ? await agent.request("session/resume", resume) : caps?.loadSession ? await agent.request("session/load", { ...params, sessionId }) : void 0;
+    let restored;
+    if (caps?.sessionCapabilities?.resume) {
+      try {
+        restored = await agent.request("session/resume", resume);
+      } catch (err) {
+        if (err instanceof RequestError && err.code === -32601 && caps?.loadSession) {
+          signal.throwIfAborted();
+          restored = await agent.request("session/load", { ...params, sessionId });
+        } else {
+          throw err;
+        }
+      }
+    } else if (caps?.loadSession) {
+      restored = await agent.request("session/load", { ...params, sessionId });
+    }
     if (!restored || "sessionId" in restored && restored.sessionId !== sessionId) {
       throw new TurnError("Cannot restore this ACP session. Start a new conversation explicitly.");
     }
@@ -22692,6 +22709,10 @@ async function runAcpTurn(adapter, options, onEvent) {
       result.status = "auth_required";
       result.authRequired = true;
       result.error = `${adapter.displayName} requires an existing authorized CLI session.`;
+    } else if (error2 instanceof RequestError && error2.code === -32602) {
+      result.error = `${adapter.displayName} rejected the ACP request parameters. Review settings and partial work.`;
+    } else if (error2 instanceof RequestError && error2.code === -32601) {
+      result.error = `${adapter.displayName} does not support the required ACP method.`;
     } else if (error2 instanceof TurnError) {
       result.error = error2.message;
     } else if (options.conversationId && !result.conversationId) {
