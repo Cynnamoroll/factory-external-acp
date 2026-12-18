@@ -94,7 +94,14 @@ export function runWarnings(provider: string, warnings: string[] = []) {
 }
 
 export function publicAudit(audit: NonNullable<RunRecord['gitAudit']>) {
-  return { ...audit, recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null };
+  const { diffStat, unauthorizedCommits, dirtyBefore, ...rest } = audit;
+  return {
+    ...rest,
+    ...(dirtyBefore ? { dirtyBefore: true } : {}),
+    ...(diffStat ? { diffStat } : {}),
+    ...(unauthorizedCommits?.length ? { unauthorizedCommits } : {}),
+    recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null,
+  };
 }
 
 export function publicRecord(record: RunRecord) {
@@ -122,10 +129,11 @@ export function publicRecord(record: RunRecord) {
         };
       })
     : undefined;
+  const warnings = runWarnings(record.provider, record.warnings);
   return {
     ...summary,
     ...(deniedActions !== undefined && { deniedActions }),
-    warnings: runWarnings(record.provider, record.warnings),
-    gitAudit: record.gitAudit && publicAudit(record.gitAudit),
+    ...(warnings.length > 0 && { warnings }),
+    ...(record.gitAudit && { gitAudit: publicAudit(record.gitAudit) }),
   };
 }

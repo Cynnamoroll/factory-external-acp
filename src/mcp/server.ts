@@ -94,29 +94,28 @@ function buildRunResponsePayload(
   });
   let nextStep: string;
   if (gitAudit.policyViolation) {
-    nextStep =
-      'Stop. Git policy violation. Inspect the audit with the user before doing anything else. Do not reset the workspace.';
+    nextStep = 'Stop: Git policy violation. Inspect audit with user; do not reset.';
   } else if (noEscalation && (result.status === 'denied' || result.status === 'partial')) {
-    nextStep = 'Report unfinished work and denials. Do not seek approval or replay blocked actions. Escalation is disabled.';
+    nextStep = 'Report denials. Do not seek approval or replay blocked actions.';
   } else if (result.status === 'denied' || result.status === 'partial') {
     nextStep = deniedActions.some(action => action.displayName)
-      ? 'Report the denied action to the parent. This summary is not approval. Only a fresh interactive request and an explicit human decision can authorize an eligible retry.'
-      : 'Review unfinished work and denials. Do not retry forbidden Git actions. Never infer permission from a summary.';
+      ? 'Report denied action to parent; summary is not approval. Fresh interactive decision required.'
+      : 'Review denials. Do not retry forbidden Git actions or infer permission.';
   } else if (result.status === 'auth_required') {
-    nextStep = `${agentLabel} requires authentication. Ask the user to check the selected CLI before retrying. Do not switch providers.`;
+    nextStep = `${agentLabel} requires authentication. Have user verify CLI; do not switch providers.`;
   } else if (result.status === 'cancelled' || result.status === 'timeout') {
-    nextStep = 'Turn stopped. Check for partial edits. Only continue in the same conversation if requested.';
+    nextStep = 'Turn stopped. Check partial edits; continue same conversation only if requested.';
   } else if (result.status !== 'success') {
-    nextStep = 'Inspect the failure and working tree before proceeding. Never silently start a new conversation.';
+    nextStep = 'Inspect failure and working tree. Do not silently start a new conversation.';
   } else if (!record.changesVerified || !gitAudit.isGitRepo) {
-    nextStep = 'Changes were not verified. Review the workspace before proceeding.';
+    nextStep = 'Changes unverified; review workspace.';
   } else if (gitAudit.isGitRepo && gitAudit.changedFiles.length > 0) {
-    nextStep =
-      'Review working-tree diffs, run harness_audit_git, and have Factory Droid create the SSH-signed commit with zero third-party harness attribution.';
+    nextStep = 'Review diffs, run harness_audit_git, then commit via Droid (SSH-signed, zero third-party attribution).';
   } else {
-    nextStep = 'No working-tree changes require committing.';
+    nextStep = 'No working-tree changes to commit.';
   }
 
+  const warnings = runWarnings(record.provider, adapterResult.warnings);
   return {
     runId: result.runId,
     protocol: record.protocol,
@@ -128,20 +127,20 @@ function buildRunResponsePayload(
     requestedEffort: record.requestedEffort ?? null,
     model: record.model ?? null,
     effort: record.effort ?? null,
-    mode: record.mode ?? null,
+    ...(record.mode != null && { mode: record.mode }),
     cwd: record.cwd,
     response: adapterResult.response,
-    error: record.error ?? null,
-    authRequired: Boolean(record.authRequired),
+    ...(record.error != null && { error: record.error }),
+    ...(record.authRequired && { authRequired: true }),
     durationSeconds: adapterResult.durationSeconds,
-    numTurns: adapterResult.numTurns ?? null,
-    usage: adapterResult.usage ?? null,
+    ...(adapterResult.numTurns != null && { numTurns: adapterResult.numTurns }),
+    ...(adapterResult.usage != null && { usage: adapterResult.usage }),
     toolCallsCount: adapterResult.toolCalls.length,
-    toolCalls: record.toolCalls,
+    ...(record.toolCalls.length > 0 && { toolCalls: record.toolCalls }),
     deniedActions,
-    runSignals: record.runSignals,
-    warnings: runWarnings(record.provider, adapterResult.warnings),
-    structuredOutput: adapterResult.structuredOutput ?? null,
+    ...(record.runSignals?.length && { runSignals: record.runSignals }),
+    ...(warnings.length > 0 && { warnings }),
+    ...(adapterResult.structuredOutput != null && { structuredOutput: adapterResult.structuredOutput }),
     changesVerified: record.changesVerified === true,
     gitAudit: publicAudit(gitAudit),
     workstreamSync,
@@ -269,19 +268,19 @@ export function createHarnessMcpServer(
         conversationId: args.conversationId,
         interactive: args.interactive,
       });
-      const summary = (): WorkstreamSyncSummary => sync?.getSummary() ?? {
+      const summary = (): WorkstreamSyncSummary => sync?.getSummary() ?? ({
         enabled: false,
-        reason: 'not_requested',
-        taskCreated: false,
-        progressUpdates: 0,
         errors: [],
-      };
+      } as unknown as WorkstreamSyncSummary);
       turns.set(turn.runId, {
         turn,
-        snapshot: () => jsonContent({
-          ...target, agentLabel, ...turn.snapshot(), workstreamSync: summary(),
-          warnings: runWarnings(target.provider),
-        }),
+        snapshot: () => {
+          const warnings = runWarnings(target.provider);
+          return jsonContent({
+            ...target, agentLabel, ...turn.snapshot(), workstreamSync: summary(),
+            ...(warnings.length > 0 && { warnings }),
+          });
+        },
       });
 
       async function execute() {
@@ -379,7 +378,7 @@ export function createHarnessMcpServer(
         policy: {
           cliOnly: true,
           protocol: 'acp',
-          permissions: 'Vendor rules may allow or deny actions without prompting. Disclose the selected provider’s permissionNotice before delegating. No-escalation providers never accept decisions. Use Droid for read-only work.',
+          permissions: 'Vendor rules may act without prompting. Disclose permissionNotice; no read-only.',
           editOnlyGitGuard: true,
           thirdPartyAttributionAllowed: false,
           mandatoryAgentLabeling: true,
@@ -579,32 +578,35 @@ export function createHarnessMcpServer(
       return jsonContent({
         count: runs.length,
         storeDir: runStore.baseDir,
-        runs: runs.map((r) => ({
-          runId: r.runId,
-          protocol: r.protocol ?? null,
-          agentSessionId: r.agentSessionId ?? null,
-          spaceId: r.spaceId ?? null,
-          provider: r.provider,
-          requestedModel: r.requestedModel ?? null,
-          requestedEffort: r.requestedEffort ?? null,
-          model: r.model ?? null,
-          effort: r.effort ?? null,
-          mode: r.mode ?? null,
-          status: r.status,
-          permissionDiagnostics: r.permissionDiagnostics,
-          runSignals: r.runSignals,
-          conversationId: r.conversationId ?? null,
-          cwd: r.cwd,
-          startedAt: r.startedAt,
-          finishedAt: r.finishedAt ?? null,
-          durationMs: r.durationMs ?? null,
-          taskId: r.taskId ?? null,
-          policyViolation: Boolean(r.policyViolation),
-          recordedBlockedGitAttempts: r.gitAudit?.blockedGitCommands?.length ?? null,
-          warnings: runWarnings(r.provider),
-          changedFilesCount: r.changesVerified ? r.gitAudit?.changedFiles.length ?? 0 : null,
-          logPath: r.logPath,
-        })),
+        runs: runs.map((r) => {
+          const warnings = runWarnings(r.provider);
+          return {
+            runId: r.runId,
+            ...(r.protocol != null && { protocol: r.protocol }),
+            ...(r.agentSessionId != null && { agentSessionId: r.agentSessionId }),
+            ...(r.spaceId != null && { spaceId: r.spaceId }),
+            provider: r.provider,
+            ...(r.requestedModel != null && { requestedModel: r.requestedModel }),
+            ...(r.requestedEffort != null && { requestedEffort: r.requestedEffort }),
+            ...(r.model != null && { model: r.model }),
+            ...(r.effort != null && { effort: r.effort }),
+            ...(r.mode != null && { mode: r.mode }),
+            status: r.status,
+            ...(r.permissionDiagnostics?.length && { permissionDiagnostics: r.permissionDiagnostics }),
+            ...(r.runSignals?.length && { runSignals: r.runSignals }),
+            ...(r.conversationId != null && { conversationId: r.conversationId }),
+            cwd: r.cwd,
+            startedAt: r.startedAt,
+            ...(r.finishedAt != null && { finishedAt: r.finishedAt }),
+            ...(r.durationMs != null && { durationMs: r.durationMs }),
+            ...(r.taskId != null && { taskId: r.taskId }),
+            ...(r.policyViolation && { policyViolation: true }),
+            recordedBlockedGitAttempts: r.gitAudit?.blockedGitCommands?.length ?? null,
+            ...(warnings.length > 0 && { warnings }),
+            ...(r.changesVerified && { changedFilesCount: r.gitAudit?.changedFiles.length ?? 0 }),
+            logPath: r.logPath,
+          };
+        }),
       });
     },
   );

@@ -17889,7 +17889,14 @@ function runWarnings(provider, warnings = []) {
   return provider === "codex" && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
 }
 function publicAudit(audit) {
-  return { ...audit, recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null };
+  const { diffStat, unauthorizedCommits, dirtyBefore, ...rest } = audit;
+  return {
+    ...rest,
+    ...dirtyBefore ? { dirtyBefore: true } : {},
+    ...diffStat ? { diffStat } : {},
+    ...unauthorizedCommits?.length ? { unauthorizedCommits } : {},
+    recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null
+  };
 }
 function publicRecord(record2) {
   if (!record2.protocol) {
@@ -17922,11 +17929,12 @@ function publicRecord(record2) {
       ...detail
     };
   }) : void 0;
+  const warnings = runWarnings(record2.provider, record2.warnings);
   return {
     ...summary,
     ...deniedActions !== void 0 && { deniedActions },
-    warnings: runWarnings(record2.provider, record2.warnings),
-    gitAudit: record2.gitAudit && publicAudit(record2.gitAudit)
+    ...warnings.length > 0 && { warnings },
+    ...record2.gitAudit && { gitAudit: publicAudit(record2.gitAudit) }
   };
 }
 
