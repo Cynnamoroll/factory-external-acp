@@ -10,14 +10,14 @@ import type { Investigation } from '../acp/diagnostics.js';
 
 export const permissionRequest = z.object({
   action: z.enum(['show', 'set', 'inspect', 'decide', 'diagnose']),
-  diagnosisRef: z.string().uuid().optional().describe('One-use diagnosisRef (not reviewId).'),
+  diagnosisRef: z.string().uuid().optional().describe('Diagnose only.'),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  mode: approvalMode.optional().describe('Set only: reviewer mode.'),
+  mode: approvalMode.optional(),
   workstreamTaskId: bindingId.optional(),
-  agentSessionId: bindingId.optional().describe('Linked owner session ID.'),
-  reviewId: z.string().uuid().optional().describe('Live reviewId.'),
-  decision: z.enum(['allow_once', 'deny']).optional().describe('Decide only, after inspect.'),
+  agentSessionId: bindingId.optional(),
+  reviewId: z.string().uuid().optional(),
+  decision: z.enum(['allow_once', 'deny']).optional(),
 }).strict();
 
 export class ApprovalPolicy {

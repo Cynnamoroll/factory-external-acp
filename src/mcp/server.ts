@@ -149,40 +149,39 @@ function buildRunResponsePayload(
   };
 }
 
-const waitSeconds = z.number().min(0).max(25).default(15)
-  .describe('Seconds to wait (0-25) before returning progress.');
-const id = z.string().min(1);
-const providerId = id.optional().describe('Provider ID from harness_list; keep on follow-ups.');
-const runIdSchema = z.string().uuid().describe('Live runId on this MCP connection.');
-const runSharedSchema = {
-  provider: providerId,
-  prompt: z.string().trim().min(1).describe('Scoped turn prompt.'),
-  cwd: id.optional().describe('Absolute workspace path (default: cwd).'),
-  model: id.optional().describe('Supported ACP model ID.'),
-  effort: id.optional().describe('Supported ACP effort.'),
-  mode: id.optional().describe('Supported ACP mode; omit for ordinary edits.'),
-  addDirs: z.array(id).optional().describe('Extra directories, if supported.'),
-  timeoutSeconds: z.number().positive().max(2_147_483).optional().describe('Turn deadline in seconds.'),
-  jsonSchema: z.union([id, z.record(z.unknown())]).optional().describe('Unsupported for ACP.'),
-  sandbox: z.boolean().optional().describe('CLI sandbox if supported; no downgrades.'),
-  workstreamSpaceId: z.string().trim().min(1).optional().describe('Workstream space ID from notice.'),
-  workstreamTaskId: z.string().trim().min(1).optional().describe('Linked Workstream task ID.'),
-  createWorkstreamTask: z.boolean().optional().describe('Create a task if none exists.'),
-  workstreamTaskTitle: id.optional(),
-  agentSessionId: id.optional().describe('Real owner Factory session ID.'),
-  interactive: z.boolean().default(false).describe('Enable one-use permission review (false for workers/no-escalation).'),
-  waitSeconds,
-};
+const waitSeconds = () => z.number().min(0).max(25).default(15);
+const id = () => z.string().min(1);
+const providerId = () => id().optional();
+const runIdSchema = () => z.string().uuid();
+const makeRunSharedSchema = () => ({
+  provider: providerId(),
+  prompt: z.string().trim().min(1),
+  cwd: id().optional(),
+  model: id().optional(),
+  effort: id().optional(),
+  mode: id().optional().describe('Omit for ordinary edits.'),
+  addDirs: z.array(id()).optional(),
+  timeoutSeconds: z.number().positive().max(2_147_483).optional(),
+  jsonSchema: z.union([id(), z.record(z.unknown())]).optional().describe('Unsupported.'),
+  sandbox: z.boolean().optional().describe('No downgrades.'),
+  workstreamSpaceId: z.string().trim().min(1).optional(),
+  workstreamTaskId: z.string().trim().min(1).optional(),
+  createWorkstreamTask: z.boolean().optional(),
+  workstreamTaskTitle: id().optional(),
+  agentSessionId: id().optional(),
+  interactive: z.boolean().default(false).describe('One-use review; false for workers/no-escalation.'),
+  waitSeconds: waitSeconds(),
+});
 const startSchema = z.object({
-  ...runSharedSchema,
-  handoff: handoffSchema.optional().describe('One-use handoff from harness_route.'),
+  ...makeRunSharedSchema(),
+  handoff: handoffSchema.optional().describe('From harness_route.'),
 }).strict();
 const continueSchema = z.object({
-  ...runSharedSchema,
+  ...makeRunSharedSchema(),
   // These fields must reach the hook receipt check without trimming or defaults.
-  workstreamSpaceId: id.optional(),
-  workstreamTaskId: id.optional(),
-  conversationId: id,
+  workstreamSpaceId: id().optional(),
+  workstreamTaskId: id().optional(),
+  conversationId: id(),
 }).strict();
 type RunArgs = z.infer<typeof startSchema> & { conversationId?: string };
 type Reply = ReturnType<typeof jsonContent>;
@@ -391,7 +390,7 @@ export function createHarnessMcpServer(
       title: 'List Harness Models',
       description: 'List advertised models for an installed provider via its official CLI.',
       inputSchema: {
-        provider: providerId,
+        provider: providerId(),
       },
       annotations: {
         readOnlyHint: true,
@@ -475,13 +474,13 @@ export function createHarnessMcpServer(
   server.registerTool('harness_wait', {
     title: 'Wait for Agent Progress',
     description: 'Wait for a live turn to finish, request permission, or report progress.',
-    inputSchema: z.object({ runId: runIdSchema, waitSeconds }).strict(),
+    inputSchema: z.object({ runId: runIdSchema(), waitSeconds: waitSeconds() }).strict(),
   }, ({ runId, waitSeconds }, extra) => wait(runId, waitSeconds, extra.signal));
 
   server.registerTool('harness_cancel', {
     title: 'Stop this Agent Turn',
     description: 'Cancel a live turn and deny pending actions; wait for final audit.',
-    inputSchema: z.object({ runId: runIdSchema }).strict(),
+    inputSchema: z.object({ runId: runIdSchema() }).strict(),
   }, ({ runId }, extra) => {
     turns.get(runId)?.turn.cancel();
     return wait(runId, 1, extra.signal);
@@ -489,14 +488,14 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_decide', {
     title: 'Answer One Agent Permission Request',
-    description: 'Human review only: submit one explicit decision using all four pending IDs (never for orchestrator/Codex).',
+    description: 'Human review only: submit one decision with all four pending IDs.',
     inputSchema: z.object({
-      runId: runIdSchema,
-      conversationId: id,
+      runId: runIdSchema(),
+      conversationId: id(),
       requestId: z.string().uuid(),
-      toolCallId: id,
+      toolCallId: id(),
       decision: z.enum(['allow_once', 'deny']),
-      waitSeconds,
+      waitSeconds: waitSeconds(),
     }).strict(),
   }, (args, extra) => {
     const turn = turns.get(args.runId)?.turn;
@@ -512,8 +511,8 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_diagnose', {
     title: 'Inspect a Terminal ACP Issue',
-    description: 'Return fixed diagnostic codes for one terminal run using its private diagnosisKey.',
-    inputSchema: z.object({ runId: runIdSchema, diagnosisKey: z.string().uuid() }).strict(),
+    description: 'Return fixed diagnostic codes for one terminal run via its diagnosisKey.',
+    inputSchema: z.object({ runId: runIdSchema(), diagnosisKey: z.string().uuid() }).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ runId, diagnosisKey }) => {
     const diagnosis = diagnoses.lookup(runId, diagnosisKey);
@@ -526,8 +525,8 @@ export function createHarnessMcpServer(
       title: 'Inspect Harness Run Status',
       description: 'Inspect one run by runId or list recent harness runs.',
       inputSchema: {
-        runId: z.string().optional().describe('Run ID to inspect; omit to list recent runs.'),
-        limit: z.number().int().min(1).max(100).default(10).describe('Max runs when listing (default: 10).'),
+        runId: z.string().optional(),
+        limit: z.number().int().min(1).max(100).default(10),
       },
       annotations: {
         readOnlyHint: true,
@@ -604,10 +603,10 @@ export function createHarnessMcpServer(
       title: 'Audit Git State & Attribution',
       description: 'Audit Git diff, attribution, and optional commit message/command for a clean Droid SSH-signed commit.',
       inputSchema: {
-        cwd: z.string().optional().describe('Absolute repo path (default: cwd).'),
-        recentCommits: z.number().int().min(0).max(50).default(5).describe('Recent commits to scan (default: 5).'),
-        commitMessage: z.string().optional().describe('Candidate commit message to check.'),
-        commitCommand: z.string().optional().describe('Candidate git commit command to validate.'),
+        cwd: z.string().optional(),
+        recentCommits: z.number().int().min(0).max(50).default(5),
+        commitMessage: z.string().optional(),
+        commitCommand: z.string().optional(),
       },
       annotations: {
         readOnlyHint: true,

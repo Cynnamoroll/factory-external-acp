@@ -18,11 +18,9 @@ const operation = z.discriminatedUnion('action', [
 export const switchInput = z.object({
   action: z.enum(['show', 'set', 'clear']),
   ...linked,
-  model: z.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional()
-    .describe('Set only: advertised model/shorthand.'),
-  effort: effortId.optional().describe('Set only: effort.'),
-  expectedRevision: z.string().regex(/^[0-9a-f]{64}$/).optional()
-    .describe('Revision from show (set/clear).'),
+  model: z.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional(),
+  effort: effortId.optional(),
+  expectedRevision: z.string().regex(/^[0-9a-f]{64}$/).optional().describe('From show (set/clear).'),
 }).strict();
 
 export const switchRequest = switchInput.superRefine((request, ctx) => {
