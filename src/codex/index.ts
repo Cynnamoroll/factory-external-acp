@@ -94,9 +94,12 @@ class AnswerBoundary {
   }
 }
 
+const MAX_EARLY_NOTIFICATIONS = 256;
+
 class Turn {
   private answer = new AnswerBoundary();
   private id?: string;
+  private early: Array<{ method: string; params: Fields }> = [];
   private cancelled = false;
   private finished = false;
   private denied = new Set<string>();
@@ -126,6 +129,9 @@ class Turn {
       },
     }).then(reply => {
       this.id = identifier(fields(reply.turn).id);
+      const queued = this.early;
+      this.early = [];
+      for (const frame of queued) this.notify(frame.method, frame.params);
       if (this.cancelled) this.sendInterrupt();
     }).catch(() => this.fail());
     return this.result;
@@ -158,7 +164,11 @@ class Turn {
   }
 
   notify(method: string, params: Fields) {
-    if (this.finished || params.threadId !== this.sessionId || !this.id) return;
+    if (this.finished || params.threadId !== this.sessionId) return;
+    if (!this.id) {
+      if (this.early.length < MAX_EARLY_NOTIFICATIONS) this.early.push({ method, params });
+      return;
+    }
     if (method === 'turn/completed') {
       const turn = fields(params.turn);
       if (turn.id !== this.id) return;

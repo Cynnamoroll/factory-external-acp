@@ -21717,6 +21717,7 @@ var init_rpc = __esm({
         const consume = async () => {
           for await (const line of lines) {
             if (this.stopped) break;
+            if (!line.trim()) continue;
             this.receive(fields2(JSON.parse(line)));
           }
         };
@@ -21997,7 +21998,7 @@ function connectCodex(app, child, cwd, path2, onDrift) {
   });
   return app.connect(bridge);
 }
-var approvals, AnswerBoundary, Turn;
+var approvals, AnswerBoundary, MAX_EARLY_NOTIFICATIONS, Turn;
 var init_codex = __esm({
   "src/codex/index.ts"() {
     "use strict";
@@ -22049,6 +22050,7 @@ var init_codex = __esm({
         if (!this.ambiguous && this.offset) return { "factory/codexFinal": { offset: this.offset, length: this.length } };
       }
     };
+    MAX_EARLY_NOTIFICATIONS = 256;
     Turn = class {
       constructor(server, client, sessionId, cwd) {
         this.server = server;
@@ -22062,6 +22064,7 @@ var init_codex = __esm({
       cwd;
       answer = new AnswerBoundary();
       id;
+      early = [];
       cancelled = false;
       finished = false;
       denied = /* @__PURE__ */ new Set();
@@ -22089,6 +22092,9 @@ var init_codex = __esm({
           }
         }).then((reply) => {
           this.id = identifier(fields2(reply.turn).id);
+          const queued = this.early;
+          this.early = [];
+          for (const frame2 of queued) this.notify(frame2.method, frame2.params);
           if (this.cancelled) this.sendInterrupt();
         }).catch(() => this.fail());
         return this.result;
@@ -22116,7 +22122,11 @@ var init_codex = __esm({
         })).catch(() => this.fail());
       }
       notify(method, params) {
-        if (this.finished || params.threadId !== this.sessionId || !this.id) return;
+        if (this.finished || params.threadId !== this.sessionId) return;
+        if (!this.id) {
+          if (this.early.length < MAX_EARLY_NOTIFICATIONS) this.early.push({ method, params });
+          return;
+        }
         if (method === "turn/completed") {
           const turn = fields2(params.turn);
           if (turn.id !== this.id) return;
