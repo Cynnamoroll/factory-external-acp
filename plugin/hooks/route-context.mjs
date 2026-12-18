@@ -4081,9 +4081,9 @@ var routeRequest = external_exports.object({
   action: external_exports.enum(["set", "show", "clear", "resolve"]),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  workstreamTaskId: bindingId.optional().describe("Resolve only: issue a single-use handoff for this existing task."),
+  workstreamTaskId: bindingId.optional().describe("Resolve only: bind one-use handoff to task."),
   provider: providerId.optional(),
-  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional().describe('Exact advertised model or unambiguous shorthand, e.g. "neon high". Required for set.'),
+  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional().describe("Advertised model or unique shorthand (required for set)."),
   effort: effortId.optional()
 }).strict();
 var RouteError = class extends Error {
@@ -4103,9 +4103,9 @@ var operation = external_exports.discriminatedUnion("action", [
 var switchInput = external_exports.object({
   action: external_exports.enum(["show", "set", "clear"]),
   ...linked,
-  model: external_exports.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional().describe("Set only: advertised model or unambiguous shorthand on the existing provider."),
-  effort: effortId.optional().describe("Set only: change effort alone or with the model."),
-  expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("Required for set and clear. Copy the latest revision from show.")
+  model: external_exports.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional().describe("Set only: advertised model/shorthand."),
+  effort: effortId.optional().describe("Set only: effort."),
+  expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("Revision from show (set/clear).")
 }).strict();
 var switchRequest = switchInput.superRefine((request, ctx) => {
   if (request.action === "set" !== (request.model !== void 0 || request.effort !== void 0)) {
