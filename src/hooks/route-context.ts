@@ -3,7 +3,7 @@ import { issueActor } from '../approval/actor.js';
 import { bindingId } from '../routing/schema.js';
 import { readSessionRoute } from '../routing/store.js';
 
-const reminder = 'Before new coding handoffs, load external-harness and check harness_route for this current Workstream (resolve pre-task and with taskId; keep existing threads pinned).';
+const reminder = 'Load external-harness and check harness_route for this current Workstream before coding.';
 
 async function hookInput(limit: number): Promise<Record<string, unknown>> {
   let input = '';
