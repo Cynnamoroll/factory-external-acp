@@ -17345,7 +17345,7 @@ import { promisify as promisify2 } from "node:util";
 function parseAgyModelsOutput(output) {
   const models = [];
   for (const rawLine of output.split(/\r?\n/)) {
-    const raw = rawLine.trim();
+    const raw = rawLine.replace(ANSI_ESCAPE, "").trim();
     if (/^(fetching|loading)\b/i.test(raw)) continue;
     const match2 = /^(\S+)\t(.+)$/.exec(raw);
     if (match2) {
@@ -17355,12 +17355,13 @@ function parseAgyModelsOutput(output) {
   }
   return models;
 }
-var discover, AntigravityAdapter;
+var discover, ANSI_ESCAPE, AntigravityAdapter;
 var init_antigravity = __esm({
   "src/adapters/antigravity.ts"() {
     "use strict";
     init_versions2();
     discover = promisify2(execFile4);
+    ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
     AntigravityAdapter = class {
       id = "antigravity";
       displayName = "Antigravity";
@@ -21717,6 +21718,7 @@ var init_rpc = __esm({
         const consume = async () => {
           for await (const line of lines) {
             if (this.stopped) break;
+            if (!line.trim()) continue;
             this.receive(fields2(JSON.parse(line)));
           }
         };
@@ -21997,7 +21999,7 @@ function connectCodex(app, child, cwd, path2, onDrift) {
   });
   return app.connect(bridge);
 }
-var approvals, AnswerBoundary, Turn;
+var approvals, AnswerBoundary, MAX_EARLY_NOTIFICATIONS, Turn;
 var init_codex = __esm({
   "src/codex/index.ts"() {
     "use strict";
@@ -22049,6 +22051,7 @@ var init_codex = __esm({
         if (!this.ambiguous && this.offset) return { "factory/codexFinal": { offset: this.offset, length: this.length } };
       }
     };
+    MAX_EARLY_NOTIFICATIONS = 256;
     Turn = class {
       constructor(server, client, sessionId, cwd) {
         this.server = server;
@@ -22062,6 +22065,7 @@ var init_codex = __esm({
       cwd;
       answer = new AnswerBoundary();
       id;
+      early = [];
       cancelled = false;
       finished = false;
       denied = /* @__PURE__ */ new Set();
@@ -22089,6 +22093,9 @@ var init_codex = __esm({
           }
         }).then((reply) => {
           this.id = identifier(fields2(reply.turn).id);
+          const queued = this.early;
+          this.early = [];
+          for (const frame2 of queued) this.notify(frame2.method, frame2.params);
           if (this.cancelled) this.sendInterrupt();
         }).catch(() => this.fail());
         return this.result;
@@ -22116,7 +22123,11 @@ var init_codex = __esm({
         })).catch(() => this.fail());
       }
       notify(method, params) {
-        if (this.finished || params.threadId !== this.sessionId || !this.id) return;
+        if (this.finished || params.threadId !== this.sessionId) return;
+        if (!this.id) {
+          if (this.early.length < MAX_EARLY_NOTIFICATIONS) this.early.push({ method, params });
+          return;
+        }
         if (method === "turn/completed") {
           const turn = fields2(params.turn);
           if (turn.id !== this.id) return;
@@ -22215,7 +22226,7 @@ import { execFile as execFile5 } from "node:child_process";
 import { promisify as promisify3 } from "node:util";
 function parseGrokModelsOutput(output) {
   const models = [];
-  const lines = output.split(/\r?\n/);
+  const lines = output.replace(ANSI_ESCAPE2, "").split(/\r?\n/);
   const heading = lines.findIndex((line) => line.trim() === "Available models:");
   if (heading < 0) return models;
   for (const line of lines.slice(heading + 1)) {
@@ -22224,12 +22235,13 @@ function parseGrokModelsOutput(output) {
   }
   return models;
 }
-var exec2, GrokAdapter;
+var exec2, ANSI_ESCAPE2, GrokAdapter;
 var init_grok = __esm({
   "src/adapters/grok.ts"() {
     "use strict";
     init_versions2();
     exec2 = promisify3(execFile5);
+    ANSI_ESCAPE2 = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
     GrokAdapter = class {
       id = "grok";
       displayName = "Grok Build CLI";
@@ -22342,6 +22354,9 @@ async function configure(provider, agent, sessionId, config2, options, signal) {
     if (setting.currentValue !== value) {
       signal.throwIfAborted();
       const reply = await agent.request("session/set_config_option", { sessionId, configId: setting.id, value });
+      if (!Array.isArray(reply?.configOptions)) {
+        throw new TurnError(`The ACP server did not apply the requested ${id2}.`);
+      }
       config2 = reply.configOptions;
       if (current(config2, id2) !== value) throw new TurnError(`The ACP server did not apply the requested ${id2}.`);
     }
@@ -22460,7 +22475,21 @@ async function session(agent, options, events, signal) {
     config2 = created.configOptions ?? [];
   } else {
     const resume = { ...params, sessionId };
-    const restored = caps?.sessionCapabilities?.resume ? await agent.request("session/resume", resume) : caps?.loadSession ? await agent.request("session/load", { ...params, sessionId }) : void 0;
+    let restored;
+    if (caps?.sessionCapabilities?.resume) {
+      try {
+        restored = await agent.request("session/resume", resume);
+      } catch (err) {
+        if (err instanceof RequestError && err.code === -32601 && caps?.loadSession) {
+          signal.throwIfAborted();
+          restored = await agent.request("session/load", { ...params, sessionId });
+        } else {
+          throw err;
+        }
+      }
+    } else if (caps?.loadSession) {
+      restored = await agent.request("session/load", { ...params, sessionId });
+    }
     if (!restored || "sessionId" in restored && restored.sessionId !== sessionId) {
       throw new TurnError("Cannot restore this ACP session. Start a new conversation explicitly.");
     }
@@ -22680,6 +22709,10 @@ async function runAcpTurn(adapter, options, onEvent) {
       result.status = "auth_required";
       result.authRequired = true;
       result.error = `${adapter.displayName} requires an existing authorized CLI session.`;
+    } else if (error2 instanceof RequestError && error2.code === -32602) {
+      result.error = `${adapter.displayName} rejected the ACP request parameters. Review settings and partial work.`;
+    } else if (error2 instanceof RequestError && error2.code === -32601) {
+      result.error = `${adapter.displayName} does not support the required ACP method.`;
     } else if (error2 instanceof TurnError) {
       result.error = error2.message;
     } else if (options.conversationId && !result.conversationId) {
@@ -28533,9 +28566,9 @@ var routeRequest = external_exports.object({
   action: external_exports.enum(["set", "show", "clear", "resolve"]),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  workstreamTaskId: bindingId.optional().describe("Resolve only: issue a single-use handoff for this existing task."),
+  workstreamTaskId: bindingId.optional().describe("Resolve: bind handoff."),
   provider: providerId.optional(),
-  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional().describe('Exact advertised model or unambiguous shorthand, e.g. "neon high". Required for set.'),
+  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional(),
   effort: effortId.optional()
 }).strict();
 var RouteError = class extends Error {
@@ -28555,9 +28588,9 @@ var operation = external_exports.discriminatedUnion("action", [
 var switchInput = external_exports.object({
   action: external_exports.enum(["show", "set", "clear"]),
   ...linked,
-  model: external_exports.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional().describe("Set only: advertised model or unambiguous shorthand on the existing provider."),
-  effort: effortId.optional().describe("Set only: change effort alone or with the model."),
-  expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("Required for set and clear. Copy the latest revision from show.")
+  model: external_exports.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional(),
+  effort: effortId.optional(),
+  expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("From show (set/clear).")
 }).strict();
 var switchRequest = switchInput.superRefine((request, ctx) => {
   if (request.action === "set" !== (request.model !== void 0 || request.effort !== void 0)) {
@@ -28713,7 +28746,7 @@ function approvalRestrictions(provider) {
   if (provider !== "codex") return;
   return {
     approvalPolicy: "no-escalation",
-    permissionNotice: "Requires workspace-write with sandbox networking disabled. Workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
+    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
   };
 }
 async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd()) {
@@ -30199,14 +30232,14 @@ async function decideReview(root, binding, decision, ownerLifetimeSignal) {
 // src/approval/index.ts
 var permissionRequest = external_exports.object({
   action: external_exports.enum(["show", "set", "inspect", "decide", "diagnose"]),
-  diagnosisRef: external_exports.string().uuid().optional().describe("One-use diagnostic reference only, never a review ID."),
+  diagnosisRef: external_exports.string().uuid().optional().describe("Diagnose only."),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  mode: approvalMode.optional().describe("Set only, on a direct human instruction."),
+  mode: approvalMode.optional(),
   workstreamTaskId: bindingId.optional(),
-  agentSessionId: bindingId.optional().describe("Real linked conversation owner for inspect, decide or diagnose."),
-  reviewId: external_exports.string().uuid().optional().describe("Live review reference from that conversation owner."),
-  decision: external_exports.enum(["allow_once", "deny"]).optional().describe("Decide only, after inspecting this exact action.")
+  agentSessionId: bindingId.optional(),
+  reviewId: external_exports.string().uuid().optional(),
+  decision: external_exports.enum(["allow_once", "deny"]).optional()
 }).strict();
 var ApprovalPolicy = class {
   constructor(options = {}) {
@@ -32759,12 +32792,22 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe,
   }) : void 0;
   return { target, sync, agentLabel: adapter.agentLabel, previousBinding };
 }
-var CODEX_LOG_WARNING = "The Codex sandbox can prevent the Git guard from writing its temporary log. An empty log is inconclusive about attempted or blocked Git commands.";
+var CODEX_LOG_WARNING = "Codex sandbox may block the temporary guard log; an empty log is inconclusive.";
 function runWarnings(provider, warnings = []) {
   return provider === "codex" && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
 }
-function publicAudit(audit) {
-  return { ...audit, recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null };
+function publicAudit(audit, cwd) {
+  const { diffStat, unauthorizedCommits, dirtyBefore, repoRoot, headBefore, headAfter, ...rest } = audit;
+  const showHeads = audit.headChanged || audit.policyViolation;
+  return {
+    ...rest,
+    ...repoRoot && repoRoot !== cwd ? { repoRoot } : {},
+    ...showHeads ? { headBefore, headAfter } : {},
+    ...dirtyBefore ? { dirtyBefore: true } : {},
+    ...diffStat ? { diffStat } : {},
+    ...unauthorizedCommits?.length ? { unauthorizedCommits } : {},
+    recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null
+  };
 }
 function publicRecord(record2) {
   if (!record2.protocol) {
@@ -32782,7 +32825,7 @@ function publicRecord(record2) {
       nextStep: "Legacy logs preserved. Start a new ACP conversation explicitly."
     };
   }
-  const { ownerPid, prompt, response, initialSettings, selection: selection2, ...summary } = record2;
+  const { ownerPid, prompt, response, initialSettings, selection: selection2, finishedAt, policyViolation, sandbox, ...summary } = record2;
   const deniedActions = Array.isArray(summary.deniedActions) ? summary.deniedActions.map(({ action, reason, check: check2, editShape }) => {
     const safeReason = isPermissionDenialReason(reason) ? reason : void 0;
     const detail = permissionDenialDetailOf(
@@ -32797,11 +32840,15 @@ function publicRecord(record2) {
       ...detail
     };
   }) : void 0;
+  const warnings = runWarnings(record2.provider, record2.warnings);
   return {
     ...summary,
+    ...sandbox ? { sandbox: true } : {},
+    ...policyViolation ? { policyViolation: true } : {},
+    ...finishedAt && summary.durationMs == null ? { finishedAt } : {},
     ...deniedActions !== void 0 && { deniedActions },
-    warnings: runWarnings(record2.provider, record2.warnings),
-    gitAudit: record2.gitAudit && publicAudit(record2.gitAudit)
+    ...warnings.length > 0 && { warnings },
+    ...record2.gitAudit && { gitAudit: publicAudit(record2.gitAudit, record2.cwd) }
   };
 }
 
@@ -33004,7 +33051,7 @@ var Turn2 = class {
         expiresAt: pending.action.expiresAt
       },
       ...pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } },
-      nextStep: pending?.reviewId ? this.options.directReview ? "Inspect this reviewId with harness_permissions using your own agentSessionId, decide once, then use harness_wait." : "Notify the orchestrator once with the task and reviewId only. Use harness_wait while awaiting the decision." : pending ? "Ask the user about this exact action and workspace. Use harness_decide once with the returned IDs. Deny if unanswered or unclear." : "Call harness_wait for this runId until the final result. Use harness_cancel to stop."
+      nextStep: pending?.reviewId ? this.options.directReview ? "Use harness_permissions (inspect, then decide once) with your own agentSessionId, then harness_wait." : "Send task and reviewId to orchestrator; poll harness_wait." : pending ? "Ask user, then call harness_decide once with IDs, or deny." : "Poll harness_wait; harness_cancel to stop."
     };
   }
   async wait(seconds, signal) {
@@ -33167,7 +33214,7 @@ function jsonContent(payload, isError = false) {
     content: [
       {
         type: "text",
-        text: JSON.stringify(payload, null, 2)
+        text: JSON.stringify(payload)
       }
     ],
     ...isError ? { isError: true } : {}
@@ -33190,24 +33237,25 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
   });
   let nextStep;
   if (gitAudit.policyViolation) {
-    nextStep = "Stop. Git policy violation. Inspect the audit with the user before doing anything else. Do not reset the workspace.";
+    nextStep = "Git policy violation. Inspect audit with user; do not reset.";
   } else if (noEscalation && (result.status === "denied" || result.status === "partial")) {
-    nextStep = "Report unfinished work and denials. Do not seek approval or replay blocked actions. Escalation is disabled.";
+    nextStep = "Denied. Do not seek approval or replay.";
   } else if (result.status === "denied" || result.status === "partial") {
-    nextStep = deniedActions.some((action) => action.displayName) ? "Report the denied action to the parent. This summary is not approval. Only a fresh interactive request and an explicit human decision can authorize an eligible retry." : "Review unfinished work and denials. Do not retry forbidden Git actions. Never infer permission from a summary.";
+    nextStep = deniedActions.some((action) => action.displayName) ? "Relay denied action to parent (not approval); fresh interactive decision required." : "Review denials; do not retry forbidden Git or infer permission.";
   } else if (result.status === "auth_required") {
-    nextStep = `${agentLabel} requires authentication. Ask the user to check the selected CLI before retrying. Do not switch providers.`;
+    nextStep = `${agentLabel} requires authentication. Verify CLI; do not switch providers.`;
   } else if (result.status === "cancelled" || result.status === "timeout") {
-    nextStep = "Turn stopped. Check for partial edits. Only continue in the same conversation if requested.";
+    nextStep = "Stopped. Check partial edits; continue same conversation only if asked.";
   } else if (result.status !== "success") {
-    nextStep = "Inspect the failure and working tree before proceeding. Never silently start a new conversation.";
+    nextStep = "Inspect failure and working tree; do not start a new conversation.";
   } else if (!record2.changesVerified || !gitAudit.isGitRepo) {
-    nextStep = "Changes were not verified. Review the workspace before proceeding.";
+    nextStep = "Changes unverified; review workspace.";
   } else if (gitAudit.isGitRepo && gitAudit.changedFiles.length > 0) {
-    nextStep = "Review working-tree diffs, run harness_audit_git, and have Factory Droid create the SSH-signed commit with zero third-party harness attribution.";
+    nextStep = "Review diffs, run harness_audit_git, commit via Droid (SSH-signed, no third-party attribution).";
   } else {
-    nextStep = "No working-tree changes require committing.";
+    nextStep = "No changes to commit.";
   }
+  const warnings = runWarnings(record2.provider, adapterResult.warnings);
   return {
     runId: result.runId,
     protocol: record2.protocol,
@@ -33219,60 +33267,59 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
     requestedEffort: record2.requestedEffort ?? null,
     model: record2.model ?? null,
     effort: record2.effort ?? null,
-    mode: record2.mode ?? null,
+    ...record2.mode != null && { mode: record2.mode },
     cwd: record2.cwd,
     response: adapterResult.response,
-    error: record2.error ?? null,
-    authRequired: Boolean(record2.authRequired),
+    ...record2.error != null && { error: record2.error },
+    ...record2.authRequired && { authRequired: true },
     durationSeconds: adapterResult.durationSeconds,
-    numTurns: adapterResult.numTurns ?? null,
-    usage: adapterResult.usage ?? null,
-    toolCallsCount: adapterResult.toolCalls.length,
+    ...adapterResult.numTurns != null && { numTurns: adapterResult.numTurns },
+    ...adapterResult.usage != null && { usage: adapterResult.usage },
     toolCalls: record2.toolCalls,
     deniedActions,
-    runSignals: record2.runSignals,
-    warnings: runWarnings(record2.provider, adapterResult.warnings),
-    structuredOutput: adapterResult.structuredOutput ?? null,
+    ...record2.runSignals?.length && { runSignals: record2.runSignals },
+    ...warnings.length > 0 && { warnings },
+    ...adapterResult.structuredOutput != null && { structuredOutput: adapterResult.structuredOutput },
     changesVerified: record2.changesVerified === true,
-    gitAudit: publicAudit(gitAudit),
+    gitAudit: publicAudit(gitAudit, record2.cwd),
     workstreamSync,
     logPath: result.logPath,
     nextStep
   };
 }
-var waitSeconds = external_exports.number().min(0).max(25).default(15).describe("Wait up to 25 seconds for completion or a decision, then return progress.");
-var id = external_exports.string().min(1);
-var providerId2 = id.optional().describe("Use the requested provider ID from harness_list. Keep it for follow-ups; never substitute a different provider.");
-var runIdSchema = external_exports.string().uuid().describe("Live runId from this conversation owner\u2019s MCP connection.");
-var runSharedSchema = {
-  provider: providerId2,
-  prompt: external_exports.string().trim().min(1).describe("Scoped work for this agent turn."),
-  cwd: id.optional().describe("Original workspace directory, defaults to the current directory."),
-  model: id.optional().describe("Only request a model supported for this ACP session."),
-  effort: id.optional().describe("Only request an effort supported for this ACP session."),
-  mode: id.optional().describe("Only if supported. Omit for ordinary edits. Vendor rules may allow actions without asking. No read-only, ask, auto or edit-and-run."),
-  addDirs: external_exports.array(id).optional().describe("Additional directories, only if supported."),
-  timeoutSeconds: external_exports.number().positive().max(2147483).optional().describe("Deadline for this turn, independent of waitSeconds."),
-  jsonSchema: external_exports.union([id, external_exports.record(external_exports.unknown())]).optional().describe("Legacy setting, unsupported for ACP."),
-  sandbox: external_exports.boolean().optional().describe("Request a CLI sandbox where supported. Omit to retain the conversation sandbox. Downgrades are rejected."),
-  workstreamSpaceId: external_exports.string().trim().min(1).optional().describe("Required for task sync if more than one space is attached. Keep the same space on follow-ups."),
-  workstreamTaskId: external_exports.string().trim().min(1).optional().describe("Existing task for this conversation."),
-  createWorkstreamTask: external_exports.boolean().optional().describe("Create one task if there is no existing task."),
-  workstreamTaskTitle: id.optional(),
-  agentSessionId: id.optional().describe("Real Factory conversation owner session to link to the task: the orchestrator or a legacy wrapper."),
-  interactive: external_exports.boolean().default(false).describe("Enable one-use review for eligible requests. Direct orchestrator-owned conversations and legacy linked wrappers use orchestrator review by default. Standalone or opted-out chats require a human. False for workers and no-escalation providers."),
-  waitSeconds
-};
+var waitSeconds = () => external_exports.number().min(0).max(60).default(25);
+var id = () => external_exports.string().min(1);
+var providerId2 = () => id().optional();
+var runIdSchema = () => external_exports.string().uuid();
+var makeRunSharedSchema = () => ({
+  provider: providerId2(),
+  prompt: external_exports.string().trim().min(1),
+  cwd: id().optional(),
+  model: id().optional(),
+  effort: id().optional(),
+  mode: id().optional().describe("Omit for ordinary edits."),
+  addDirs: external_exports.array(id()).optional(),
+  timeoutSeconds: external_exports.number().positive().max(2147483).optional(),
+  jsonSchema: external_exports.union([id(), external_exports.record(external_exports.unknown())]).optional().describe("Unsupported."),
+  sandbox: external_exports.boolean().optional().describe("No downgrades."),
+  workstreamSpaceId: external_exports.string().trim().min(1).optional(),
+  workstreamTaskId: external_exports.string().trim().min(1).optional(),
+  createWorkstreamTask: external_exports.boolean().optional(),
+  workstreamTaskTitle: id().optional(),
+  agentSessionId: id().optional(),
+  interactive: external_exports.boolean().default(false).describe("One-use review; false for workers/no-escalation."),
+  waitSeconds: waitSeconds()
+});
 var startSchema = external_exports.object({
-  ...runSharedSchema,
-  handoff: handoffSchema.optional().describe("Private one-use handoff from harness_route. Pass the exact route separately.")
+  ...makeRunSharedSchema(),
+  handoff: handoffSchema.optional().describe("From harness_route.")
 }).strict();
 var continueSchema = external_exports.object({
-  ...runSharedSchema,
+  ...makeRunSharedSchema(),
   // These fields must reach the hook receipt check without trimming or defaults.
-  workstreamSpaceId: id.optional(),
-  workstreamTaskId: id.optional(),
-  conversationId: id
+  workstreamSpaceId: id().optional(),
+  workstreamTaskId: id().optional(),
+  conversationId: id()
 }).strict();
 function staleRun(runId) {
   return jsonContent({
@@ -33344,20 +33391,20 @@ function createHarnessMcpServer(dependencies = {}) {
       });
       const summary = () => sync?.getSummary() ?? {
         enabled: false,
-        reason: "not_requested",
-        taskCreated: false,
-        progressUpdates: 0,
         errors: []
       };
       turns.set(turn.runId, {
         turn,
-        snapshot: () => jsonContent({
-          ...target,
-          agentLabel,
-          ...turn.snapshot(),
-          workstreamSync: summary(),
-          warnings: runWarnings(target.provider)
-        })
+        snapshot: () => {
+          const warnings = runWarnings(target.provider);
+          return jsonContent({
+            ...target,
+            agentLabel,
+            ...turn.snapshot(),
+            workstreamSync: summary(),
+            ...warnings.length > 0 && { warnings }
+          });
+        }
       });
       async function execute2() {
         try {
@@ -33436,7 +33483,7 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_list",
     {
       title: "List Harnesses",
-      description: "List available ACP providers, required bracketed agent labels, versions and policy. An acpBridge entry means the CLI target uses a local bridge, not native ACP.",
+      description: "List installed ACP providers, bracketed labels, versions, bridges, and policy.",
       inputSchema: {},
       annotations: {
         readOnlyHint: true,
@@ -33453,9 +33500,6 @@ function createHarnessMcpServer(dependencies = {}) {
         providers,
         ...!providers.length ? { message: NONE_AVAILABLE } : {},
         policy: {
-          cliOnly: true,
-          protocol: "acp",
-          permissions: "Vendor rules may allow or deny actions without prompting. Disclose the selected provider\u2019s permissionNotice before delegating. No-escalation providers never accept decisions. Use Droid for read-only work.",
           editOnlyGitGuard: true,
           thirdPartyAttributionAllowed: false,
           mandatoryAgentLabeling: true
@@ -33467,9 +33511,10 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_models",
     {
       title: "List Harness Models",
-      description: "Discover models for the selected provider through its official CLI, where supported.",
+      description: "List advertised models for an installed provider via its official CLI; pass query to filter.",
       inputSchema: {
-        provider: providerId2
+        provider: providerId2(),
+        query: external_exports.string().trim().min(1).max(128).optional().describe("Case-insensitive id/name filter.")
       },
       annotations: {
         readOnlyHint: true,
@@ -33478,15 +33523,18 @@ function createHarnessMcpServer(dependencies = {}) {
         openWorldHint: false
       }
     },
-    async ({ provider }) => {
+    async ({ provider, query }) => {
       try {
         const { adapter, models } = await listProviderModels(registry2, provider, probe);
+        const needle = query?.toLowerCase();
+        const filtered = needle ? models.filter((m) => m.id.toLowerCase().includes(needle) || m.displayName.toLowerCase().includes(needle)) : models;
         return jsonContent({
           provider: adapter.id,
           displayName: adapter.displayName,
           agentLabel: adapter.agentLabel,
-          count: models.length,
-          models: models.map(({ raw, ...model }) => model)
+          count: filtered.length,
+          ...needle ? { totalCount: models.length } : {},
+          models: filtered.map(({ raw, ...model }) => model)
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -33496,7 +33544,7 @@ function createHarnessMcpServer(dependencies = {}) {
   );
   server.registerTool("harness_route", {
     title: "Manage Workstream Model Routing",
-    description: "For the orchestrator only. Set, show or clear a human-selected preference, or resolve a new handoff. Resolve without model or provider inherits it. Explicit choices override only this task. Resolve again with the task ID before starting the orchestrator-owned conversation. No work starts or permissions change.",
+    description: "Orchestrator only: set, show, clear, or resolve Workstream model preferences and one-use handoffs.",
     inputSchema: routeRequest
   }, async (args) => {
     try {
@@ -33507,7 +33555,7 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_permissions", {
     title: "Review Workstream ACP Permissions",
-    description: "Verified orchestrator only. Show the reviewer or set it on explicit instruction. Inspect a live action before deciding once. Diagnose only redeems a separate terminal reference, never approves or publishes.",
+    description: "Orchestrator only: show/set review mode, inspect and decide a live review once, or redeem a diagnosisRef.",
     inputSchema: permissionRequest
   }, async (args, extra) => {
     try {
@@ -33521,7 +33569,7 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_switch", {
     title: "Switch Model on the Next ACP Turn",
-    description: "Verified Workstream orchestrator only. Show the confirmed and pending settings of one linked thread. Set or clear only on explicit human instruction, using the revision from show. If uncertain, clear queues revalidation of the last confirmed choice. Starts no task, changes no running turn or provider.",
+    description: "Orchestrator only: show, queue (set), or clear a next-turn model/effort switch using expectedRevision.",
     inputSchema: switchInput
   }, async (args, extra) => {
     try {
@@ -33535,37 +33583,37 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_run", {
     title: "Start an ACP Turn",
-    description: "Delegate scoped edits. First disclose any permissionNotice from harness_list and that edits or commands may run without prompting. Not read-only. Use harness_wait while running. Direct orchestrators inspect and decide; legacy wrappers only notify the owner with task and reviewId. Providers never approve themselves.",
+    description: "Start a scoped edit-only ACP turn after disclosing permissionNotice. Poll with harness_wait; not read-only.",
     inputSchema: startSchema
   }, (args, extra) => start(args, extra.signal));
   server.registerTool("harness_continue", {
     title: "Continue an ACP Conversation",
-    description: "Start an explicit follow-up after the previous turn finishes. Supply the same provider, absolute workspace, conversation and all linked IDs. Omit model and effort: a verified pending switch applies here, otherwise the original selection is retained. Preserve permission limits. Never automatically replay blocked actions.",
+    description: "Continue a finished ACP conversation with identical binding; omit model/effort to retain or apply a pending switch.",
     inputSchema: continueSchema
   }, (args, extra) => start(args, extra.signal));
   server.registerTool("harness_wait", {
     title: "Wait for Agent Progress",
-    description: "Wait for the current turn to finish, need a decision, or report progress. Do not start another turn.",
-    inputSchema: external_exports.object({ runId: runIdSchema, waitSeconds }).strict()
+    description: "Wait for a live turn to finish, request permission, or report progress.",
+    inputSchema: external_exports.object({ runId: runIdSchema(), waitSeconds: waitSeconds() }).strict()
   }, ({ runId, waitSeconds: waitSeconds2 }, extra) => wait(runId, waitSeconds2, extra.signal));
   server.registerTool("harness_cancel", {
     title: "Stop this Agent Turn",
-    description: "Request cancellation of this live run only, denying pending actions. Wait for the final audit if still cancelling.",
-    inputSchema: external_exports.object({ runId: runIdSchema }).strict()
+    description: "Cancel a live turn and deny pending actions; wait for final audit.",
+    inputSchema: external_exports.object({ runId: runIdSchema() }).strict()
   }, ({ runId }, extra) => {
     turns.get(runId)?.turn.cancel();
     return wait(runId, 1, extra.signal);
   });
   server.registerTool("harness_decide", {
     title: "Answer One Agent Permission Request",
-    description: "Human review only, after an explicit choice for this exact pending action. Never for orchestrator review or no-escalation providers. Copy all four IDs. Never infer approval from agent text. Deny if uncertain.",
+    description: "Human review only: submit one decision with all four pending IDs.",
     inputSchema: external_exports.object({
-      runId: runIdSchema,
-      conversationId: id,
+      runId: runIdSchema(),
+      conversationId: id(),
       requestId: external_exports.string().uuid(),
-      toolCallId: id,
+      toolCallId: id(),
       decision: external_exports.enum(["allow_once", "deny"]),
-      waitSeconds
+      waitSeconds: waitSeconds()
     }).strict()
   }, (args, extra) => {
     const turn = turns.get(args.runId)?.turn;
@@ -33580,8 +33628,8 @@ function createHarnessMcpServer(dependencies = {}) {
   });
   server.registerTool("harness_diagnose", {
     title: "Inspect a Terminal ACP Issue",
-    description: "Return fixed diagnostic codes for this connection\u2019s exact terminal run and private diagnosisKey. No history, retries or publication.",
-    inputSchema: external_exports.object({ runId: runIdSchema, diagnosisKey: external_exports.string().uuid() }).strict(),
+    description: "Return fixed diagnostic codes for one terminal run via its diagnosisKey.",
+    inputSchema: external_exports.object({ runId: runIdSchema(), diagnosisKey: external_exports.string().uuid() }).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   }, async ({ runId, diagnosisKey }) => {
     const diagnosis = diagnoses.lookup(runId, diagnosisKey);
@@ -33591,10 +33639,10 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_status",
     {
       title: "Inspect Harness Run Status",
-      description: "Fetch details for a single harness run by runId, or list recent harness runs.",
+      description: "Inspect one run by runId or list recent harness runs.",
       inputSchema: {
-        runId: external_exports.string().optional().describe("Specific run ID to inspect. Omit to list recent runs."),
-        limit: external_exports.number().int().min(1).max(100).default(10).describe("Maximum number of recent runs to return when runId is omitted (default: 10).")
+        runId: external_exports.string().optional(),
+        limit: external_exports.number().int().min(1).max(100).default(10)
       },
       annotations: {
         readOnlyHint: true,
@@ -33631,32 +33679,33 @@ function createHarnessMcpServer(dependencies = {}) {
       return jsonContent({
         count: runs.length,
         storeDir: runStore.baseDir,
-        runs: runs.map((r) => ({
-          runId: r.runId,
-          protocol: r.protocol ?? null,
-          agentSessionId: r.agentSessionId ?? null,
-          spaceId: r.spaceId ?? null,
-          provider: r.provider,
-          requestedModel: r.requestedModel ?? null,
-          requestedEffort: r.requestedEffort ?? null,
-          model: r.model ?? null,
-          effort: r.effort ?? null,
-          mode: r.mode ?? null,
-          status: r.status,
-          permissionDiagnostics: r.permissionDiagnostics,
-          runSignals: r.runSignals,
-          conversationId: r.conversationId ?? null,
-          cwd: r.cwd,
-          startedAt: r.startedAt,
-          finishedAt: r.finishedAt ?? null,
-          durationMs: r.durationMs ?? null,
-          taskId: r.taskId ?? null,
-          policyViolation: Boolean(r.policyViolation),
-          recordedBlockedGitAttempts: r.gitAudit?.blockedGitCommands?.length ?? null,
-          warnings: runWarnings(r.provider),
-          changedFilesCount: r.changesVerified ? r.gitAudit?.changedFiles.length ?? 0 : null,
-          logPath: r.logPath
-        }))
+        runs: runs.map((r) => {
+          const warnings = runWarnings(r.provider);
+          return {
+            runId: r.runId,
+            ...r.protocol !== "acp" && { protocol: r.protocol ?? null },
+            ...r.agentSessionId != null && { agentSessionId: r.agentSessionId },
+            ...r.spaceId != null && { spaceId: r.spaceId },
+            provider: r.provider,
+            ...r.requestedModel != null && { requestedModel: r.requestedModel },
+            ...r.requestedEffort != null && { requestedEffort: r.requestedEffort },
+            ...r.model != null && { model: r.model },
+            ...r.effort != null && { effort: r.effort },
+            ...r.mode != null && { mode: r.mode },
+            status: r.status,
+            ...r.permissionDiagnostics?.length && { permissionDiagnostics: r.permissionDiagnostics },
+            ...r.runSignals?.length && { runSignals: r.runSignals },
+            ...r.conversationId != null && { conversationId: r.conversationId },
+            cwd: r.cwd,
+            startedAt: r.startedAt,
+            ...r.durationMs != null ? { durationMs: r.durationMs } : r.finishedAt != null ? { finishedAt: r.finishedAt } : {},
+            ...r.taskId != null && { taskId: r.taskId },
+            ...r.policyViolation && { policyViolation: true },
+            recordedBlockedGitAttempts: r.gitAudit?.blockedGitCommands?.length ?? null,
+            ...warnings.length > 0 && { warnings },
+            ...r.changesVerified && { changedFilesCount: r.gitAudit?.changedFiles.length ?? 0 }
+          };
+        })
       });
     }
   );
@@ -33664,12 +33713,12 @@ function createHarnessMcpServer(dependencies = {}) {
     "harness_audit_git",
     {
       title: "Audit Git State & Attribution",
-      description: "Verify repository readiness for a Droid SSH-signed commit: check working-tree diff, scan recent commits for third-party attribution, and optionally validate a candidate commit message or git commit command.",
+      description: "Audit Git diff, attribution, and optional commit message/command for a clean Droid SSH-signed commit.",
       inputSchema: {
-        cwd: external_exports.string().optional().describe("Absolute repository directory to audit (defaults to current working directory)."),
-        recentCommits: external_exports.number().int().min(0).max(50).default(5).describe("Number of recent commits to scan for forbidden third-party attribution (default: 5)."),
-        commitMessage: external_exports.string().optional().describe("Optional candidate commit message to scan for forbidden third-party attribution."),
-        commitCommand: external_exports.string().optional().describe("Optional candidate git commit shell command to validate against attribution, identity-override, signing, and hook-bypass rules.")
+        cwd: external_exports.string().optional(),
+        recentCommits: external_exports.number().int().min(0).max(50).default(5),
+        commitMessage: external_exports.string().optional(),
+        commitCommand: external_exports.string().optional()
       },
       annotations: {
         readOnlyHint: true,
@@ -33686,14 +33735,30 @@ function createHarnessMcpServer(dependencies = {}) {
       );
       const commitMessageAudit = commitMessage !== void 0 ? (() => {
         const findings = findForbiddenAttribution(commitMessage);
-        return { clean: findings.length === 0, findings };
+        return { clean: findings.length === 0, ...findings.length > 0 ? { findings } : {} };
       })() : void 0;
-      const commitCommandAudit = commitCommand !== void 0 ? validateDroidCommitCommand(commitCommand) : void 0;
+      const commitCommandAudit = commitCommand !== void 0 ? (() => {
+        const v = validateDroidCommitCommand(commitCommand);
+        return {
+          isGitCommit: v.isGitCommit,
+          allowed: v.allowed,
+          ...v.violations.length > 0 ? { violations: v.violations } : {}
+        };
+      })() : void 0;
       const allChecksPassed = repoAudit.recentCommitFindings.length === 0 && (commitMessageAudit?.clean ?? true) && (commitCommandAudit?.allowed ?? true);
+      const { repoRoot, stagedFiles, unstagedFiles, untrackedFiles, diffStat, recentCommitFindings, ...compactRepoAudit } = repoAudit;
       return jsonContent({
         cwd: resolvedCwd,
         allChecksPassed,
-        repoAudit,
+        repoAudit: {
+          ...compactRepoAudit,
+          ...repoRoot && repoRoot !== resolvedCwd ? { repoRoot } : {},
+          ...stagedFiles.length > 0 ? { stagedFiles } : {},
+          ...unstagedFiles.length > 0 ? { unstagedFiles } : {},
+          ...untrackedFiles.length > 0 ? { untrackedFiles } : {},
+          ...diffStat ? { diffStat } : {},
+          ...recentCommitFindings.length > 0 ? { recentCommitFindings } : {}
+        },
         ...commitMessageAudit ? { commitMessageAudit } : {},
         ...commitCommandAudit ? { commitCommandAudit } : {}
       });

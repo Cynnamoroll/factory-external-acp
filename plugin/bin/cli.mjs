@@ -4617,7 +4617,7 @@ import { promisify as promisify2 } from "node:util";
 function parseAgyModelsOutput(output) {
   const models = [];
   for (const rawLine of output.split(/\r?\n/)) {
-    const raw = rawLine.trim();
+    const raw = rawLine.replace(ANSI_ESCAPE, "").trim();
     if (/^(fetching|loading)\b/i.test(raw)) continue;
     const match = /^(\S+)\t(.+)$/.exec(raw);
     if (match) {
@@ -4627,12 +4627,13 @@ function parseAgyModelsOutput(output) {
   }
   return models;
 }
-var discover, AntigravityAdapter;
+var discover, ANSI_ESCAPE, AntigravityAdapter;
 var init_antigravity = __esm({
   "src/adapters/antigravity.ts"() {
     "use strict";
     init_versions();
     discover = promisify2(execFile3);
+    ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
     AntigravityAdapter = class {
       id = "antigravity";
       displayName = "Antigravity";
@@ -12880,6 +12881,7 @@ var init_rpc = __esm({
         const consume = async () => {
           for await (const line of lines) {
             if (this.stopped) break;
+            if (!line.trim()) continue;
             this.receive(fields(JSON.parse(line)));
           }
         };
@@ -13160,7 +13162,7 @@ function connectCodex(app, child, cwd, path, onDrift) {
   });
   return app.connect(bridge);
 }
-var approvals, AnswerBoundary, Turn;
+var approvals, AnswerBoundary, MAX_EARLY_NOTIFICATIONS, Turn;
 var init_codex = __esm({
   "src/codex/index.ts"() {
     "use strict";
@@ -13212,6 +13214,7 @@ var init_codex = __esm({
         if (!this.ambiguous && this.offset) return { "factory/codexFinal": { offset: this.offset, length: this.length } };
       }
     };
+    MAX_EARLY_NOTIFICATIONS = 256;
     Turn = class {
       constructor(server, client, sessionId, cwd) {
         this.server = server;
@@ -13225,6 +13228,7 @@ var init_codex = __esm({
       cwd;
       answer = new AnswerBoundary();
       id;
+      early = [];
       cancelled = false;
       finished = false;
       denied = /* @__PURE__ */ new Set();
@@ -13252,6 +13256,9 @@ var init_codex = __esm({
           }
         }).then((reply) => {
           this.id = identifier(fields(reply.turn).id);
+          const queued = this.early;
+          this.early = [];
+          for (const frame of queued) this.notify(frame.method, frame.params);
           if (this.cancelled) this.sendInterrupt();
         }).catch(() => this.fail());
         return this.result;
@@ -13279,7 +13286,11 @@ var init_codex = __esm({
         })).catch(() => this.fail());
       }
       notify(method, params) {
-        if (this.finished || params.threadId !== this.sessionId || !this.id) return;
+        if (this.finished || params.threadId !== this.sessionId) return;
+        if (!this.id) {
+          if (this.early.length < MAX_EARLY_NOTIFICATIONS) this.early.push({ method, params });
+          return;
+        }
         if (method === "turn/completed") {
           const turn = fields(params.turn);
           if (turn.id !== this.id) return;
@@ -13378,7 +13389,7 @@ import { execFile as execFile4 } from "node:child_process";
 import { promisify as promisify3 } from "node:util";
 function parseGrokModelsOutput(output) {
   const models = [];
-  const lines = output.split(/\r?\n/);
+  const lines = output.replace(ANSI_ESCAPE2, "").split(/\r?\n/);
   const heading = lines.findIndex((line) => line.trim() === "Available models:");
   if (heading < 0) return models;
   for (const line of lines.slice(heading + 1)) {
@@ -13387,12 +13398,13 @@ function parseGrokModelsOutput(output) {
   }
   return models;
 }
-var exec2, GrokAdapter;
+var exec2, ANSI_ESCAPE2, GrokAdapter;
 var init_grok = __esm({
   "src/adapters/grok.ts"() {
     "use strict";
     init_versions();
     exec2 = promisify3(execFile4);
+    ANSI_ESCAPE2 = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
     GrokAdapter = class {
       id = "grok";
       displayName = "Grok Build CLI";
@@ -14237,6 +14249,9 @@ async function configure(provider, agent, sessionId, config2, options, signal) {
     if (setting.currentValue !== value) {
       signal.throwIfAborted();
       const reply = await agent.request("session/set_config_option", { sessionId, configId: setting.id, value });
+      if (!Array.isArray(reply?.configOptions)) {
+        throw new TurnError(`The ACP server did not apply the requested ${id}.`);
+      }
       config2 = reply.configOptions;
       if (current(config2, id) !== value) throw new TurnError(`The ACP server did not apply the requested ${id}.`);
     }
@@ -14355,7 +14370,21 @@ async function session(agent, options, events, signal) {
     config2 = created.configOptions ?? [];
   } else {
     const resume = { ...params, sessionId };
-    const restored = caps?.sessionCapabilities?.resume ? await agent.request("session/resume", resume) : caps?.loadSession ? await agent.request("session/load", { ...params, sessionId }) : void 0;
+    let restored;
+    if (caps?.sessionCapabilities?.resume) {
+      try {
+        restored = await agent.request("session/resume", resume);
+      } catch (err) {
+        if (err instanceof RequestError && err.code === -32601 && caps?.loadSession) {
+          signal.throwIfAborted();
+          restored = await agent.request("session/load", { ...params, sessionId });
+        } else {
+          throw err;
+        }
+      }
+    } else if (caps?.loadSession) {
+      restored = await agent.request("session/load", { ...params, sessionId });
+    }
     if (!restored || "sessionId" in restored && restored.sessionId !== sessionId) {
       throw new TurnError("Cannot restore this ACP session. Start a new conversation explicitly.");
     }
@@ -14575,6 +14604,10 @@ async function runAcpTurn(adapter, options, onEvent) {
       result.status = "auth_required";
       result.authRequired = true;
       result.error = `${adapter.displayName} requires an existing authorized CLI session.`;
+    } else if (error2 instanceof RequestError && error2.code === -32602) {
+      result.error = `${adapter.displayName} rejected the ACP request parameters. Review settings and partial work.`;
+    } else if (error2 instanceof RequestError && error2.code === -32601) {
+      result.error = `${adapter.displayName} does not support the required ACP method.`;
     } else if (error2 instanceof TurnError) {
       result.error = error2.message;
     } else if (options.conversationId && !result.conversationId) {
@@ -14702,7 +14735,7 @@ function approvalRestrictions(provider) {
   if (provider !== "codex") return;
   return {
     approvalPolicy: "no-escalation",
-    permissionNotice: "Requires workspace-write with sandbox networking disabled. Workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
+    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
   };
 }
 async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd()) {
@@ -16540,9 +16573,9 @@ var routeRequest = external_exports.object({
   action: external_exports.enum(["set", "show", "clear", "resolve"]),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  workstreamTaskId: bindingId.optional().describe("Resolve only: issue a single-use handoff for this existing task."),
+  workstreamTaskId: bindingId.optional().describe("Resolve: bind handoff."),
   provider: providerId.optional(),
-  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional().describe('Exact advertised model or unambiguous shorthand, e.g. "neon high". Required for set.'),
+  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional(),
   effort: effortId.optional()
 }).strict();
 var RouteError = class extends Error {
@@ -17884,12 +17917,22 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe,
   }) : void 0;
   return { target, sync, agentLabel: adapter.agentLabel, previousBinding };
 }
-var CODEX_LOG_WARNING = "The Codex sandbox can prevent the Git guard from writing its temporary log. An empty log is inconclusive about attempted or blocked Git commands.";
+var CODEX_LOG_WARNING = "Codex sandbox may block the temporary guard log; an empty log is inconclusive.";
 function runWarnings(provider, warnings = []) {
   return provider === "codex" && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
 }
-function publicAudit(audit) {
-  return { ...audit, recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null };
+function publicAudit(audit, cwd) {
+  const { diffStat, unauthorizedCommits, dirtyBefore, repoRoot, headBefore, headAfter, ...rest } = audit;
+  const showHeads = audit.headChanged || audit.policyViolation;
+  return {
+    ...rest,
+    ...repoRoot && repoRoot !== cwd ? { repoRoot } : {},
+    ...showHeads ? { headBefore, headAfter } : {},
+    ...dirtyBefore ? { dirtyBefore: true } : {},
+    ...diffStat ? { diffStat } : {},
+    ...unauthorizedCommits?.length ? { unauthorizedCommits } : {},
+    recordedBlockedGitAttempts: audit.blockedGitCommands?.length ?? null
+  };
 }
 function publicRecord(record2) {
   if (!record2.protocol) {
@@ -17907,7 +17950,7 @@ function publicRecord(record2) {
       nextStep: "Legacy logs preserved. Start a new ACP conversation explicitly."
     };
   }
-  const { ownerPid, prompt, response, initialSettings, selection: selection2, ...summary } = record2;
+  const { ownerPid, prompt, response, initialSettings, selection: selection2, finishedAt, policyViolation, sandbox, ...summary } = record2;
   const deniedActions = Array.isArray(summary.deniedActions) ? summary.deniedActions.map(({ action, reason, check: check2, editShape }) => {
     const safeReason = isPermissionDenialReason(reason) ? reason : void 0;
     const detail = permissionDenialDetailOf(
@@ -17922,11 +17965,15 @@ function publicRecord(record2) {
       ...detail
     };
   }) : void 0;
+  const warnings = runWarnings(record2.provider, record2.warnings);
   return {
     ...summary,
+    ...sandbox ? { sandbox: true } : {},
+    ...policyViolation ? { policyViolation: true } : {},
+    ...finishedAt && summary.durationMs == null ? { finishedAt } : {},
     ...deniedActions !== void 0 && { deniedActions },
-    warnings: runWarnings(record2.provider, record2.warnings),
-    gitAudit: record2.gitAudit && publicAudit(record2.gitAudit)
+    ...warnings.length > 0 && { warnings },
+    ...record2.gitAudit && { gitAudit: publicAudit(record2.gitAudit, record2.cwd) }
   };
 }
 

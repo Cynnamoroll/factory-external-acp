@@ -11,9 +11,11 @@ export interface GrokAdapterOptions {
   killGraceMs?: number;
 }
 
+const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+
 export function parseGrokModelsOutput(output: string): HarnessModelInfo[] {
   const models: HarnessModelInfo[] = [];
-  const lines = output.split(/\r?\n/);
+  const lines = output.replace(ANSI_ESCAPE, '').split(/\r?\n/);
   const heading = lines.findIndex(line => line.trim() === 'Available models:');
   if (heading < 0) return models;
   for (const line of lines.slice(heading + 1)) {

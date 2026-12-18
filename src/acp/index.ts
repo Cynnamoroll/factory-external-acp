@@ -98,9 +98,21 @@ async function session(
     config = created.configOptions ?? [];
   } else {
     const resume: ResumeSessionRequest = { ...params, sessionId };
-    const restored = caps?.sessionCapabilities?.resume
-      ? await agent.request('session/resume', resume)
-      : caps?.loadSession ? await agent.request('session/load', { ...params, sessionId }) : undefined;
+    let restored;
+    if (caps?.sessionCapabilities?.resume) {
+      try {
+        restored = await agent.request('session/resume', resume);
+      } catch (err) {
+        if (err instanceof RequestError && err.code === -32601 && caps?.loadSession) {
+          signal.throwIfAborted();
+          restored = await agent.request('session/load', { ...params, sessionId });
+        } else {
+          throw err;
+        }
+      }
+    } else if (caps?.loadSession) {
+      restored = await agent.request('session/load', { ...params, sessionId });
+    }
     if (!restored || ('sessionId' in restored && restored.sessionId !== sessionId)) {
       throw new TurnError('Cannot restore this ACP session. Start a new conversation explicitly.');
     }
@@ -320,6 +332,10 @@ export async function runAcpTurn(
       result.status = 'auth_required';
       result.authRequired = true;
       result.error = `${adapter.displayName} requires an existing authorized CLI session.`;
+    } else if (error instanceof RequestError && error.code === -32602) {
+      result.error = `${adapter.displayName} rejected the ACP request parameters. Review settings and partial work.`;
+    } else if (error instanceof RequestError && error.code === -32601) {
+      result.error = `${adapter.displayName} does not support the required ACP method.`;
     } else if (error instanceof TurnError) {
       result.error = error.message;
     } else if (options.conversationId && !result.conversationId) {

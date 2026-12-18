@@ -273,11 +273,11 @@ export class Turn<T> {
       ...(pending && !pending.reviewId && { permission: { ...pending.action, paths: [...pending.action.paths] } }),
       nextStep: pending?.reviewId
         ? this.options.directReview
-          ? 'Inspect this reviewId with harness_permissions using your own agentSessionId, decide once, then use harness_wait.'
-          : 'Notify the orchestrator once with the task and reviewId only. Use harness_wait while awaiting the decision.'
+          ? 'Use harness_permissions (inspect, then decide once) with your own agentSessionId, then harness_wait.'
+          : 'Send task and reviewId to orchestrator; poll harness_wait.'
         : pending
-          ? 'Ask the user about this exact action and workspace. Use harness_decide once with the returned IDs. Deny if unanswered or unclear.'
-          : 'Call harness_wait for this runId until the final result. Use harness_cancel to stop.',
+          ? 'Ask user, then call harness_decide once with IDs, or deny.'
+          : 'Poll harness_wait; harness_cancel to stop.',
     };
   }
 

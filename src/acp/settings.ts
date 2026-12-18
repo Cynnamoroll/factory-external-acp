@@ -104,6 +104,9 @@ export async function configure(
     if (setting.currentValue !== value) {
       signal.throwIfAborted();
       const reply = await agent.request('session/set_config_option', { sessionId, configId: setting.id, value });
+      if (!Array.isArray(reply?.configOptions)) {
+        throw new TurnError(`The ACP server did not apply the requested ${id}.`);
+      }
       config = reply.configOptions;
       if (current(config, id) !== value) throw new TurnError(`The ACP server did not apply the requested ${id}.`);
     }

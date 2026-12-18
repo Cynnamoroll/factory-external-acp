@@ -41,6 +41,7 @@ export class AppServer {
     const consume = async () => {
       for await (const line of lines) {
         if (this.stopped) break;
+        if (!line.trim()) continue;
         this.receive(fields(JSON.parse(line)));
       }
     };

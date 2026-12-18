@@ -4081,9 +4081,9 @@ var routeRequest = external_exports.object({
   action: external_exports.enum(["set", "show", "clear", "resolve"]),
   workstreamSpaceId: bindingId,
   orchestratorSessionId: bindingId,
-  workstreamTaskId: bindingId.optional().describe("Resolve only: issue a single-use handoff for this existing task."),
+  workstreamTaskId: bindingId.optional().describe("Resolve: bind handoff."),
   provider: providerId.optional(),
-  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional().describe('Exact advertised model or unambiguous shorthand, e.g. "neon high". Required for set.'),
+  model: external_exports.string().trim().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:_ ·()-]*$/).optional(),
   effort: effortId.optional()
 }).strict();
 var RouteError = class extends Error {
@@ -4103,9 +4103,9 @@ var operation = external_exports.discriminatedUnion("action", [
 var switchInput = external_exports.object({
   action: external_exports.enum(["show", "set", "clear"]),
   ...linked,
-  model: external_exports.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional().describe("Set only: advertised model or unambiguous shorthand on the existing provider."),
-  effort: effortId.optional().describe("Set only: change effort alone or with the model."),
-  expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("Required for set and clear. Copy the latest revision from show.")
+  model: external_exports.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9./:_ ·()-]*$/).optional(),
+  effort: effortId.optional(),
+  expectedRevision: external_exports.string().regex(/^[0-9a-f]{64}$/).optional().describe("From show (set/clear).")
 }).strict();
 var switchRequest = switchInput.superRefine((request, ctx) => {
   if (request.action === "set" !== (request.model !== void 0 || request.effort !== void 0)) {
@@ -4234,11 +4234,7 @@ async function readSessionRoute(sessionId, baseDir = process.env.DROID_PLUGIN_DA
 }
 
 // src/hooks/route-context.ts
-var reminder = [
-  "Before a new coding handoff, even without a harness name, use the external-harness skill.",
-  "Verify the saved default with harness_route for this orchestrator and current Workstream. Resolve before naming the task and again with its task ID before starting one labeled orchestrator-owned conversation.",
-  "Respect one-off overrides, keep existing conversations pinned, and never silently fall back."
-].join(" ");
+var reminder = "Load external-harness and check harness_route for this current Workstream before coding.";
 async function hookInput(limit) {
   let input = "";
   for await (const chunk of process.stdin.setEncoding("utf8")) {
