@@ -4617,7 +4617,7 @@ import { promisify as promisify2 } from "node:util";
 function parseAgyModelsOutput(output) {
   const models = [];
   for (const rawLine of output.split(/\r?\n/)) {
-    const raw = rawLine.trim();
+    const raw = rawLine.replace(ANSI_ESCAPE, "").trim();
     if (/^(fetching|loading)\b/i.test(raw)) continue;
     const match = /^(\S+)\t(.+)$/.exec(raw);
     if (match) {
@@ -4627,12 +4627,13 @@ function parseAgyModelsOutput(output) {
   }
   return models;
 }
-var discover, AntigravityAdapter;
+var discover, ANSI_ESCAPE, AntigravityAdapter;
 var init_antigravity = __esm({
   "src/adapters/antigravity.ts"() {
     "use strict";
     init_versions();
     discover = promisify2(execFile3);
+    ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
     AntigravityAdapter = class {
       id = "antigravity";
       displayName = "Antigravity";
@@ -13388,7 +13389,7 @@ import { execFile as execFile4 } from "node:child_process";
 import { promisify as promisify3 } from "node:util";
 function parseGrokModelsOutput(output) {
   const models = [];
-  const lines = output.split(/\r?\n/);
+  const lines = output.replace(ANSI_ESCAPE2, "").split(/\r?\n/);
   const heading = lines.findIndex((line) => line.trim() === "Available models:");
   if (heading < 0) return models;
   for (const line of lines.slice(heading + 1)) {
@@ -13397,12 +13398,13 @@ function parseGrokModelsOutput(output) {
   }
   return models;
 }
-var exec2, GrokAdapter;
+var exec2, ANSI_ESCAPE2, GrokAdapter;
 var init_grok = __esm({
   "src/adapters/grok.ts"() {
     "use strict";
     init_versions();
     exec2 = promisify3(execFile4);
+    ANSI_ESCAPE2 = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
     GrokAdapter = class {
       id = "grok";
       displayName = "Grok Build CLI";

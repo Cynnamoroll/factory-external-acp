@@ -11,10 +11,12 @@ export interface AntigravityAdapterOptions {
   killGraceMs?: number;
 }
 
+const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+
 export function parseAgyModelsOutput(output: string): HarnessModelInfo[] {
   const models: HarnessModelInfo[] = [];
   for (const rawLine of output.split(/\r?\n/)) {
-    const raw = rawLine.trim();
+    const raw = rawLine.replace(ANSI_ESCAPE, '').trim();
     if (/^(fetching|loading)\b/i.test(raw)) continue;
     const match = /^(\S+)\t(.+)$/.exec(raw);
     if (match) {
