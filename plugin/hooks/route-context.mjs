@@ -4234,11 +4234,7 @@ async function readSessionRoute(sessionId, baseDir = process.env.DROID_PLUGIN_DA
 }
 
 // src/hooks/route-context.ts
-var reminder = [
-  "Before a new coding handoff, even without a harness name, use the external-harness skill.",
-  "Verify the saved default with harness_route for this orchestrator and current Workstream. Resolve before naming the task and again with its task ID before starting one labeled orchestrator-owned conversation.",
-  "Respect one-off overrides, keep existing conversations pinned, and never silently fall back."
-].join(" ");
+var reminder = "Before new coding handoffs, load external-harness and check harness_route for this current Workstream (resolve pre-task and with taskId; keep existing threads pinned).";
 async function hookInput(limit) {
   let input = "";
   for await (const chunk of process.stdin.setEncoding("utf8")) {
