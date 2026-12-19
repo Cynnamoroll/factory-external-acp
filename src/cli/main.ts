@@ -33,6 +33,7 @@ export interface CliDependencies {
   spaceOptions?: SpaceClientOptions;
   signal?: AbortSignal;
   probe?: InstallationProbe;
+  factoryHome?: string;
 }
 
 const DEFAULT_IO: CliIO = {
@@ -83,6 +84,8 @@ Run / Continue Options:
   --add-dir <dir>                 Request an additional directory if supported (repeatable)
   --timeout <seconds>             Timeout in seconds
   --sandbox[=true|false]          Request a supported CLI sandbox. Omit to inherit. No downgrades.
+  --skill <name>                  Forward an installed Factory skill for this turn (repeatable)
+  --no-skills                     Disable automatic acp-default Factory skill forwarding
   --space-id <id>                 Explicit Workstream space ID
   --task-id <id>                  Workstream task ID to attach run status/logs to
   --create-task                   Auto-create a new Workstream task in the active space
@@ -120,6 +123,7 @@ const VALUE_FLAGS = new Set([
   '--add-dir',
   '--timeout',
   '--json-schema',
+  '--skill',
   '--space-id',
   '--task-id',
   '--task-title',
@@ -130,7 +134,7 @@ const VALUE_FLAGS = new Set([
   '--message',
   '--command',
 ]);
-const BOOLEAN_FLAGS = new Set(['-h', '--help', '--json', '--create-task']);
+const BOOLEAN_FLAGS = new Set(['-h', '--help', '--json', '--create-task', '--no-skills']);
 
 function parseArgs(args: readonly string[]): ParsedArgs {
   const flags = new Map<string, string[]>();
@@ -145,7 +149,7 @@ function parseArgs(args: readonly string[]): ParsedArgs {
     }
     if (!value.trim()) throw new Error(`Flag '${key}' requires a value.`);
     const list = flags.get(key) ?? [];
-    if (key !== '--add-dir' && list.length) throw new Error(`Duplicate flag '${key}'.`);
+    if (key !== '--add-dir' && key !== '--skill' && list.length) throw new Error(`Duplicate flag '${key}'.`);
     list.push(value);
     flags.set(key, list);
   };
@@ -331,6 +335,8 @@ export async function runCli(
         timeoutRaw !== undefined ? Number(timeoutRaw) : undefined;
       const jsonSchema = getLastFlag(parsed, '--json-schema');
       const sandbox = parsed.flags.has('--sandbox') ? getLastFlag(parsed, '--sandbox') === 'true' : undefined;
+      const skillFlags = parsed.flags.get('--skill');
+      const noSkills = parsed.booleans.has('--no-skills');
       const spaceId = getLastFlag(parsed, '--space-id');
       const taskId = getLastFlag(parsed, '--task-id');
       const createTask = parsed.booleans.has('--create-task');
@@ -353,6 +359,12 @@ export async function runCli(
         io.stderr(`Error: invalid --timeout value '${timeoutRaw}'.\n`);
         return 2;
       }
+
+      if (noSkills && skillFlags?.length) {
+        io.stderr('Error: Cannot combine --no-skills with --skill.\n');
+        return 2;
+      }
+      const skills = noSkills ? [] : skillFlags;
 
       const { target, sync, agentLabel } = await prepareDelegation({
         provider, prompt, cwd, conversationId, model, effort, mode, jsonSchema, addDirs, sandbox,
@@ -377,12 +389,14 @@ export async function runCli(
           addDirs,
           timeoutSeconds,
           sandbox,
+          skills,
           signal: deps.signal,
         },
         {
           registry,
           runStore,
           taskSync: sync?.hooks,
+          factoryHome: deps.factoryHome,
         },
       );
 

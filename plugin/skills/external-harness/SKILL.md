@@ -85,7 +85,7 @@ Interactive owner only: follow `${DROID_PLUGIN_ROOT}/skills/external-harness/con
 3. For follow-ups: wait until terminal, recheck `harness_list`, verify `harness_status({runId})` (`conversationId`, `provider`, `cwd`, `spaceId`, `taskId`, `agentSessionId`).
 4. Use `harness_continue` with identical `conversationId`, `provider`, `cwd`, `workstreamSpaceId`, `workstreamTaskId`, `agentSessionId` and new prompt. Do not send `handoff`, `model` or `effort`. Pending switches require fresh owner verification and apply on the same session before sending work (retained on later turns; else keeps last verified settings). Preserve `mode`, `sandbox` (repeat `sandbox: true`) and `addDirs`. Stop on mismatch or reported drift; Preserve prior logs.
 
-Pass `model`/`effort` via MCP only; a model-only request needs no effort selector. Use Codex `supportedEfforts` (`defaultEffort` isn't a request). Report requested and confirmed (`requestedModel`, `requestedEffort`; `model` and `effort` for confirmed values) separately.
+Pass `model`/`effort` via MCP only; a model-only request needs no effort selector. Use Codex `supportedEfforts` (`defaultEffort` isn't a request). Report requested and confirmed (`requestedModel`, `requestedEffort`; `model` and `effort` for confirmed values) separately. `harness_run` automatically forwards installed Factory skills marked `acp-default: true` on turn 1; pass `skills: ["<name>", ...]` to forward specific installed Factory skills on demand (or `skills: []` to opt out).
 
 ## Handle each response
 

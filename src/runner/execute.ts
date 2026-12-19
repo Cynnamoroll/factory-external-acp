@@ -16,6 +16,7 @@ import {
 } from '../git-guard/audit.js';
 import { withGitGuard, type BlockedGitAttempt, type GitGuardOptions } from '../git-guard/shim.js';
 import { readSwitchPending } from '../routing/switch-store.js';
+import { resolveTurnSkills, type ResolvedTurnSkills } from '../skills/index.js';
 import { snapshotChanges, summarizeChanges } from './changes.js';
 import { gitChange, summarizeAudit, summarizeEvent, summarizeTool } from './progress.js';
 import { RunStore, type RunRecord, type StoredRunStatus, type SwitchHooks } from './run-store.js';
@@ -77,6 +78,7 @@ export interface HarnessExecutionRequest {
   timeoutSeconds?: number;
   jsonSchema?: string | Record<string, unknown>;
   sandbox?: boolean;
+  skills?: string[];
   dangerouslySkipPermissions?: boolean;
   extraEnv?: Record<string, string | undefined>;
   signal?: AbortSignal;
@@ -97,6 +99,7 @@ export interface RunnerDependencies {
   gitGuardOptions?: GitGuardOptions;
   runIdGenerator?: () => string;
   switches?: SwitchHooks;
+  factoryHome?: string;
 }
 
 export interface RunnerExecutionResult {
@@ -108,8 +111,10 @@ export interface RunnerExecutionResult {
   logPath: string;
 }
 
-export function wrapEditOnlyPrompt(prompt: string): string {
-  return `${EDIT_ONLY_PROMPT_PREFIX}\n\n${prompt}`;
+export function wrapEditOnlyPrompt(prompt: string, skillsBlock?: string): string {
+  return skillsBlock
+    ? `${EDIT_ONLY_PROMPT_PREFIX}\n\n${skillsBlock}\n\n${prompt}`
+    : `${EDIT_ONLY_PROMPT_PREFIX}\n\n${prompt}`;
 }
 
 function buildGuardedExtraEnv(
@@ -203,6 +208,12 @@ export async function executeHarnessRun(
   }
 
   const { conversationId } = request;
+  const resolvedSkills = await resolveTurnSkills({
+    cwd,
+    requestedSkills: request.skills,
+    isContinuation: conversationId !== undefined,
+    factoryHome: deps.factoryHome,
+  });
   const release = conversationId
     ? await runStore.claimConversation(provider, conversationId)
     : undefined;
@@ -219,7 +230,7 @@ export async function executeHarnessRun(
       taskId: request.taskId ?? prior?.taskId,
       spaceId: request.spaceId ?? prior?.spaceId,
       agentSessionId: request.agentSessionId ?? prior?.agentSessionId,
-    }, { ...deps, registry, runStore }, adapter.agentLabel, continuation);
+    }, { ...deps, registry, runStore }, adapter.agentLabel, resolvedSkills, continuation);
   } finally {
     await release?.();
   }
@@ -229,6 +240,7 @@ async function runTurn(
   request: HarnessExecutionRequest,
   deps: RunnerDependencies & { registry: HarnessRegistry; runStore: RunStore },
   agentLabel: string,
+  resolvedSkills: ResolvedTurnSkills,
   continuation?: Awaited<ReturnType<typeof prepareContinuation>>,
 ): Promise<RunnerExecutionResult> {
   const { registry, runStore, taskSync } = deps;
@@ -256,6 +268,7 @@ async function runTurn(
     status: 'running',
     startedAt: new Date(startedMs).toISOString(),
     toolCalls: [],
+    ...(resolvedSkills.appliedSkills.length > 0 && { appliedSkills: resolvedSkills.appliedSkills }),
     taskId: ctx.taskId,
     spaceId: ctx.spaceId,
     agentSessionId: ctx.agentSessionId,
@@ -398,7 +411,7 @@ async function runTurn(
       try {
         signal?.throwIfAborted();
         return await registry.run(provider, {
-          prompt: wrapEditOnlyPrompt(request.prompt),
+          prompt: wrapEditOnlyPrompt(request.prompt, resolvedSkills.block),
           cwd, model, effort, mode, signal, onPermission, beforePrompt, extraEnv,
           allowShell: request.allowShell,
           conversationId: request.conversationId,
