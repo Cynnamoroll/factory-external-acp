@@ -62,6 +62,7 @@ export interface RunRecord {
   permissionDiagnostics?: PermissionDiagnostic[];
   runSignals?: RunSignal[];
   warnings?: string[];
+  appliedSkills?: string[];
   gitAudit?: GitPostRunAudit;
   response?: string;
   error?: string;

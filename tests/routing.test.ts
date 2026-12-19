@@ -228,6 +228,7 @@ async function fixture(t: TestContext, requestPermission = false) {
   async function connect(sessionId?: string) {
     const server = createHarnessMcpServer({
       registry, runStore,
+      factoryHome: join(root, 'factory'),
       spaceOptions: sessionId ? { ...options, env: { ...env, FACTORY_SESSION_ID: sessionId } } : options,
       probe: async binary => ({ installed: available.has(binary), source: 'path' }),
     });

@@ -58,6 +58,7 @@ export interface HarnessMcpServerDependencies {
   runStore?: RunStore;
   spaceOptions?: SpaceClientOptions;
   probe?: InstallationProbe;
+  factoryHome?: string;
 }
 
 function jsonContent(payload: unknown, isError = false) {
@@ -138,6 +139,7 @@ function buildRunResponsePayload(
     toolCalls: record.toolCalls,
     deniedActions,
     ...(record.runSignals?.length && { runSignals: record.runSignals }),
+    ...(record.appliedSkills?.length && { appliedSkills: record.appliedSkills }),
     ...(warnings.length > 0 && { warnings }),
     ...(adapterResult.structuredOutput != null && { structuredOutput: adapterResult.structuredOutput }),
     changesVerified: record.changesVerified === true,
@@ -163,6 +165,7 @@ const makeRunSharedSchema = () => ({
   timeoutSeconds: z.number().positive().max(2_147_483).optional(),
   jsonSchema: z.union([id(), z.record(z.unknown())]).optional().describe('Unsupported.'),
   sandbox: z.boolean().optional().describe('No downgrades.'),
+  skills: z.array(id()).max(4).optional().describe('Factory skill names to inject; [] disables auto acp-default.'),
   workstreamSpaceId: z.string().trim().min(1).optional(),
   workstreamTaskId: z.string().trim().min(1).optional(),
   createWorkstreamTask: z.boolean().optional(),
@@ -293,6 +296,7 @@ export function createHarnessMcpServer(
             timeoutSeconds: args.timeoutSeconds,
             jsonSchema: args.jsonSchema,
             sandbox: args.sandbox,
+            skills: args.skills,
             signal: turn.controller.signal,
             onEvent: turn.onEvent,
             onPermission: turn.canDecide ? turn.onPermission : undefined,
@@ -304,6 +308,7 @@ export function createHarnessMcpServer(
             taskSync: sync?.hooks,
             requireExistingLink: !!scope,
             runIdGenerator: () => turn.runId,
+            factoryHome: dependencies.factoryHome,
           });
           const failed = ['error', 'auth_required', 'timeout', 'policy_violation'].includes(result.status);
           const terminal = diagnoses.finish(turn.runId, result);
@@ -582,6 +587,7 @@ export function createHarnessMcpServer(
             status: r.status,
             ...(r.permissionDiagnostics?.length && { permissionDiagnostics: r.permissionDiagnostics }),
             ...(r.runSignals?.length && { runSignals: r.runSignals }),
+            ...(r.appliedSkills?.length && { appliedSkills: r.appliedSkills }),
             ...(r.conversationId != null && { conversationId: r.conversationId }),
             cwd: r.cwd,
             startedAt: r.startedAt,

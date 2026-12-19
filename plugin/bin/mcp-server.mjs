@@ -12715,50 +12715,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative3, options, skipNormalization) {
+    function resolveComponent(base, relative4, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse3(serialize(base, options), options);
-        relative3 = parse3(serialize(relative3, options), options);
+        relative4 = parse3(serialize(relative4, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative3.scheme) {
-        target.scheme = relative3.scheme;
-        target.userinfo = relative3.userinfo;
-        target.host = relative3.host;
-        target.port = relative3.port;
-        target.path = removeDotSegments(relative3.path || "");
-        target.query = relative3.query;
+      if (!options.tolerant && relative4.scheme) {
+        target.scheme = relative4.scheme;
+        target.userinfo = relative4.userinfo;
+        target.host = relative4.host;
+        target.port = relative4.port;
+        target.path = removeDotSegments(relative4.path || "");
+        target.query = relative4.query;
       } else {
-        if (relative3.userinfo !== void 0 || relative3.host !== void 0 || relative3.port !== void 0) {
-          target.userinfo = relative3.userinfo;
-          target.host = relative3.host;
-          target.port = relative3.port;
-          target.path = removeDotSegments(relative3.path || "");
-          target.query = relative3.query;
+        if (relative4.userinfo !== void 0 || relative4.host !== void 0 || relative4.port !== void 0) {
+          target.userinfo = relative4.userinfo;
+          target.host = relative4.host;
+          target.port = relative4.port;
+          target.path = removeDotSegments(relative4.path || "");
+          target.query = relative4.query;
         } else {
-          if (!relative3.path) {
+          if (!relative4.path) {
             target.path = base.path;
-            if (relative3.query !== void 0) {
-              target.query = relative3.query;
+            if (relative4.query !== void 0) {
+              target.query = relative4.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative3.path[0] === "/") {
-              target.path = removeDotSegments(relative3.path);
+            if (relative4.path[0] === "/") {
+              target.path = removeDotSegments(relative4.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative3.path;
+                target.path = "/" + relative4.path;
               } else if (!base.path) {
-                target.path = relative3.path;
+                target.path = relative4.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative3.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative4.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative3.query;
+            target.query = relative4.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -12766,7 +12766,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative3.fragment;
+      target.fragment = relative4.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -16185,11 +16185,11 @@ function readValidatedFile(cwd, path2) {
   let fd;
   try {
     fd = openSync(path2, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    const stat = fstatSync(fd, { bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(maxMultiFileBytes)) return;
+    const stat2 = fstatSync(fd, { bigint: true });
+    if (!stat2.isFile() || stat2.nlink !== 1n || stat2.size > BigInt(maxMultiFileBytes)) return;
     const entry = lstatSync(path2, { bigint: true });
-    if (!entry.isFile() || entry.dev !== stat.dev || entry.ino !== stat.ino || entry.nlink !== 1n) return;
-    const size = Number(stat.size);
+    if (!entry.isFile() || entry.dev !== stat2.dev || entry.ino !== stat2.ino || entry.nlink !== 1n) return;
+    const size = Number(stat2.size);
     const buf = Buffer.allocUnsafe(size);
     let offset = 0;
     while (offset < size) {
@@ -16201,7 +16201,7 @@ function readValidatedFile(cwd, path2) {
     if (readSync(fd, probe, 0, 1, null) !== 0) return;
     const fileText = new TextDecoder("utf-8", { fatal: true }).decode(buf);
     const digest4 = createHash("sha256").update(buf).digest("hex");
-    return { fileText, identity: `file:${stat.dev}:${stat.ino}:${digest4}` };
+    return { fileText, identity: `file:${stat2.dev}:${stat2.ino}:${digest4}` };
   } catch {
     return;
   } finally {
@@ -17042,9 +17042,9 @@ function trusted(file, home, cwd) {
     for (const candidate of [file, realpathSync2(file)]) {
       if (!candidate.startsWith(home + sep3)) return false;
       for (let entry = candidate; entry !== dirname(entry); entry = dirname(entry)) {
-        const stat = statSync(entry);
-        if (stat.uid !== uid || stat.mode & 18) return false;
-        if (stat.isDirectory() && (existsSync(join4(entry, ".git")) || entry === cwd && cwd !== home)) return false;
+        const stat2 = statSync(entry);
+        if (stat2.uid !== uid || stat2.mode & 18) return false;
+        if (stat2.isDirectory() && (existsSync(join4(entry, ".git")) || entry === cwd && cwd !== home)) return false;
         if (entry === home) break;
       }
     }
@@ -28620,8 +28620,8 @@ async function proofDirectory(root, create) {
   if (!base.isDirectory() || base.uid !== uid || base.mode & 18) throw new Error();
   const dir = join3(root, "permission-actors");
   if (create) await mkdir(dir, { recursive: true, mode: 448 });
-  const stat = await lstat(dir);
-  if (!stat.isDirectory() || stat.uid !== uid || stat.mode & 63) throw new Error();
+  const stat2 = await lstat(dir);
+  if (!stat2.isDirectory() || stat2.uid !== uid || stat2.mode & 63) throw new Error();
   return dir;
 }
 async function consumeActor(tool, input, baseDir = process.env.FBE_ROUTE_DATA) {
@@ -28632,8 +28632,8 @@ async function consumeActor(tool, input, baseDir = process.env.FBE_ROUTE_DATA) {
     const claimed = `${path2}.${randomUUID2()}`;
     await rename(path2, claimed);
     try {
-      const stat = await lstat(claimed);
-      if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 63 || stat.nlink !== 1 || stat.size > 96) return false;
+      const stat2 = await lstat(claimed);
+      if (!stat2.isFile() || stat2.uid !== process.getuid?.() || stat2.mode & 63 || stat2.nlink !== 1 || stat2.size > 96) return false;
       const proof = await readFile(claimed, "utf8");
       const issued = Number(proof.split(":", 1)[0]);
       const age = Date.now() - issued;
@@ -28677,9 +28677,9 @@ var launcher2 = "/omarchy/agent-accounts/bin/";
 function trustedPackageTool(name) {
   const file = join6(packageBin, name);
   try {
-    const stat = statSync3(file);
+    const stat2 = statSync3(file);
     const target = realpathSync3(file);
-    return stat.isFile() && stat.uid === 0 && !(stat.mode & 18) && (target === file || target === join6("/usr/bin", name));
+    return stat2.isFile() && stat2.uid === 0 && !(stat2.mode & 18) && (target === file || target === join6("/usr/bin", name));
   } catch {
     return false;
   }
@@ -29675,8 +29675,8 @@ async function privateDirectory(root, segments, create = false) {
     for (const segment of ["", ...segments]) {
       path2 = join8(path2, segment);
       if (create && segment) await mkdir2(path2, { recursive: true, mode: 448 });
-      const stat = await lstat2(path2);
-      if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & (segment ? 63 : 18)) {
+      const stat2 = await lstat2(path2);
+      if (!stat2.isDirectory() || stat2.uid !== process.getuid?.() || stat2.mode & (segment ? 63 : 18)) {
         throw storageError();
       }
     }
@@ -29688,8 +29688,8 @@ async function privateDirectory(root, segments, create = false) {
 }
 async function load(path2, schema) {
   try {
-    const stat = await lstat2(path2);
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 63 || stat.size > 2048) throw storageError();
+    const stat2 = await lstat2(path2);
+    if (!stat2.isFile() || stat2.uid !== process.getuid?.() || stat2.mode & 63 || stat2.size > 2048) throw storageError();
     return schema.parse(JSON.parse(await readFile2(path2, "utf8")));
   } catch (error2) {
     if (missing(error2)) return null;
@@ -32094,7 +32094,7 @@ var RunStore = class {
 
 // src/runner/execute.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
-import { realpath as realpath4 } from "node:fs/promises";
+import { realpath as realpath5 } from "node:fs/promises";
 import { delimiter as delimiter6 } from "node:path";
 init_types2();
 
@@ -32180,10 +32180,285 @@ async function writeSwitch(baseDir, target, scope, pending) {
   await save(join13(dir, `${threadKey(target)}.json`), state);
 }
 
+// src/skills/index.ts
+import { readdir as readdir4, readFile as readFile5, realpath as realpath4, stat } from "node:fs/promises";
+import { homedir as homedir3 } from "node:os";
+import { isAbsolute as isAbsolute12, join as join14, relative as relative3 } from "node:path";
+var SKILL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+var MAX_SKILL_BODY_BYTES = 16384;
+var MAX_SKILLS_PER_TURN = 4;
+var MAX_TOTAL_SKILL_BYTES = 32768;
+var MAX_SKILL_FILE_READ_BYTES = 65536;
+var EXCLUDED_SKILLS = /* @__PURE__ */ new Set(["external-harness"]);
+function isSafeSkillName(name) {
+  return SKILL_NAME_RE.test(name);
+}
+function resolveFactoryHome(explicit) {
+  const raw = explicit !== void 0 ? explicit : process.env.FBE_FACTORY_HOME;
+  if (raw !== void 0) {
+    const trimmed = raw.trim();
+    return trimmed && isAbsolute12(trimmed) ? trimmed : null;
+  }
+  const home = homedir3();
+  return home && isAbsolute12(home) ? join14(home, ".factory") : null;
+}
+async function safeRealpath(path2) {
+  try {
+    return await realpath4(path2);
+  } catch {
+    return null;
+  }
+}
+function isContained(rootReal, targetReal) {
+  const rel = relative3(rootReal, targetReal);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute12(rel);
+}
+function unquote(value) {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    if ((first === '"' || first === "'") && trimmed[trimmed.length - 1] === first) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed.replace(/\s+#.*$/, "").trim();
+}
+function parseSkillMarkdown(raw, fallbackName) {
+  const fields3 = {};
+  let bodySource = raw;
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
+  if (fmMatch) {
+    bodySource = raw.slice(fmMatch[0].length);
+    for (const line of fmMatch[1].split(/\r?\n/)) {
+      if (!line || /^\s/.test(line) || line.trimStart().startsWith("#")) continue;
+      const match2 = /^([a-zA-Z0-9_-]+):[ \t]*(.*)$/.exec(line);
+      if (!match2) continue;
+      const key = match2[1];
+      const val = match2[2].trim();
+      if (val && val !== "|" && val !== ">" && val !== "|-" && val !== ">-") {
+        fields3[key] = unquote(val);
+      }
+    }
+  } else {
+    const emptyFm = /^---\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
+    if (emptyFm) bodySource = raw.slice(emptyFm[0].length);
+  }
+  const name = fields3.name || fallbackName;
+  const description = fields3.description || void 0;
+  const acpDefault = fields3["acp-default"]?.toLowerCase() === "true";
+  const disableModelInvocation = fields3["disable-model-invocation"]?.toLowerCase() === "true";
+  return { name, description, acpDefault, disableModelInvocation, body: bodySource.trim() };
+}
+function extractInstallPaths(parsed) {
+  const out = [];
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const obj = node;
+    if (typeof obj.installPath === "string") {
+      out.push(obj.installPath);
+      return;
+    }
+    if (obj.entry && typeof obj.entry === "object") {
+      visit(obj.entry);
+    }
+    if (obj.plugins && typeof obj.plugins === "object" && !Array.isArray(obj.plugins)) {
+      const record2 = obj.plugins;
+      for (const key of Object.keys(record2).sort()) visit(record2[key]);
+    }
+  };
+  visit(parsed);
+  return out;
+}
+async function scanSkillsDir(skillsDir, source, discovered) {
+  const rootReal = await safeRealpath(skillsDir);
+  if (!rootReal) return;
+  let entries;
+  try {
+    entries = (await readdir4(rootReal)).sort((a, b) => a.localeCompare(b));
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (EXCLUDED_SKILLS.has(entry)) continue;
+    const skillDirReal = await safeRealpath(join14(rootReal, entry));
+    if (!skillDirReal || !isContained(rootReal, skillDirReal)) continue;
+    const skillFileReal = await safeRealpath(join14(skillDirReal, "SKILL.md"));
+    if (!skillFileReal || !isContained(skillDirReal, skillFileReal)) continue;
+    let fileSize;
+    try {
+      const info = await stat(skillFileReal);
+      if (!info.isFile()) continue;
+      fileSize = info.size;
+    } catch {
+      continue;
+    }
+    if (fileSize > MAX_SKILL_FILE_READ_BYTES) {
+      if (isSafeSkillName(entry) && !discovered.has(entry)) {
+        discovered.set(entry, {
+          name: entry,
+          acpDefault: false,
+          disableModelInvocation: false,
+          body: "",
+          bodyBytes: fileSize,
+          oversized: true,
+          source
+        });
+      }
+      continue;
+    }
+    let raw;
+    try {
+      raw = await readFile5(skillFileReal, "utf8");
+    } catch {
+      continue;
+    }
+    const parsed = parseSkillMarkdown(raw, entry);
+    if (!isSafeSkillName(parsed.name) || EXCLUDED_SKILLS.has(parsed.name)) continue;
+    if (discovered.has(parsed.name)) continue;
+    const bodyBytes = Buffer.byteLength(parsed.body, "utf8");
+    const oversized = bodyBytes > MAX_SKILL_BODY_BYTES;
+    if (!parsed.body && !oversized) continue;
+    discovered.set(parsed.name, {
+      ...parsed,
+      body: oversized ? "" : parsed.body,
+      bodyBytes,
+      oversized,
+      source
+    });
+  }
+}
+async function collectPluginSkillDirs(factoryHome) {
+  const pluginsRoot = await safeRealpath(join14(factoryHome, "plugins"));
+  if (!pluginsRoot) return [];
+  const installedDir = await safeRealpath(join14(pluginsRoot, "installed_plugins"));
+  if (!installedDir || !isContained(pluginsRoot, installedDir)) return [];
+  let files;
+  try {
+    files = (await readdir4(installedDir)).filter((f) => f.endsWith(".json")).sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const skillDirs = [];
+  for (const file of files) {
+    const fileReal = await safeRealpath(join14(installedDir, file));
+    if (!fileReal || !isContained(installedDir, fileReal)) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(await readFile5(fileReal, "utf8"));
+    } catch {
+      continue;
+    }
+    for (const installPath of extractInstallPaths(parsed)) {
+      if (!isAbsolute12(installPath)) continue;
+      const installReal = await safeRealpath(installPath);
+      if (!installReal || !isContained(pluginsRoot, installReal) || seen.has(installReal)) continue;
+      seen.add(installReal);
+      skillDirs.push(join14(installReal, "skills"));
+    }
+  }
+  return skillDirs;
+}
+async function discoverInstalledSkills(options) {
+  const discovered = /* @__PURE__ */ new Map();
+  if (isAbsolute12(options.cwd)) {
+    await scanSkillsDir(join14(options.cwd, ".factory", "skills"), "project", discovered);
+  }
+  const factoryHome = resolveFactoryHome(options.factoryHome);
+  if (factoryHome) {
+    await scanSkillsDir(join14(factoryHome, "skills"), "user", discovered);
+    for (const pluginSkillsDir of await collectPluginSkillDirs(factoryHome)) {
+      await scanSkillsDir(pluginSkillsDir, "plugin", discovered);
+    }
+  }
+  return discovered;
+}
+function formatSkillsBlock(skills) {
+  if (skills.length === 0) return void 0;
+  const header = [
+    `[Factory Skills: ${skills.map((s) => s.name).join(", ")}]`,
+    "Apply the following skill instructions for this turn while obeying [Edit-Only Boundary] above."
+  ].join("\n");
+  const sections = skills.map((s) => `## Skill: ${s.name}
+${s.body}`);
+  return `${header}
+
+${sections.join("\n\n")}`;
+}
+async function resolveTurnSkills(options) {
+  const { cwd, requestedSkills, isContinuation, factoryHome } = options;
+  if (requestedSkills !== void 0) {
+    if (requestedSkills.length === 0) return { appliedSkills: [] };
+    const unique = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const rawName of requestedSkills) {
+      if (!isSafeSkillName(rawName)) {
+        throw new Error(`Invalid Factory skill name: '${rawName}'.`);
+      }
+      if (EXCLUDED_SKILLS.has(rawName)) {
+        throw new Error(`Factory skill '${rawName}' cannot be forwarded.`);
+      }
+      if (!seen.has(rawName)) {
+        seen.add(rawName);
+        unique.push(rawName);
+      }
+    }
+    if (unique.length > MAX_SKILLS_PER_TURN) {
+      throw new Error(`Too many Factory skills requested (maximum ${MAX_SKILLS_PER_TURN} per turn).`);
+    }
+    const discovered2 = await discoverInstalledSkills({ cwd, factoryHome });
+    const selected2 = [];
+    let totalBytes2 = 0;
+    for (const name of unique) {
+      const skill = discovered2.get(name);
+      if (!skill) {
+        throw new Error(`Unknown Factory skill: '${name}'.`);
+      }
+      if (skill.oversized) {
+        throw new Error(
+          `Factory skill '${name}' exceeds the maximum size of ${MAX_SKILL_BODY_BYTES} bytes.`
+        );
+      }
+      totalBytes2 += skill.bodyBytes;
+      if (totalBytes2 > MAX_TOTAL_SKILL_BYTES) {
+        throw new Error(
+          `Combined Factory skills exceed the maximum size of ${MAX_TOTAL_SKILL_BYTES} bytes.`
+        );
+      }
+      selected2.push(skill);
+    }
+    return {
+      appliedSkills: selected2.map((s) => s.name),
+      block: formatSkillsBlock(selected2)
+    };
+  }
+  if (isContinuation) {
+    return { appliedSkills: [] };
+  }
+  const discovered = await discoverInstalledSkills({ cwd, factoryHome });
+  const candidates = [...discovered.values()].filter((s) => s.acpDefault && !s.disableModelInvocation && !s.oversized).sort((a, b) => a.name.localeCompare(b.name));
+  const selected = [];
+  let totalBytes = 0;
+  for (const skill of candidates) {
+    if (selected.length >= MAX_SKILLS_PER_TURN) break;
+    if (totalBytes + skill.bodyBytes > MAX_TOTAL_SKILL_BYTES) continue;
+    selected.push(skill);
+    totalBytes += skill.bodyBytes;
+  }
+  return {
+    appliedSkills: selected.map((s) => s.name),
+    block: formatSkillsBlock(selected)
+  };
+}
+
 // src/runner/changes.ts
 import { execFile as execFile7 } from "node:child_process";
 import { lstat as lstat3 } from "node:fs/promises";
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 import { promisify as promisify5 } from "node:util";
 var git = promisify5(execFile7);
 async function snapshotChanges(root) {
@@ -32202,8 +32477,8 @@ async function snapshotChanges(root) {
       const path2 = /^(?:1 (?:\S+ ){7}|u (?:\S+ ){9}|\? )(.+)$/s.exec(entry)?.[1];
       if (!path2 || path2.includes("\uFFFD")) return;
       try {
-        const stat = await lstat3(join14(root, path2), { bigint: true });
-        state.set(path2, `${entry}:${stat.ino}:${stat.mtimeNs}:${stat.size}:${stat.mode}`);
+        const stat2 = await lstat3(join15(root, path2), { bigint: true });
+        state.set(path2, `${entry}:${stat2.ino}:${stat2.mtimeNs}:${stat2.size}:${stat2.mode}`);
       } catch (error2) {
         if (error2.code !== "ENOENT") throw error2;
         state.set(path2, entry);
@@ -32236,8 +32511,12 @@ var EDIT_ONLY_PROMPT_PREFIX = [
   "Do NOT run git commit, git push, git tag, git merge, git rebase, git cherry-pick, or any command that mutates git commits or history.",
   "Leave all edits in the working tree for Factory Droid to review, sign, and commit."
 ].join(" ");
-function wrapEditOnlyPrompt(prompt) {
-  return `${EDIT_ONLY_PROMPT_PREFIX}
+function wrapEditOnlyPrompt(prompt, skillsBlock) {
+  return skillsBlock ? `${EDIT_ONLY_PROMPT_PREFIX}
+
+${skillsBlock}
+
+${prompt}` : `${EDIT_ONLY_PROMPT_PREFIX}
 
 ${prompt}`;
 }
@@ -32299,12 +32578,18 @@ async function executeHarnessRun(request, deps = {}) {
   const registry2 = deps.registry ?? createDefaultRegistry();
   const adapter = registry2.get(request.provider);
   const runStore = deps.runStore ?? new RunStore();
-  const cwd = await realpath4(request.cwd);
+  const cwd = await realpath5(request.cwd);
   const provider = adapter.id;
   if (request.skipEditOnlyInstruction || request.dangerouslySkipPermissions) {
     throw new Error("The edit-only boundary and permission checks cannot be disabled.");
   }
   const { conversationId } = request;
+  const resolvedSkills = await resolveTurnSkills({
+    cwd,
+    requestedSkills: request.skills,
+    isContinuation: conversationId !== void 0,
+    factoryHome: deps.factoryHome
+  });
   const release = conversationId ? await runStore.claimConversation(provider, conversationId) : void 0;
   try {
     const continuation2 = conversationId !== void 0 ? await prepareContinuation(runStore, { ...request, provider, cwd, conversationId }, deps.switches) : void 0;
@@ -32320,12 +32605,12 @@ async function executeHarnessRun(request, deps = {}) {
       taskId: request.taskId ?? prior?.taskId,
       spaceId: request.spaceId ?? prior?.spaceId,
       agentSessionId: request.agentSessionId ?? prior?.agentSessionId
-    }, { ...deps, registry: registry2, runStore }, adapter.agentLabel, continuation2);
+    }, { ...deps, registry: registry2, runStore }, adapter.agentLabel, resolvedSkills, continuation2);
   } finally {
     await release?.();
   }
 }
-async function runTurn(request, deps, agentLabel, continuation2) {
+async function runTurn(request, deps, agentLabel, resolvedSkills, continuation2) {
   const { registry: registry2, runStore, taskSync } = deps;
   const { cwd, provider, model, effort, mode, signal } = request;
   const runId = deps.runIdGenerator?.() ?? randomUUID7();
@@ -32363,6 +32648,7 @@ async function runTurn(request, deps, agentLabel, continuation2) {
     status: "running",
     startedAt: new Date(startedMs).toISOString(),
     toolCalls: [],
+    ...resolvedSkills.appliedSkills.length > 0 && { appliedSkills: resolvedSkills.appliedSkills },
     taskId: ctx.taskId,
     spaceId: ctx.spaceId,
     agentSessionId: ctx.agentSessionId
@@ -32500,7 +32786,7 @@ async function runTurn(request, deps, agentLabel, continuation2) {
       try {
         signal?.throwIfAborted();
         return await registry2.run(provider, {
-          prompt: wrapEditOnlyPrompt(request.prompt),
+          prompt: wrapEditOnlyPrompt(request.prompt, resolvedSkills.block),
           cwd,
           model,
           effort,
@@ -32623,7 +32909,7 @@ async function runTurn(request, deps, agentLabel, continuation2) {
 }
 
 // src/routing/switch.ts
-import { realpath as realpath5 } from "node:fs/promises";
+import { realpath as realpath6 } from "node:fs/promises";
 function checkRevision(expected, current2) {
   if (expected !== current2) {
     throw new RouteError("The thread selection changed. Show it again before setting or clearing a switch.");
@@ -32698,7 +32984,7 @@ var ThreadSwitches = class {
     const verified = await consumeContinuationActor(args, this.actorRoot);
     const { provider, conversationId, cwd, agentSessionId } = args;
     if (!provider || !conversationId || !cwd || !agentSessionId) return;
-    const thread = { provider, conversationId, cwd: await realpath5(cwd) };
+    const thread = { provider, conversationId, cwd: await realpath6(cwd) };
     const { id: id2, saved } = await switchSnapshot(this.store.baseDir, thread);
     const consumed = saved?.pending && (await this.store.resolveTurn({
       ...thread,
@@ -32741,9 +33027,9 @@ var ThreadSwitches = class {
 // src/mcp/delegation.ts
 init_diagnostics();
 init_settings();
-import { realpath as realpath6 } from "node:fs/promises";
+import { realpath as realpath7 } from "node:fs/promises";
 async function prepareDelegation(args, registry2, runStore, spaceOptions, probe, factoryAttested = false) {
-  const cwd = await realpath6(args.cwd ?? process.cwd());
+  const cwd = await realpath7(args.cwd ?? process.cwd());
   const adapter = await selectProvider(registry2, args.provider, probe, cwd);
   launchArgs(adapter, { ...args, cwd });
   const conversationId = args.conversationId;
@@ -33278,6 +33564,7 @@ function buildRunResponsePayload(result, workstreamSync, agentLabel, interactive
     toolCalls: record2.toolCalls,
     deniedActions,
     ...record2.runSignals?.length && { runSignals: record2.runSignals },
+    ...record2.appliedSkills?.length && { appliedSkills: record2.appliedSkills },
     ...warnings.length > 0 && { warnings },
     ...adapterResult.structuredOutput != null && { structuredOutput: adapterResult.structuredOutput },
     changesVerified: record2.changesVerified === true,
@@ -33302,6 +33589,7 @@ var makeRunSharedSchema = () => ({
   timeoutSeconds: external_exports.number().positive().max(2147483).optional(),
   jsonSchema: external_exports.union([id(), external_exports.record(external_exports.unknown())]).optional().describe("Unsupported."),
   sandbox: external_exports.boolean().optional().describe("No downgrades."),
+  skills: external_exports.array(id()).max(4).optional().describe("Factory skill names to inject; [] disables auto acp-default."),
   workstreamSpaceId: external_exports.string().trim().min(1).optional(),
   workstreamTaskId: external_exports.string().trim().min(1).optional(),
   createWorkstreamTask: external_exports.boolean().optional(),
@@ -33419,6 +33707,7 @@ function createHarnessMcpServer(dependencies = {}) {
             timeoutSeconds: args.timeoutSeconds,
             jsonSchema: args.jsonSchema,
             sandbox: args.sandbox,
+            skills: args.skills,
             signal: turn.controller.signal,
             onEvent: turn.onEvent,
             onPermission: turn.canDecide ? turn.onPermission : void 0,
@@ -33429,7 +33718,8 @@ function createHarnessMcpServer(dependencies = {}) {
             switches: scope && previousBinding ? switches.hooks(scope, args, ingress) : void 0,
             taskSync: sync?.hooks,
             requireExistingLink: !!scope,
-            runIdGenerator: () => turn.runId
+            runIdGenerator: () => turn.runId,
+            factoryHome: dependencies.factoryHome
           });
           const failed = ["error", "auth_required", "timeout", "policy_violation"].includes(result.status);
           const terminal = diagnoses.finish(turn.runId, result);
@@ -33695,6 +33985,7 @@ function createHarnessMcpServer(dependencies = {}) {
             status: r.status,
             ...r.permissionDiagnostics?.length && { permissionDiagnostics: r.permissionDiagnostics },
             ...r.runSignals?.length && { runSignals: r.runSignals },
+            ...r.appliedSkills?.length && { appliedSkills: r.appliedSkills },
             ...r.conversationId != null && { conversationId: r.conversationId },
             cwd: r.cwd,
             startedAt: r.startedAt,
