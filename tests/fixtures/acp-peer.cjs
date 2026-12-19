@@ -214,6 +214,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     case 'session/prompt':
       if (params.sessionId !== sessionId) process.exit(2);
       prompt = id;
+      if (scenario === 'skills') {
+        appendFileSync(join(root, 'prompts.jsonl'), `${JSON.stringify({ sessionId, text: params.prompt[0]?.text ?? '' })}\n`);
+        message('SKILLS_OK');
+        return reply(id, { stopReason: 'end_turn' });
+      }
       if (scenario.startsWith('routing-script')) {
         const text = params.prompt[0].text;
         if (!text.includes('node --test check.cjs')) process.exit(3);

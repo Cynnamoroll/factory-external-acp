@@ -272,6 +272,7 @@ export interface Turn {
   error?: string | null;
   toolCalls?: RunRecord['toolCalls'];
   warnings?: string[];
+  appliedSkills?: string[];
   changesVerified: boolean;
   gitAudit: NonNullable<RunRecord['gitAudit']>;
   deniedActions: unknown[];
