@@ -29964,7 +29964,8 @@ import {
   openSync as openSync2,
   readdirSync,
   realpathSync as realpathSync4,
-  rmdirSync
+  rmdirSync,
+  unlinkSync
 } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { isAbsolute as isAbsolute9, join as join9, resolve as resolve7 } from "node:path";
@@ -29994,7 +29995,17 @@ function privateDirectory2(root, directory2, create) {
     if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & (dir === root ? 18 : 63) || realpathSync4(dir) !== dir) throw unavailable();
   }
   const fd = openSync2(directory2, constants5.O_RDONLY | constants5.O_DIRECTORY | constants5.O_NOFOLLOW);
-  return { fd, prefix: `/proc/self/fd/${fd}` };
+  const useProcFd = process.platform === "linux";
+  return { fd, dir: directory2, prefix: useProcFd ? `/proc/self/fd/${fd}` : directory2, relative: !useProcFd };
+}
+function withCwd(dir, fn) {
+  const prev = process.cwd();
+  process.chdir(dir);
+  try {
+    return fn();
+  } finally {
+    process.chdir(prev);
+  }
 }
 function remaining(action) {
   const ms = Date.parse(action.expiresAt) - Date.now();
@@ -30023,6 +30034,7 @@ async function publishReview(root, binding, action, signal, onReady, report) {
   const server = createServer();
   let peer;
   let directory2;
+  let fullEndpoint;
   let fd;
   let timer;
   let deny = () => {
@@ -30035,7 +30047,9 @@ async function publishReview(root, binding, action, signal, onReady, report) {
     const channel = privateDirectory2(root, key, true);
     directory2 = key;
     fd = channel.fd;
-    const endpoint = join9(channel.prefix, randomUUID4());
+    const name = randomUUID4();
+    const endpoint = join9(channel.prefix, name);
+    fullEndpoint = endpoint;
     return await new Promise((resolve11) => {
       deny = () => resolve11("deny");
       timer = setTimeout(deny, ms);
@@ -30064,7 +30078,7 @@ async function publishReview(root, binding, action, signal, onReady, report) {
           resolve11(decision);
         }).catch(lost);
       });
-      server.listen(endpoint, () => {
+      const onListen = () => {
         try {
           remaining(snapshot3);
           signal.throwIfAborted();
@@ -30073,7 +30087,9 @@ async function publishReview(root, binding, action, signal, onReady, report) {
         } catch {
           deny();
         }
-      });
+      };
+      if (channel.relative) withCwd(channel.dir, () => server.listen(`./${name}`, onListen));
+      else server.listen(endpoint, onListen);
     });
   } catch {
     return "deny";
@@ -30082,6 +30098,12 @@ async function publishReview(root, binding, action, signal, onReady, report) {
     signal.removeEventListener("abort", deny);
     if (server.listening) server.close();
     if (peer && !peer.writableEnded) peer.destroy();
+    if (fullEndpoint) {
+      try {
+        unlinkSync(fullEndpoint);
+      } catch {
+      }
+    }
     if (fd !== void 0) closeSync2(fd);
     if (directory2) rmdirSync(directory2);
   }
@@ -30092,7 +30114,8 @@ async function offerDiagnosis(root, scope, proof, signal, current2) {
   const snapshot3 = investigation.parse(proof);
   if (signal.aborted || !await current2() || signal.aborted) return;
   const channel = privateDirectory2(root, directory2, true);
-  const endpoint = join9(channel.prefix, randomUUID4());
+  const name = randomUUID4();
+  const endpoint = join9(channel.prefix, name);
   const expires = Date.now() + 12e4;
   const server = createServer();
   return new Promise((resolve11) => {
@@ -30105,6 +30128,10 @@ async function offerDiagnosis(root, scope, proof, signal, current2) {
       signal.removeEventListener("abort", close);
       if (server.listening) server.close();
       if (!peer?.writableEnded) peer?.destroy();
+      try {
+        unlinkSync(endpoint);
+      } catch {
+      }
       closeSync2(channel.fd);
       try {
         rmdirSync(directory2);
@@ -30128,7 +30155,7 @@ async function offerDiagnosis(root, scope, proof, signal, current2) {
         }
       }).catch(close).finally(close);
     });
-    server.listen(endpoint, () => {
+    const onListen = () => {
       try {
         chmodSync(endpoint, 384);
         server.unref();
@@ -30136,7 +30163,9 @@ async function offerDiagnosis(root, scope, proof, signal, current2) {
       } catch {
         close();
       }
-    });
+    };
+    if (channel.relative) withCwd(channel.dir, () => server.listen(`./${name}`, onListen));
+    else server.listen(endpoint, onListen);
   });
 }
 async function redeemDiagnosis(root, scope, ref, signal) {
@@ -30149,10 +30178,11 @@ async function redeemDiagnosis(root, scope, ref, signal) {
   try {
     const names = readdirSync(channel.prefix);
     if (names.length !== 1) throw unavailable();
-    const endpoint = join9(channel.prefix, uuid2.parse(names[0]));
+    const name = uuid2.parse(names[0]);
+    const endpoint = join9(channel.prefix, name);
     const info = lstatSync3(endpoint);
     if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 63) throw unavailable();
-    peer = createConnection(endpoint);
+    peer = channel.relative ? withCwd(channel.dir, () => createConnection(`./${name}`)) : createConnection(endpoint);
     peer.on("error", close);
     peer.setTimeout(5e3, close);
     signal.addEventListener("abort", close, { once: true });
@@ -30182,10 +30212,11 @@ async function inspectReview(root, binding, ownerLifetimeSignal) {
     fd = channel.fd;
     const names = readdirSync(channel.prefix);
     if (names.length !== 1) throw unavailable();
-    const endpoint = join9(channel.prefix, uuid2.parse(names[0]));
+    const name = uuid2.parse(names[0]);
+    const endpoint = join9(channel.prefix, name);
     const info = lstatSync3(endpoint);
     if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 63) throw unavailable();
-    const client = createConnection(endpoint);
+    const client = channel.relative ? withCwd(channel.dir, () => createConnection(`./${name}`)) : createConnection(endpoint);
     socket = client;
     const close = () => {
       client.destroy();

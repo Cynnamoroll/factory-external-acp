@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, rmdirSync,
+  chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, rmdirSync, unlinkSync,
 } from 'node:fs';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -58,10 +58,21 @@ function privateDirectory(root: string, directory: string, create: boolean) {
     if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & (dir === root ? 0o022 : 0o077) ||
         realpathSync(dir) !== dir) throw unavailable();
   }
-  // Linux limits Unix socket paths to 107 bytes. Keep the directory pinned
-  // while libuv binds/connects, regardless of the plugin data root length.
+  // Unix socket paths are limited to ~104-107 bytes. On Linux pin the directory
+  // via /proc/self/fd; on macOS/other POSIX bind/connect via a relative path in cwd.
   const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  return { fd, prefix: `/proc/self/fd/${fd}` };
+  const useProcFd = process.platform === 'linux';
+  return { fd, dir: directory, prefix: useProcFd ? `/proc/self/fd/${fd}` : directory, relative: !useProcFd };
+}
+
+function withCwd<T>(dir: string, fn: () => T): T {
+  const prev = process.cwd();
+  process.chdir(dir);
+  try {
+    return fn();
+  } finally {
+    process.chdir(prev);
+  }
 }
 
 function remaining(action: ReviewAction) {
@@ -96,6 +107,7 @@ export async function publishReview(
   const server = createServer();
   let peer: Socket | undefined;
   let directory: string | undefined;
+  let fullEndpoint: string | undefined;
   let fd: number | undefined;
   let timer: NodeJS.Timeout | undefined;
   let deny: () => void = () => {};
@@ -107,7 +119,9 @@ export async function publishReview(
     const channel = privateDirectory(root, key, true);
     directory = key;
     fd = channel.fd;
-    const endpoint = join(channel.prefix, randomUUID());
+    const name = randomUUID();
+    const endpoint = join(channel.prefix, name);
+    fullEndpoint = endpoint;
     return await new Promise<HarnessPermissionDecision>(resolve => {
       deny = () => resolve('deny');
       timer = setTimeout(deny, ms);
@@ -137,14 +151,16 @@ export async function publishReview(
           resolve(decision);
         }).catch(lost);
       });
-      server.listen(endpoint, () => {
+      const onListen = () => {
         try {
           remaining(snapshot);
           signal.throwIfAborted();
           chmodSync(endpoint, 0o600);
           onReady();
         } catch { deny(); }
-      });
+      };
+      if (channel.relative) withCwd(channel.dir, () => server.listen(`./${name}`, onListen));
+      else server.listen(endpoint, onListen);
     });
   } catch {
     return 'deny';
@@ -153,6 +169,9 @@ export async function publishReview(
     signal.removeEventListener('abort', deny);
     if (server.listening) server.close();
     if (peer && !peer.writableEnded) peer.destroy();
+    if (fullEndpoint) {
+      try { unlinkSync(fullEndpoint); } catch { /* Socket already unlinked or never created. */ }
+    }
     if (fd !== undefined) closeSync(fd);
     if (directory) rmdirSync(directory);
   }
@@ -168,7 +187,8 @@ export async function offerDiagnosis(
   const snapshot = investigation.parse(proof);
   if (signal.aborted || !await current() || signal.aborted) return;
   const channel = privateDirectory(root, directory, true);
-  const endpoint = join(channel.prefix, randomUUID());
+  const name = randomUUID();
+  const endpoint = join(channel.prefix, name);
   const expires = Date.now() + 120_000;
   const server = createServer();
   return new Promise(resolve => {
@@ -181,6 +201,7 @@ export async function offerDiagnosis(
       signal.removeEventListener('abort', close);
       if (server.listening) server.close();
       if (!peer?.writableEnded) peer?.destroy();
+      try { unlinkSync(endpoint); } catch { /* Socket already unlinked or never created. */ }
       closeSync(channel.fd);
       try { rmdirSync(directory); } catch { /* Never remove unexpected files. */ }
       resolve(undefined);
@@ -200,13 +221,15 @@ export async function offerDiagnosis(
         }
       }).catch(close).finally(close);
     });
-    server.listen(endpoint, () => {
+    const onListen = () => {
       try {
         chmodSync(endpoint, 0o600);
         server.unref();
         resolve(ref);
       } catch { close(); }
-    });
+    };
+    if (channel.relative) withCwd(channel.dir, () => server.listen(`./${name}`, onListen));
+    else server.listen(endpoint, onListen);
   });
 }
 
@@ -220,10 +243,11 @@ export async function redeemDiagnosis(
   try {
     const names = readdirSync(channel.prefix);
     if (names.length !== 1) throw unavailable();
-    const endpoint = join(channel.prefix, uuid.parse(names[0]));
+    const name = uuid.parse(names[0]);
+    const endpoint = join(channel.prefix, name);
     const info = lstatSync(endpoint);
     if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 0o077) throw unavailable();
-    peer = createConnection(endpoint);
+    peer = channel.relative ? withCwd(channel.dir, () => createConnection(`./${name}`)) : createConnection(endpoint);
     peer.on('error', close);
     peer.setTimeout(5000, close);
     signal.addEventListener('abort', close, { once: true });
@@ -261,10 +285,11 @@ export async function inspectReview(
     fd = channel.fd;
     const names = readdirSync(channel.prefix);
     if (names.length !== 1) throw unavailable();
-    const endpoint = join(channel.prefix, uuid.parse(names[0]));
+    const name = uuid.parse(names[0]);
+    const endpoint = join(channel.prefix, name);
     const info = lstatSync(endpoint);
     if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 0o077) throw unavailable();
-    const client = createConnection(endpoint);
+    const client = channel.relative ? withCwd(channel.dir, () => createConnection(`./${name}`)) : createConnection(endpoint);
     socket = client;
     const close = () => { client.destroy(); };
     ownerLifetimeSignal?.addEventListener('abort', close, { once: true });

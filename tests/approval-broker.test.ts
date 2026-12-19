@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -21,7 +21,7 @@ const action = (ms = 10_000): ReviewAction => ({
 });
 
 async function fixture(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-review-'));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'fbe-review-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = join(dir, 'private-data-'.repeat(10));
   async function publish(ref = binding(), request = action()) {
