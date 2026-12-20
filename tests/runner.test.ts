@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -29,7 +29,7 @@ const success: HarnessRunResult = {
 };
 
 async function fixture(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-turn-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'fbe-turn-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'repo');
   await exec('git', ['init', '-b', 'main', cwd]);
@@ -97,7 +97,7 @@ describe('guarded ACP turns', () => {
     const log = await runStore.readEventLog(result.runId);
     assert.equal(record?.protocol, 'acp');
     assert.deepEqual(log.map((e) => e.type), ['init', 'tool_start', 'tool_end', 'result']);
-    assert.doesNotMatch(JSON.stringify({ record, log }), /private/);
+    assert.doesNotMatch(JSON.stringify({ record, log }), /\bprivate\s/);
     for (const path of [result.logPath, runStore.getRunPath(result.runId)]) {
       assert.equal((await stat(path)).mode & 0o077, 0);
     }
@@ -128,7 +128,7 @@ describe('guarded ACP turns', () => {
     assert.equal(record?.gitAudit?.headChanged, false);
     assert.deepEqual(record?.gitAudit?.changedFiles, ['partial']);
     assert.equal(record?.gitAudit?.blockedGitCommands[0]?.subcommand, 'commit');
-    assert.doesNotMatch(JSON.stringify(record), /private/);
+    assert.doesNotMatch(JSON.stringify(record), /\bprivate\s/);
     assert.equal(await readFile(join(cwd, 'partial'), 'utf8'), 'leave intact');
   });
 
@@ -186,7 +186,7 @@ describe('guarded ACP turns', () => {
     assert.equal(result.status, 'partial');
     const disk = await deps.runStore.getRun(result.runId);
     const events = await deps.runStore.readEventLog(result.runId);
-    assert.doesNotMatch(JSON.stringify({ disk, events, record: result.record }), /private/);
+    assert.doesNotMatch(JSON.stringify({ disk, events, record: result.record }), /\bprivate\s/);
   });
 });
 

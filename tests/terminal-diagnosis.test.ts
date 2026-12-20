@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -14,8 +14,10 @@ import { offerDiagnosis, redeemDiagnosis } from '../src/approval/broker.js';
 import type { RunnerExecutionResult } from '../src/runner/index.js';
 import { isolatedBinaries } from './discovery-fixture.js';
 
+const tempRoot = async (prefix: string) => realpath(await mkdtemp(join(tmpdir(), prefix)));
+
 test('bundled terminal denial automatically diagnoses a preview without retaining or replaying it', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'diagnosis-'));
+  const root = await tempRoot('diagnosis-');
   const cwd = join(root, 'repo');
   const data = join(root, 'data');
   const client = new Client({ name: 'diagnosis-fixture', version: '1' });
@@ -193,7 +195,7 @@ test('preview evidence handles conflicting scope without opening the destination
 });
 
 test('an expired, cancelled or concurrently consumed diagnostic channel never yields another proof', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'terminal-channel-'));
+  const root = await tempRoot('terminal-channel-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const scope = { workstreamSpaceId: 'space', workstreamTaskId: 'task', orchestratorSessionId: 'owner', agentSessionId: 'wrapper' };
   const proof = { provider: 'grok', input: 'session', issue: 'session_missing', audit: 'checked' } as const;
@@ -235,7 +237,7 @@ test('unverified reference scans suppress maintenance even for a concrete protoc
 });
 
 test('native dry run checks verified public base and constrained PR diff, never executes a Git write', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'maintenance-plan-'));
+  const root = await tempRoot('maintenance-plan-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const script = join(import.meta.dirname, '../plugin/skills/external-harness/scripts/maintenance.mjs');
   const base = 'a'.repeat(40);
@@ -310,7 +312,7 @@ console.log(replies[command]);`, { mode: 0o700 });
 });
 
 test('maintenance guard accepts valid issue slugs, rejects invalid slugs, and enforces allowed PR paths', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'maintenance-broad-'));
+  const root = await tempRoot('maintenance-broad-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const script = join(import.meta.dirname, '../plugin/skills/external-harness/scripts/maintenance.mjs');
   const base = 'b'.repeat(40);

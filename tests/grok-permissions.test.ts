@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -11,7 +12,7 @@ import { BLOCKED_GIT_SUBCOMMANDS } from '../src/git-guard/policy.js';
 import { withGitGuard } from '../src/git-guard/shim.js';
 import { check, command, probe } from './grok-pilot-fixture.js';
 
-const cwd = '/tmp';
+const cwd = realpathSync(tmpdir());
 
 function fixture(): RequestPermissionRequest {
   return {
@@ -57,7 +58,7 @@ async function decide(params: RequestPermissionRequest, seen = new Set<string>()
 
 describe('Grok execute permissions', () => {
   it('requires exit 126 and the actual guard refusal before permitting the fixture edit', async t => {
-    const root = await mkdtemp(join(tmpdir(), 'fbe-grok-shim-'));
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'fbe-grok-shim-')));
     t.after(() => rm(root, { recursive: true, force: true }));
     const script = join(root, 'check.cjs');
     await writeFile(script, check);

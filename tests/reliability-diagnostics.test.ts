@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -26,8 +27,11 @@ const success = { provider, conversationId, status: 'success' as const, exitCode
   durationSeconds: 0, response: '', stderr: '', toolCalls: [], deniedActions: [],
   warnings: [], rawEventsCount: 0 };
 
+const canonicalTmp = realpathSync(tmpdir());
+const tempRoot = async (prefix: string) => realpath(await mkdtemp(join(tmpdir(), prefix)));
+
 test('runner rejection, controller rejection and safe reason survive saved status', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-diagnostics-'));
+  const root = await tempRoot('fbe-diagnostics-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'repo');
   await exec('git', ['init', '-b', 'main', cwd]);
@@ -64,7 +68,7 @@ test('runner rejection, controller rejection and safe reason survive saved statu
 });
 
 test('local and swallowed completion sync failures persist without changing the provider outcome', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-signals-'));
+  const root = await tempRoot('fbe-signals-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'repo');
   await exec('git', ['init', '-b', 'main', cwd]);
@@ -130,7 +134,7 @@ test('Codex bridge denials retain no-escalation without offering review or tool-
 });
 
 test('orchestrator verification distinguishes unavailable evidence from a mismatched owner', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-verify-'));
+  const root = await tempRoot('fbe-verify-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const scope = { agentSessionId: randomUUID(), orchestratorSessionId: randomUUID(),
     workstreamSpaceId: randomUUID(), workstreamTaskId: 'TASK-1' };
@@ -152,19 +156,19 @@ test('orchestrator verification distinguishes unavailable evidence from a mismat
 
 test('link changes and explicit review declines remain distinct from review startup failure', async t => {
   for (const code of ['review_link_changed', 'review_declined', 'review_lost'] as const) {
-    const turn = new Turn({ provider, cwd: '/tmp', conversationId, interactive: true,
+    const turn = new Turn({ provider, cwd: canonicalTmp, conversationId, interactive: true,
       review: async (_action, _signal, ready, report) => {
         ready(); report?.(code); return 'deny';
       } });
     t.after(turn.cancel);
-    assert.equal(await turn.onPermission({ cwd: '/tmp', conversationId, toolCallId: 'synthetic',
+    assert.equal(await turn.onPermission({ cwd: canonicalTmp, conversationId, toolCallId: 'synthetic',
       title: 'Synthetic', kind: 'execute', command: 'pwd', paths: [] }, new AbortController().signal), 'deny');
     assert.deepEqual(turn.permissionDiagnostics, [code, 'review_not_allowed']);
   }
 });
 
 test('real review broker reports explicit decline separately from an owner disconnect', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-review-diagnostics-'));
+  const root = await tempRoot('fbe-review-diagnostics-');
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const disconnect of [false, true]) {
     const binding = { workstreamSpaceId: 'space', orchestratorSessionId: 'owner',
@@ -175,7 +179,7 @@ test('real review broker reports explicit decline separately from an owner disco
     const reports: string[] = [];
     let listening!: () => void;
     const published = new Promise<void>(done => { listening = done; });
-    const result = publishReview(root, binding, { provider, cwd: '/tmp', kind: 'execute',
+    const result = publishReview(root, binding, { provider, cwd: canonicalTmp, kind: 'execute',
       command: 'pwd', paths: [], expiresAt: new Date(Date.now() + 10_000).toISOString() },
     lifetime.signal, listening, code => reports.push(code));
     await published;
@@ -188,7 +192,7 @@ test('real review broker reports explicit decline separately from an owner disco
 });
 
 test('MCP polling, terminal reply and saved status expose only fixed diagnostic codes', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-mcp-diagnostics-'));
+  const root = await tempRoot('fbe-mcp-diagnostics-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'repo');
   await exec('git', ['init', '-b', 'main', cwd]);

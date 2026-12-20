@@ -56,7 +56,17 @@ function insideRepo(directory: string): boolean {
   return false;
 }
 
+function canonicalOrResolved(directory: string): string {
+  const resolved = resolve(directory);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 function locate(binary: string, cwd: string, path: string): string | null | undefined {
+  const realCwd = canonicalOrResolved(cwd);
   const directories = isAbsolute(binary) ? [dirname(binary)] : path.split(delimiter);
   for (const entry of directories) {
     const file = resolve(cwd, entry, basename(binary));
@@ -65,9 +75,12 @@ function locate(binary: string, cwd: string, path: string): string | null | unde
       accessSync(file, constants.X_OK);
       if (!statSync(file).isFile()) continue;
       const target = realpathSync(file);
+      const fileDir = dirname(file);
+      const targetDir = dirname(target);
       // A shadowing executable cannot simply be skipped: the CLI would still run it.
-      if (!isAbsolute(entry) || dirname(file) === cwd || dirname(target) === cwd || insideRepo(dirname(file)) ||
-          insideRepo(dirname(target))) return null;
+      if (!isAbsolute(entry) || fileDir === cwd || fileDir === realCwd ||
+          targetDir === cwd || targetDir === realCwd ||
+          insideRepo(fileDir) || insideRepo(targetDir)) return null;
       if (file.includes(launcher) || target.includes(launcher)) continue;
       return file;
     } catch {

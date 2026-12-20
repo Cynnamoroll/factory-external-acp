@@ -4450,17 +4450,27 @@ function executable(file) {
     return false;
   }
 }
+function canonical(dir) {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return void 0;
+  }
+}
 function trusted(file, home, cwd) {
   const uid = process.getuid?.();
-  if (uid === void 0 || !executable(file)) return false;
+  const realHome = canonical(home);
+  if (uid === void 0 || !realHome || !executable(file)) return false;
+  const realCwd = canonical(cwd);
+  const isCwd = (dir) => dir === cwd && cwd !== home || realCwd !== void 0 && dir === realCwd && realCwd !== realHome;
   try {
-    for (const candidate of [file, realpathSync(file)]) {
-      if (!candidate.startsWith(home + sep)) return false;
+    for (const [candidate, root] of [[file, home], [realpathSync(file), realHome]]) {
+      if (!candidate.startsWith(root + sep)) return false;
       for (let entry = candidate; entry !== dirname(entry); entry = dirname(entry)) {
         const stat2 = statSync(entry);
         if (stat2.uid !== uid || stat2.mode & 18) return false;
-        if (stat2.isDirectory() && (existsSync(join(entry, ".git")) || entry === cwd && cwd !== home)) return false;
-        if (entry === home) break;
+        if (stat2.isDirectory() && (existsSync(join(entry, ".git")) || isCwd(entry))) return false;
+        if (entry === root) break;
       }
     }
     return true;
@@ -14296,6 +14306,7 @@ __export(acp_exports, {
   runAcpTurn: () => runAcpTurn
 });
 import { spawn as spawn2 } from "node:child_process";
+import { realpath } from "node:fs/promises";
 import { Socket } from "node:net";
 import { resolve as resolve6 } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -14590,9 +14601,10 @@ async function runAcpTurn(adapter, options, onEvent) {
       throw new TurnError("Invalid ACP timeoutSeconds.");
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1e3);
+    const cwd = await realpath(options.cwd).catch(() => resolve6(options.cwd));
     await execute(
       adapter,
-      { ...options, cwd: resolve6(options.cwd) },
+      { ...options, cwd },
       events,
       AbortSignal.any([signal, drift.signal]),
       grace,
@@ -14695,7 +14707,16 @@ function insideRepo(directory) {
   }
   return false;
 }
+function canonicalOrResolved(directory) {
+  const resolved = resolve2(directory);
+  try {
+    return realpathSync2(resolved);
+  } catch {
+    return resolved;
+  }
+}
 function locate(binary, cwd, path) {
+  const realCwd = canonicalOrResolved(cwd);
   const directories = isAbsolute3(binary) ? [dirname2(binary)] : path.split(delimiter3);
   for (const entry of directories) {
     const file = resolve2(cwd, entry, basename(binary));
@@ -14704,7 +14725,9 @@ function locate(binary, cwd, path) {
       accessSync3(file, constants3.X_OK);
       if (!statSync3(file).isFile()) continue;
       const target = realpathSync2(file);
-      if (!isAbsolute3(entry) || dirname2(file) === cwd || dirname2(target) === cwd || insideRepo(dirname2(file)) || insideRepo(dirname2(target))) return null;
+      const fileDir = dirname2(file);
+      const targetDir = dirname2(target);
+      if (!isAbsolute3(entry) || fileDir === cwd || fileDir === realCwd || targetDir === cwd || targetDir === realCwd || insideRepo(fileDir) || insideRepo(targetDir)) return null;
       if (file.includes(launcher2) || target.includes(launcher2)) continue;
       return file;
     } catch {
@@ -15563,7 +15586,7 @@ function validateDroidCommitCommand(command) {
 
 // src/git-guard/shim.ts
 import { createHash as createHash2 } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, realpath as realpath2, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter as delimiter4, join as join6 } from "node:path";
 var SAFE_PROBE = "factory-safe-probe";
@@ -15582,7 +15605,7 @@ function buildShimScript(params) {
     realGitPath: params.realGitPath ?? null
   });
   return `#!/usr/bin/env node
-import { accessSync, appendFileSync, constants, writeSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, realpathSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { delimiter, join, resolve } from 'node:path';
@@ -15664,13 +15687,19 @@ function inspectArgs(argv) {
   return null;
 }
 
+function canonicalDir(dir) {
+  const resolved = resolve(dir);
+  try { return realpathSync(resolved); } catch { return resolved; }
+}
+
 function findRealGit() {
   if (CONFIG.realGitPath) return CONFIG.realGitPath;
   const shimDirResolved = resolve(CONFIG.binDir);
+  const shimDirCanonical = canonicalDir(CONFIG.binDir);
   const pathEntries = (process.env.PATH || '').split(delimiter);
   for (const entry of pathEntries) {
     if (!entry) continue;
-    if (resolve(entry) === shimDirResolved) continue;
+    if (resolve(entry) === shimDirResolved || canonicalDir(entry) === shimDirCanonical) continue;
     const candidate = join(entry, 'git');
     try {
       accessSync(candidate, constants.X_OK);
@@ -15715,9 +15744,10 @@ if (target !== null) {
 
 const realGit = findRealGit();
 const shimDirResolved = resolve(CONFIG.binDir);
+const shimDirCanonical = canonicalDir(CONFIG.binDir);
 const filteredPath = (process.env.PATH || '')
   .split(delimiter)
-  .filter((entry) => entry && resolve(entry) !== shimDirResolved)
+  .filter((entry) => entry && resolve(entry) !== shimDirResolved && canonicalDir(entry) !== shimDirCanonical)
   .join(delimiter);
 
 const res = spawnSync(realGit, argv, {
@@ -15736,8 +15766,9 @@ process.exit(res.status ?? 0);
 `;
 }
 async function createGitGuardShim(options = {}) {
+  const baseTmp = await realpath2(tmpdir()).catch(() => tmpdir());
   const rootDir = await mkdtemp(
-    join6(tmpdir(), options.tempDirPrefix ?? "fbe-git-guard-")
+    join6(baseTmp, options.tempDirPrefix ?? "fbe-git-guard-")
   );
   const binDir = join6(rootDir, "bin");
   const shimPath = join6(binDir, "git");
@@ -16103,7 +16134,7 @@ import {
   mkdir,
   readdir,
   readFile as readFile2,
-  realpath,
+  realpath as realpath3,
   rename,
   unlink,
   writeFile as writeFile2
@@ -16382,7 +16413,7 @@ var RunStore = class {
     if (!acp.length) {
       throw new Error("Legacy conversation cannot resume over ACP. Its logs are preserved. Start a new conversation explicitly.");
     }
-    const cwd = await realpath(target.cwd);
+    const cwd = await realpath3(target.cwd);
     if (acp.some((r) => r.cwd !== cwd)) {
       throw new Error("This conversation belongs to a different workspace. Use its original workspace.");
     }
@@ -16542,7 +16573,7 @@ var RunStore = class {
 
 // src/runner/execute.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { realpath as realpath4 } from "node:fs/promises";
+import { realpath as realpath6 } from "node:fs/promises";
 import { delimiter as delimiter6 } from "node:path";
 init_types2();
 
@@ -16583,7 +16614,7 @@ var RouteError = class extends Error {
 
 // src/routing/store.ts
 init_zod();
-import { lstat, mkdir as mkdir2, readFile as readFile3, readdir as readdir2, realpath as realpath2, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import { lstat, mkdir as mkdir2, readFile as readFile3, readdir as readdir2, realpath as realpath4, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
 import { isAbsolute as isAbsolute8, join as join9, resolve as resolve7 } from "node:path";
 var snapshot2 = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var selection = snapshot2.refine((value) => !!value.route.model, "A standing preference requires a model.");
@@ -16599,7 +16630,7 @@ async function privateDirectory(root, segments, create = false) {
   let path = resolve7(root);
   if (create) await mkdir2(path, { recursive: true, mode: 448 });
   try {
-    if (await realpath2(path) !== path) throw storageError();
+    if (await realpath4(path) !== path) throw storageError();
     for (const segment of ["", ...segments]) {
       path = join9(path, segment);
       if (create && segment) await mkdir2(path, { recursive: true, mode: 448 });
@@ -16668,7 +16699,7 @@ async function readSwitchPending(baseDir, target, scope, ingress) {
 }
 
 // src/skills/index.ts
-import { readdir as readdir3, readFile as readFile4, realpath as realpath3, stat } from "node:fs/promises";
+import { readdir as readdir3, readFile as readFile4, realpath as realpath5, stat } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { isAbsolute as isAbsolute9, join as join11, relative as relative3 } from "node:path";
 var SKILL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -16691,7 +16722,7 @@ function resolveFactoryHome(explicit) {
 }
 async function safeRealpath(path) {
   try {
-    return await realpath3(path);
+    return await realpath5(path);
   } catch {
     return null;
   }
@@ -17146,7 +17177,7 @@ async function executeHarnessRun(request, deps = {}) {
   const registry2 = deps.registry ?? createDefaultRegistry();
   const adapter = registry2.get(request.provider);
   const runStore = deps.runStore ?? new RunStore();
-  const cwd = await realpath4(request.cwd);
+  const cwd = await realpath6(request.cwd);
   const provider = adapter.id;
   if (request.skipEditOnlyInstruction || request.dangerouslySkipPermissions) {
     throw new Error("The edit-only boundary and permission checks cannot be disabled.");
@@ -17479,7 +17510,7 @@ async function runTurn(request, deps, agentLabel, resolvedSkills, continuation) 
 // src/mcp/delegation.ts
 init_diagnostics();
 init_settings();
-import { realpath as realpath5 } from "node:fs/promises";
+import { realpath as realpath7 } from "node:fs/promises";
 
 // src/workstream/space.ts
 import { execFile as execFile7 } from "node:child_process";
@@ -18154,7 +18185,7 @@ ${previous}` : body;
 
 // src/mcp/delegation.ts
 async function prepareDelegation(args, registry2, runStore, spaceOptions, probe, factoryAttested = false) {
-  const cwd = await realpath5(args.cwd ?? process.cwd());
+  const cwd = await realpath7(args.cwd ?? process.cwd());
   const adapter = await selectProvider(registry2, args.provider, probe, cwd);
   launchArgs(adapter, { ...args, cwd });
   const conversationId = args.conversationId;

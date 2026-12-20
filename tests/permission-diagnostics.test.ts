@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -7,13 +8,14 @@ import { Turn, type ReviewHandler } from '../src/mcp/turn.js';
 import { decidePermission } from '../src/acp/permissions.js';
 import { publishReview, inspectReview, decideReview } from '../src/approval/broker.js';
 
-const settings = { provider: 'antigravity', cwd: '/tmp', conversationId: 'fixture-session', interactive: true };
-const action = { cwd: '/tmp', conversationId: 'fixture-session', toolCallId: 'fixture-tool',
+const canonicalTmp = realpathSync(tmpdir());
+const settings = { provider: 'antigravity', cwd: canonicalTmp, conversationId: 'fixture-session', interactive: true };
+const action = { cwd: canonicalTmp, conversationId: 'fixture-session', toolCallId: 'fixture-tool',
   title: 'Fixture action', kind: 'execute', command: 'pwd', paths: [] };
 const signal = new AbortController().signal;
 
 test('eligible synthetic linked action reaches one private review and consumes one decision', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-local-review-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'fbe-local-review-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const scope = { workstreamSpaceId: 'fixture-space', orchestratorSessionId: 'fixture-owner',
     workstreamTaskId: 'TASK-fixture', agentSessionId: 'fixture-wrapper' };

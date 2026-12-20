@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -159,6 +159,46 @@ describe('Quiet installation detection', () => {
       unchanged: true,
     });
     assert.equal(existsSync(marker), false);
+  });
+
+  it('rejects workspace shadows and trusts scoped Grok installs when HOME and cwd traverse directory symlinks', async t => {
+    const physicalRoot = await realpath(await workspace(t));
+    const realHome = join(physicalRoot, 'real-home');
+    const aliasHome = join(physicalRoot, 'symlink-home');
+    await mkdir(realHome, { recursive: true, mode: 0o700 });
+    await symlink(realHome, aliasHome);
+
+    const dispatcher = join(aliasHome, '.local/state/omarchy/agent-accounts/bin');
+    const local = join(aliasHome, '.local/bin');
+    const realWork = join(physicalRoot, 'real-work');
+    const aliasWork = join(physicalRoot, 'symlink-work');
+    const externalLinks = join(physicalRoot, 'external-links');
+    for (const dir of [dispatcher, local, realWork, externalLinks]) {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+    }
+    await symlink(realWork, aliasWork);
+    for (const dir of [dispatcher, local, realWork]) {
+      await writeFile(join(dir, 'grok'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    }
+    await symlink(join(realWork, 'grok'), join(externalLinks, 'grok'));
+
+    // Even when cwd is passed through aliasWork while target resolves to realWork, shadow detection must fire.
+    assert.equal((await detectInstallation('grok', aliasWork, externalLinks, async () => true)).installed, null);
+
+    // Scoped Grok behind Omarchy dispatcher must still trust $HOME/.local/bin when $HOME traverses aliasHome.
+    const { stdout } = await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { detectInstallation } from '${new URL('../src/discovery/index.ts', import.meta.url).href}';
+      const [cwd, expectedLocal] = process.argv.slice(1);
+      const checked = [];
+      const res = await detectInstallation('grok', cwd, process.env.PATH, async (b, dir) => { checked.push([b, dir]); return true; });
+      console.log(JSON.stringify({ res, checked }));
+    `, aliasWork, local], {
+      env: { HOME: aliasHome, PATH: `${dispatcher}:/usr/bin:/bin` },
+    });
+    assert.deepEqual(JSON.parse(stdout), {
+      res: { installed: true, source: 'omarchy' },
+      checked: [['grok', local]],
+    });
   });
 
   it('requires official version and ACP help for native providers even when both executables exist', async (t) => {

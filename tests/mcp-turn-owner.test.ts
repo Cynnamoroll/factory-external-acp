@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -174,7 +174,7 @@ describe('Orchestrator turn decisions', () => {
   });
 
   it('rejects changed actions and rechecks path eligibility after the owner decision', async t => {
-    const cwd = await mkdtemp(join(tmpdir(), 'fbe-owner-'));
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), 'fbe-owner-')));
     t.after(() => rm(cwd, { recursive: true, force: true }));
     const { review, calls } = broker();
     const turn = new Turn({ ...options, cwd, review });
