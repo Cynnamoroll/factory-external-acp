@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { access, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -333,6 +333,33 @@ describe('withGitGuard real PATH shim execution', () => {
         assert.ok(after.changedFiles.includes('README.md'));
       }, { realGitPath: '/usr/bin/true' });
     } finally {
+      await repo.cleanup();
+    }
+  });
+
+  it('skips symlinked PATH aliases to its own shim binDir without recursion and matches canonical probe cwd', async () => {
+    const repo = await createTempGitRepo();
+    const aliasParent = await realpath(await mkdtemp(join(tmpdir(), 'fbe-shim-alias-')));
+    const probe = 'factory-safe-probe';
+    try {
+      const canonicalRepo = await realpath(repo.dir);
+      await withGitGuard(async (guard) => {
+        const aliasBin = join(aliasParent, 'shim-bin-link');
+        await symlink(guard.binDir, aliasBin);
+        const aliasRepo = join(aliasParent, 'repo-link');
+        await symlink(canonicalRepo, aliasRepo);
+
+        const env = { ...process.env, PATH: `${aliasBin}:${guard.binDir}:${process.env.PATH ?? ''}` };
+        const statusRes = await runCommandWithEnv('git', ['status', '--short'], { cwd: aliasRepo, env });
+        assert.equal(statusRes.exitCode, 0);
+
+        const probeRes = await runCommandWithEnv('git', [probe], { cwd: aliasRepo, env });
+        assert.equal(probeRes.exitCode, 126);
+        const matched = await guard.readBlockedAttempts(canonicalRepo);
+        assert.equal(matched.at(-1)?.cwd, canonicalRepo);
+      }, { blockedSubcommands: [...BLOCKED_GIT_SUBCOMMANDS, probe] });
+    } finally {
+      await rm(aliasParent, { recursive: true, force: true });
       await repo.cleanup();
     }
   });

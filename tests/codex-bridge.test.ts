@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -12,7 +12,7 @@ import { writeCodexPeer } from './fixtures/codex-peer.js';
 import { TurnEvents } from '../src/acp/events.js';
 
 async function fixture(t: TestContext, scenario: string) {
-  const cwd = await mkdtemp(join(tmpdir(), 'fbe-mock-codex-'));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'fbe-mock-codex-')));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const binaryPath = await writeCodexPeer(cwd, scenario);
   const registry = createDefaultRegistry(undefined, undefined, { binaryPath, killGraceMs: 150, defaultTimeoutSeconds: 2 });

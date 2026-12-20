@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -188,7 +188,7 @@ if (scenario === 'stuck') setInterval(() => {}, 1000);
 `;
 
 async function fixture(t: TestContext, scenario = 'ok') {
-  const cwd = await mkdtemp(join(tmpdir(), 'fbe-transport-'));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'fbe-transport-')));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const binaryPath = join(cwd, 'agy');
   await writeFile(binaryPath, server, { mode: 0o755 });
@@ -202,7 +202,7 @@ async function fixture(t: TestContext, scenario = 'ok') {
 }
 
 async function grokFixture(t: TestContext, scenario: string) {
-  const cwd = await mkdtemp(join(tmpdir(), 'fbe-grok-transport-'));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'fbe-grok-transport-')));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const binary = join(cwd, 'grok');
   await writeFile(binary, server, { mode: 0o755 });
@@ -616,5 +616,26 @@ describe('ACP transport', () => {
     assert.ok(isEligiblePermission({ ...base, command: 'echo APPROVED > pilot.txt' }));
     assert.ok(isEligiblePermission({ ...base, kind: 'edit', paths: ['pilot.txt'] }));
     assert.ok(!isEligiblePermission({ ...base, kind: 'edit', paths: ['.git/config'] }));
+  });
+
+  it('canonicalizes a symlinked workspace cwd before spawning and reviewing ACP requests', async t => {
+    const { cwd } = await fixture(t, 'duplicate');
+    const aliasParent = await realpath(await mkdtemp(join(tmpdir(), 'fbe-transport-alias-')));
+    t.after(() => rm(aliasParent, { recursive: true, force: true }));
+    const aliasCwd = join(aliasParent, 'workspace-link');
+    await symlink(cwd, aliasCwd);
+    const registry = createDefaultRegistry({ binaryPath: join(cwd, 'agy'), killGraceMs: 100, defaultTimeoutSeconds: 3 });
+    const seenCwds: string[] = [];
+    const result = await registry.run('antigravity', {
+      prompt: 'fixture',
+      cwd: aliasCwd,
+      extraEnv: { SCENARIO: 'duplicate', AGY_CLI_DISABLE_AUTO_UPDATE: 'false' },
+      onPermission: async request => {
+        seenCwds.push(request.cwd);
+        return 'allow_once';
+      },
+    });
+    assert.equal(result.status, 'denied');
+    assert.deepEqual(seenCwds, [cwd]);
   });
 });

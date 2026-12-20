@@ -11,17 +11,29 @@ function executable(file: string): boolean {
   }
 }
 
+function canonical(dir: string): string | undefined {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return undefined;
+  }
+}
+
 function trusted(file: string, home: string, cwd: string): boolean {
   const uid = process.getuid?.();
-  if (uid === undefined || !executable(file)) return false;
+  const realHome = canonical(home);
+  if (uid === undefined || !realHome || !executable(file)) return false;
+  const realCwd = canonical(cwd);
+  const isCwd = (dir: string) =>
+    (dir === cwd && cwd !== home) || (realCwd !== undefined && dir === realCwd && realCwd !== realHome);
   try {
-    for (const candidate of [file, realpathSync(file)]) {
-      if (!candidate.startsWith(home + sep)) return false;
+    for (const [candidate, root] of [[file, home], [realpathSync(file), realHome]] as const) {
+      if (!candidate.startsWith(root + sep)) return false;
       for (let entry = candidate; entry !== dirname(entry); entry = dirname(entry)) {
         const stat = statSync(entry);
         if (stat.uid !== uid || (stat.mode & 0o022)) return false;
-        if (stat.isDirectory() && (existsSync(join(entry, '.git')) || (entry === cwd && cwd !== home))) return false;
-        if (entry === home) break;
+        if (stat.isDirectory() && (existsSync(join(entry, '.git')) || isCwd(entry))) return false;
+        if (entry === root) break;
       }
     }
     return true;

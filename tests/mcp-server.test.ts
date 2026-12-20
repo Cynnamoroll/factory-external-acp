@@ -6,6 +6,7 @@ import {
   copyFile,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -31,7 +32,7 @@ const execFileAsync = promisify(execFile);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 async function createTempGitRepo(): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-mcp-repo-'));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'fbe-mcp-repo-')));
   await execFileAsync('/usr/bin/git', ['init', '-b', 'main'], { cwd: dir });
   return { dir, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
@@ -585,7 +586,7 @@ type Call = Record<string, unknown>;
 
 async function fixture(t: TestContext, run?: HarnessRegistry['run']) {
   const tempRepo = await createTempGitRepo();
-  const storeDir = await mkdtemp(join(tmpdir(), 'fbe-inmem-store-'));
+  const storeDir = await realpath(await mkdtemp(join(tmpdir(), 'fbe-inmem-store-')));
   const runStore = new RunStore({ baseDir: storeDir });
   const adapter = new AntigravityAdapter();
   ready(adapter);

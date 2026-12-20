@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import {
@@ -55,7 +55,7 @@ function buildShimScript(params: {
   });
 
   return `#!/usr/bin/env node
-import { accessSync, appendFileSync, constants, writeSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, realpathSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { delimiter, join, resolve } from 'node:path';
@@ -137,13 +137,19 @@ function inspectArgs(argv) {
   return null;
 }
 
+function canonicalDir(dir) {
+  const resolved = resolve(dir);
+  try { return realpathSync(resolved); } catch { return resolved; }
+}
+
 function findRealGit() {
   if (CONFIG.realGitPath) return CONFIG.realGitPath;
   const shimDirResolved = resolve(CONFIG.binDir);
+  const shimDirCanonical = canonicalDir(CONFIG.binDir);
   const pathEntries = (process.env.PATH || '').split(delimiter);
   for (const entry of pathEntries) {
     if (!entry) continue;
-    if (resolve(entry) === shimDirResolved) continue;
+    if (resolve(entry) === shimDirResolved || canonicalDir(entry) === shimDirCanonical) continue;
     const candidate = join(entry, 'git');
     try {
       accessSync(candidate, constants.X_OK);
@@ -188,9 +194,10 @@ if (target !== null) {
 
 const realGit = findRealGit();
 const shimDirResolved = resolve(CONFIG.binDir);
+const shimDirCanonical = canonicalDir(CONFIG.binDir);
 const filteredPath = (process.env.PATH || '')
   .split(delimiter)
-  .filter((entry) => entry && resolve(entry) !== shimDirResolved)
+  .filter((entry) => entry && resolve(entry) !== shimDirResolved && canonicalDir(entry) !== shimDirCanonical)
   .join(delimiter);
 
 const res = spawnSync(realGit, argv, {
@@ -212,8 +219,9 @@ process.exit(res.status ?? 0);
 export async function createGitGuardShim(
   options: GitGuardOptions = {},
 ): Promise<GitGuardHandle> {
+  const baseTmp = await realpath(tmpdir()).catch(() => tmpdir());
   const rootDir = await mkdtemp(
-    join(tmpdir(), options.tempDirPrefix ?? 'fbe-git-guard-'),
+    join(baseTmp, options.tempDirPrefix ?? 'fbe-git-guard-'),
   );
   const binDir = join(rootDir, 'bin');
   const shimPath = join(binDir, 'git');

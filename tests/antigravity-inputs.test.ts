@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
@@ -10,7 +10,7 @@ import { checkPreviewFields, editIdentity } from '../src/acp/antigravity-input.j
 import { decidePermission, inspectFileContent } from '../src/acp/permissions.js';
 
 async function fixture(t: TestContext) {
-  const cwd = await mkdtemp(join(tmpdir(), 'fbe-native-'));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'fbe-native-')));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const path = join(cwd, 'notes.txt');
   await writeFile(path, 'before');

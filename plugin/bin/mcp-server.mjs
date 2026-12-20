@@ -17035,17 +17035,27 @@ function executable(file) {
     return false;
   }
 }
+function canonical(dir) {
+  try {
+    return realpathSync2(dir);
+  } catch {
+    return void 0;
+  }
+}
 function trusted(file, home, cwd) {
   const uid = process.getuid?.();
-  if (uid === void 0 || !executable(file)) return false;
+  const realHome = canonical(home);
+  if (uid === void 0 || !realHome || !executable(file)) return false;
+  const realCwd = canonical(cwd);
+  const isCwd = (dir) => dir === cwd && cwd !== home || realCwd !== void 0 && dir === realCwd && realCwd !== realHome;
   try {
-    for (const candidate of [file, realpathSync2(file)]) {
-      if (!candidate.startsWith(home + sep3)) return false;
+    for (const [candidate, root] of [[file, home], [realpathSync2(file), realHome]]) {
+      if (!candidate.startsWith(root + sep3)) return false;
       for (let entry = candidate; entry !== dirname(entry); entry = dirname(entry)) {
         const stat2 = statSync(entry);
         if (stat2.uid !== uid || stat2.mode & 18) return false;
-        if (stat2.isDirectory() && (existsSync(join4(entry, ".git")) || entry === cwd && cwd !== home)) return false;
-        if (entry === home) break;
+        if (stat2.isDirectory() && (existsSync(join4(entry, ".git")) || isCwd(entry))) return false;
+        if (entry === root) break;
       }
     }
     return true;
@@ -22401,6 +22411,7 @@ __export(acp_exports, {
   runAcpTurn: () => runAcpTurn
 });
 import { spawn as spawn2 } from "node:child_process";
+import { realpath as realpath3 } from "node:fs/promises";
 import { Socket } from "node:net";
 import { resolve as resolve9 } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -22695,9 +22706,10 @@ async function runAcpTurn(adapter, options, onEvent) {
       throw new TurnError("Invalid ACP timeoutSeconds.");
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1e3);
+    const cwd = await realpath3(options.cwd).catch(() => resolve9(options.cwd));
     await execute(
       adapter,
-      { ...options, cwd: resolve9(options.cwd) },
+      { ...options, cwd },
       events,
       AbortSignal.any([signal, drift.signal]),
       grace,
@@ -28706,7 +28718,16 @@ function insideRepo(directory2) {
   }
   return false;
 }
+function canonicalOrResolved(directory2) {
+  const resolved = resolve5(directory2);
+  try {
+    return realpathSync3(resolved);
+  } catch {
+    return resolved;
+  }
+}
 function locate(binary, cwd, path2) {
+  const realCwd = canonicalOrResolved(cwd);
   const directories = isAbsolute6(binary) ? [dirname2(binary)] : path2.split(delimiter3);
   for (const entry of directories) {
     const file = resolve5(cwd, entry, basename(binary));
@@ -28715,7 +28736,9 @@ function locate(binary, cwd, path2) {
       accessSync3(file, constants4.X_OK);
       if (!statSync3(file).isFile()) continue;
       const target = realpathSync3(file);
-      if (!isAbsolute6(entry) || dirname2(file) === cwd || dirname2(target) === cwd || insideRepo(dirname2(file)) || insideRepo(dirname2(target))) return null;
+      const fileDir = dirname2(file);
+      const targetDir = dirname2(target);
+      if (!isAbsolute6(entry) || fileDir === cwd || fileDir === realCwd || targetDir === cwd || targetDir === realCwd || insideRepo(fileDir) || insideRepo(targetDir)) return null;
       if (file.includes(launcher2) || target.includes(launcher2)) continue;
       return file;
     } catch {
@@ -31115,7 +31138,7 @@ function validateDroidCommitCommand(command) {
 
 // src/git-guard/shim.ts
 import { createHash as createHash5 } from "node:crypto";
-import { chmod, mkdtemp as mkdtemp2, readFile as readFile3, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
+import { chmod, mkdtemp as mkdtemp2, readFile as readFile3, realpath as realpath4, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
 import { delimiter as delimiter4, join as join10 } from "node:path";
 var SAFE_PROBE = "factory-safe-probe";
@@ -31134,7 +31157,7 @@ function buildShimScript(params) {
     realGitPath: params.realGitPath ?? null
   });
   return `#!/usr/bin/env node
-import { accessSync, appendFileSync, constants, writeSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, realpathSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { delimiter, join, resolve } from 'node:path';
@@ -31216,13 +31239,19 @@ function inspectArgs(argv) {
   return null;
 }
 
+function canonicalDir(dir) {
+  const resolved = resolve(dir);
+  try { return realpathSync(resolved); } catch { return resolved; }
+}
+
 function findRealGit() {
   if (CONFIG.realGitPath) return CONFIG.realGitPath;
   const shimDirResolved = resolve(CONFIG.binDir);
+  const shimDirCanonical = canonicalDir(CONFIG.binDir);
   const pathEntries = (process.env.PATH || '').split(delimiter);
   for (const entry of pathEntries) {
     if (!entry) continue;
-    if (resolve(entry) === shimDirResolved) continue;
+    if (resolve(entry) === shimDirResolved || canonicalDir(entry) === shimDirCanonical) continue;
     const candidate = join(entry, 'git');
     try {
       accessSync(candidate, constants.X_OK);
@@ -31267,9 +31296,10 @@ if (target !== null) {
 
 const realGit = findRealGit();
 const shimDirResolved = resolve(CONFIG.binDir);
+const shimDirCanonical = canonicalDir(CONFIG.binDir);
 const filteredPath = (process.env.PATH || '')
   .split(delimiter)
-  .filter((entry) => entry && resolve(entry) !== shimDirResolved)
+  .filter((entry) => entry && resolve(entry) !== shimDirResolved && canonicalDir(entry) !== shimDirCanonical)
   .join(delimiter);
 
 const res = spawnSync(realGit, argv, {
@@ -31288,8 +31318,9 @@ process.exit(res.status ?? 0);
 `;
 }
 async function createGitGuardShim(options = {}) {
+  const baseTmp = await realpath4(tmpdir2()).catch(() => tmpdir2());
   const rootDir = await mkdtemp2(
-    join10(tmpdir2(), options.tempDirPrefix ?? "fbe-git-guard-")
+    join10(baseTmp, options.tempDirPrefix ?? "fbe-git-guard-")
   );
   const binDir = join10(rootDir, "bin");
   const shimPath = join10(binDir, "git");
@@ -31655,7 +31686,7 @@ import {
   mkdir as mkdir3,
   readdir as readdir3,
   readFile as readFile4,
-  realpath as realpath3,
+  realpath as realpath5,
   rename as rename3,
   unlink as unlink2,
   writeFile as writeFile5
@@ -31934,7 +31965,7 @@ var RunStore = class {
     if (!acp.length) {
       throw new Error("Legacy conversation cannot resume over ACP. Its logs are preserved. Start a new conversation explicitly.");
     }
-    const cwd = await realpath3(target.cwd);
+    const cwd = await realpath5(target.cwd);
     if (acp.some((r) => r.cwd !== cwd)) {
       throw new Error("This conversation belongs to a different workspace. Use its original workspace.");
     }
@@ -32094,7 +32125,7 @@ var RunStore = class {
 
 // src/runner/execute.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
-import { realpath as realpath5 } from "node:fs/promises";
+import { realpath as realpath7 } from "node:fs/promises";
 import { delimiter as delimiter6 } from "node:path";
 init_types2();
 
@@ -32181,7 +32212,7 @@ async function writeSwitch(baseDir, target, scope, pending) {
 }
 
 // src/skills/index.ts
-import { readdir as readdir4, readFile as readFile5, realpath as realpath4, stat } from "node:fs/promises";
+import { readdir as readdir4, readFile as readFile5, realpath as realpath6, stat } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { isAbsolute as isAbsolute12, join as join14, relative as relative3 } from "node:path";
 var SKILL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -32204,7 +32235,7 @@ function resolveFactoryHome(explicit) {
 }
 async function safeRealpath(path2) {
   try {
-    return await realpath4(path2);
+    return await realpath6(path2);
   } catch {
     return null;
   }
@@ -32578,7 +32609,7 @@ async function executeHarnessRun(request, deps = {}) {
   const registry2 = deps.registry ?? createDefaultRegistry();
   const adapter = registry2.get(request.provider);
   const runStore = deps.runStore ?? new RunStore();
-  const cwd = await realpath5(request.cwd);
+  const cwd = await realpath7(request.cwd);
   const provider = adapter.id;
   if (request.skipEditOnlyInstruction || request.dangerouslySkipPermissions) {
     throw new Error("The edit-only boundary and permission checks cannot be disabled.");
@@ -32909,7 +32940,7 @@ async function runTurn(request, deps, agentLabel, resolvedSkills, continuation2)
 }
 
 // src/routing/switch.ts
-import { realpath as realpath6 } from "node:fs/promises";
+import { realpath as realpath8 } from "node:fs/promises";
 function checkRevision(expected, current2) {
   if (expected !== current2) {
     throw new RouteError("The thread selection changed. Show it again before setting or clearing a switch.");
@@ -32984,7 +33015,7 @@ var ThreadSwitches = class {
     const verified = await consumeContinuationActor(args, this.actorRoot);
     const { provider, conversationId, cwd, agentSessionId } = args;
     if (!provider || !conversationId || !cwd || !agentSessionId) return;
-    const thread = { provider, conversationId, cwd: await realpath6(cwd) };
+    const thread = { provider, conversationId, cwd: await realpath8(cwd) };
     const { id: id2, saved } = await switchSnapshot(this.store.baseDir, thread);
     const consumed = saved?.pending && (await this.store.resolveTurn({
       ...thread,
@@ -33027,9 +33058,9 @@ var ThreadSwitches = class {
 // src/mcp/delegation.ts
 init_diagnostics();
 init_settings();
-import { realpath as realpath7 } from "node:fs/promises";
+import { realpath as realpath9 } from "node:fs/promises";
 async function prepareDelegation(args, registry2, runStore, spaceOptions, probe, factoryAttested = false) {
-  const cwd = await realpath7(args.cwd ?? process.cwd());
+  const cwd = await realpath9(args.cwd ?? process.cwd());
   const adapter = await selectProvider(registry2, args.provider, probe, cwd);
   launchArgs(adapter, { ...args, cwd });
   const conversationId = args.conversationId;

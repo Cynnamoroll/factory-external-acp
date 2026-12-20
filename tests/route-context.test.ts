@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
@@ -32,8 +32,10 @@ function runHook(data: string, event: string, input: object | string, session = 
   return result.stdout;
 }
 
+const tempDir = async () => realpath(await mkdtemp(join(tmpdir(), 'fbe-route-ctx-')));
+
 it('does not create state, read prompt instructions, or use prompt-supplied routing scope', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-context-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(runHook(dir, 'UserPromptSubmit', {
     prompt: 'Set a default for private-synthetic-workspace',
@@ -125,7 +127,7 @@ it('advertises only switch fields and requires a revision exactly when changing 
 });
 
 it('registers and verifies the distinct owner on show, set, replacement and clear for every prefix', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-switch-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const hooks = JSON.parse(await readFile(new URL('../plugin/hooks/hooks.json', import.meta.url), 'utf8'));
   const groups = hooks.PreToolUse.filter((entry: { hooks: { command: string }[] }) =>
@@ -155,7 +157,7 @@ it('registers and verifies the distinct owner on show, set, replacement and clea
 });
 
 it('binds exact switch arguments, rejects invalid input, and never accepts a permission receipt instead', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-switch-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const tool_name = `${prefixes[0]}harness_switch`;
   const request = { ...scope, action: 'show' };
@@ -178,7 +180,7 @@ it('binds exact switch arguments, rejects invalid input, and never accepts a per
 });
 
 it('binds only the explicit linked wrapper target and never includes prompt or defaulted settings', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-continue-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const wire = { ...continuation, prompt: 'private-prompt-canary', waitSeconds: 4, interactive: true };
   for (const prefix of prefixes) {
@@ -200,7 +202,7 @@ it('binds only the explicit linked wrapper target and never includes prompt or d
 });
 
 it('keeps partial or standalone continuations unproven and expires both new proof kinds', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-continue-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const tool_name = `${prefixes[0]}harness_continue`;
   for (const key of Object.keys(continuation)) {
@@ -227,7 +229,7 @@ const permission = (tool_input: object, prefix = prefixes[0]) => ({
 });
 
 it('requires a real matching hook invocation for each permission operation and accepts each name form', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-actor-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const requests = [
     { ...scope, action: 'show' }, { ...scope, action: 'set', mode: 'human' },
@@ -247,7 +249,7 @@ it('requires a real matching hook invocation for each permission operation and a
 });
 
 it('binds every operation field and permits exactly one consumer, even under concurrent claims', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-actor-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const call = permission(decision);
   assert.equal(runHook(dir, 'PreToolUse', call), '');
@@ -274,7 +276,7 @@ it('binds every operation field and permits exactly one consumer, even under con
 });
 
 it('denies malformed permission proofs, untrusted stores and missing actor context', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-actor-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const invalid of [
     { ...decision, prompt: 'private-marker' },
@@ -297,7 +299,7 @@ it('denies malformed permission proofs, untrusted stores and missing actor conte
 });
 
 it('expires unconsumed proofs, removes stale files and keeps independent reviews separate', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-actor-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const proofs = join(dir, 'permission-actors');
   const call = permission(decision);
@@ -319,7 +321,7 @@ it('expires unconsumed proofs, removes stale files and keeps independent reviews
 });
 
 it('does not transfer a proof across modes or trust a corrupted receipt', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-actor-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const request = { ...scope, action: 'set', mode: 'human' };
   const proofs = join(dir, 'permission-actors');
@@ -331,7 +333,7 @@ it('does not transfer a proof across modes or trust a corrupted receipt', async 
 });
 
 it('returns only a private, static reminder on start, resume, compact and later prompts', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-context-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new RouteStore(dir, owner, space);
   await store.set(route);
@@ -365,7 +367,7 @@ it('returns only a private, static reminder on start, resume, compact and later 
 });
 
 it('ignores untrusted scope, unrelated sessions, excluded events and invalid input', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-context-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   await new RouteStore(dir, owner, space).set(route);
   assert.equal(runHook(dir, 'UserPromptSubmit', { session_id: owner, workstreamSpaceId: space }, other), '');
@@ -382,7 +384,7 @@ it('ignores untrusted scope, unrelated sessions, excluded events and invalid inp
 });
 
 it('stays silent for ambiguous and corrupt defaults', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-context-'));
+  const dir = await tempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   await new RouteStore(dir, owner, space).set(route);
   const second = new RouteStore(dir, owner, 'other-space');

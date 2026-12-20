@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -324,7 +325,8 @@ export async function runAcpTurn(
       throw new TurnError('Invalid ACP timeoutSeconds.');
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1000);
-    await execute(adapter, { ...options, cwd: resolve(options.cwd) }, events,
+    const cwd = await realpath(options.cwd).catch(() => resolve(options.cwd));
+    await execute(adapter, { ...options, cwd }, events,
       AbortSignal.any([signal, drift.signal]), grace, () => drift.abort());
   } catch (error) {
     result.status = 'error';

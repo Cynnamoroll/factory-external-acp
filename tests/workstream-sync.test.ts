@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import {
   mkdtemp,
   readFile,
+  realpath,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -368,7 +369,7 @@ describe('Workstream space client (src/workstream/space.ts)', () => {
 });
 
 async function workspace(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-ws-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'fbe-ws-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'workspace');
   await execFileAsync('git', ['init', '-b', 'main', cwd]);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
@@ -9,7 +9,7 @@ import type { PermissionDenialReason } from '../src/acp/diagnostics.js';
 import { decidePermission, isEligiblePermission, isSafeDeniedLabel } from '../src/acp/permissions.js';
 
 async function fixture(t: TestContext) {
-  const cwd = await mkdtemp(join(tmpdir(), 'fbe-eligibility-'));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'fbe-eligibility-')));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   await mkdir(join(cwd, 'src'));
   await mkdir(join(cwd, 'tests'));
