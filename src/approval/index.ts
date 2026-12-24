@@ -69,7 +69,7 @@ export class ApprovalPolicy {
   }
 
   async forTurn(scope: WrapperScope | undefined, provider: string, interactive: boolean) {
-    if (!scope || !interactive || (provider !== 'antigravity' && provider !== 'grok')) return {};
+    if (!scope || !interactive || (provider !== 'antigravity' && provider !== 'grok' && provider !== 'claude')) return {};
     const root = this.root;
     const store = new RouteStore(root, scope.orchestratorSessionId, scope.workstreamSpaceId);
     const policy = await store.permissions();

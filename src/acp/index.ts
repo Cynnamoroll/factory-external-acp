@@ -138,7 +138,9 @@ async function execute(
   const result = events.result;
   const disclosure = adapter.id === 'codex'
     ? 'Codex workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. No escalation approvals are available.'
-    : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
+    : adapter.id === 'claude'
+      ? 'Claude Agent SDK: workspace reads, searches, and edits may run without prompting; other eligible requests are sent via ACP for review. No shell or bypass.'
+      : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
   result.warnings.push(disclosure);
   events.emit({ type: 'status', state: 'starting', message: disclosure });
   const decisions = new AbortController();
@@ -183,6 +185,21 @@ async function execute(
     });
   signal.throwIfAborted();
   const env = workerEnv(adapter.id, options);
+  if (adapter.id === 'claude') {
+    if (!env.PATH) throw new TurnError('Claude requires the guarded worker PATH.');
+    const { connectClaude } = await import('../claude/index.js');
+    signal.throwIfAborted();
+    const sdk = connectClaude(app, adapter.binary, options.cwd, env.PATH, signal,
+      options.conversationId, options.model, options.effort, onDrift, reapTools);
+    try {
+      await drive(sdk.connection);
+    } finally {
+      sdk.connection.close();
+      result.exitCode = await sdk.shutdown() ?? null;
+    }
+    if (result.exitCode !== 0 && result.status === 'success') throw new TurnError('Claude SDK worker exited abnormally.');
+    return;
+  }
   if (adapter.id === 'codex' && !env.PATH) throw new TurnError('Codex requires the guarded worker PATH.');
   const child = spawn(adapter.binary, args, {
     cwd: options.cwd, env, detached: process.platform !== 'win32',
@@ -212,79 +229,17 @@ async function execute(
   const connection = adapter.id === 'codex'
     ? connectCodex(app, child, options.cwd, env.PATH!, onDrift)
     : app.connect(nativeStream());
-  const { agent } = connection;
-  let closeAcknowledged = false;
   let cleanupSignal: NodeJS.Signals | undefined;
-  let stopTimer: NodeJS.Timeout | undefined;
-  const stop = () => {
-    decisions.abort();
-    if (live && result.conversationId) {
-      void agent.notify('session/cancel', { sessionId: result.conversationId }).catch(() => {});
-      stopTimer = setTimeout(() => connection.close(), grace);
-    } else {
-      connection.close();
-    }
-  };
-  signal.addEventListener('abort', stop, { once: true });
+  let closeAcknowledged = false;
   try {
-    const { sessionId, config, canClose } = await session(agent, options, events, signal);
-    try {
-      try {
-        Object.assign(result, await configure(adapter.id, agent, sessionId, config, options, signal));
-        configured = true;
-        // Watch for drift while the runner commits the verified selection.
-        // Output and permission requests still belong to no live prompt.
-        signal.throwIfAborted();
-        if (options.beforePrompt) {
-          try {
-            await options.beforePrompt({
-              provider: adapter.id, conversationId: sessionId, model: result.model, effort: result.effort,
-            });
-          } catch {
-            delete result.model;
-            delete result.effort;
-            throw new TurnError('Could not verify and save the ACP configuration. No prompt sent.');
-          }
-        }
-      } finally {
-        // Preserve the conversation binding even when a setting is rejected.
-        events.emit({
-          type: 'init', conversationId: sessionId, cwd: options.cwd,
-          model: signal.aborted ? undefined : result.model, effort: signal.aborted ? undefined : result.effort,
-        });
-      }
-      signal.throwIfAborted();
-      live = true;
-      const reply = await agent.request('session/prompt', {
-        sessionId, prompt: [{ type: 'text', text: options.prompt }],
-      });
-      events.complete(reply);
-    } finally {
-      live = false;
-      configured = false;
-      decisions.abort();
-      if (canClose && !signal.aborted) {
-        try {
-          await agent.request('session/close', { sessionId }, {
-            cancellationSignal: AbortSignal.timeout(grace), stopWaitingOnCancel: true,
-          });
-          closeAcknowledged = true;
-        } catch {
-          result.warnings.push('Could not confirm session close. The worker was stopped.');
-        }
-      }
-    }
+    closeAcknowledged = await drive(connection);
   } catch (error) {
     if (spawnError) throw new TurnError(`Could not launch the ${adapter.displayName} ACP worker.`);
     throw error;
   } finally {
-    signal.removeEventListener('abort', stop);
-    clearTimeout(stopTimer);
     closing = Date.now();
     const output = child.stdout instanceof Socket ? child.stdout : undefined;
     const before = output?.bytesRead ?? 0;
-    // Closing the SDK cancels the stdout reader. Keep draining until the
-    // worker has flushed after stdin EOF, with live events and approvals off.
     try {
       cleanupSignal = await shutdown(child, closed, grace);
     } finally {
@@ -302,6 +257,75 @@ async function execute(
       throw new TurnError('The ACP worker exited abnormally. Review partial work.');
     }
     result.warnings.push(`The ACP session closed successfully, but the worker required ${cleanupSignal} during cleanup.`);
+  }
+
+  async function drive(connection: ReturnType<ClientApp['connect']>) {
+    const { agent } = connection;
+    let closeAcknowledged = false;
+    let stopTimer: NodeJS.Timeout | undefined;
+    const stop = () => {
+      decisions.abort();
+      if (live && result.conversationId) {
+        void agent.notify('session/cancel', { sessionId: result.conversationId }).catch(() => {});
+        stopTimer = setTimeout(() => connection.close(), grace);
+      } else {
+        connection.close();
+      }
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      const { sessionId, config, canClose } = await session(agent, options, events, signal);
+      try {
+        try {
+          Object.assign(result, await configure(adapter.id, agent, sessionId, config, options, signal));
+          configured = true;
+          // Watch for drift while the runner commits the verified selection.
+          // Output and permission requests still belong to no live prompt.
+          signal.throwIfAborted();
+          if (options.beforePrompt) {
+            try {
+              await options.beforePrompt({
+                provider: adapter.id, conversationId: sessionId, model: result.model, effort: result.effort,
+              });
+            } catch {
+              delete result.model;
+              delete result.effort;
+              throw new TurnError('Could not verify and save the ACP configuration. No prompt sent.');
+            }
+          }
+        } finally {
+          // Preserve the conversation binding even when a setting is rejected.
+          events.emit({
+            type: 'init', conversationId: sessionId, cwd: options.cwd,
+            model: signal.aborted ? undefined : result.model, effort: signal.aborted ? undefined : result.effort,
+          });
+        }
+        signal.throwIfAborted();
+        live = true;
+        const reply = await agent.request('session/prompt', {
+          sessionId, prompt: [{ type: 'text', text: options.prompt }],
+        });
+        events.complete(reply);
+      } finally {
+        live = false;
+        configured = false;
+        decisions.abort();
+        if (canClose && !signal.aborted) {
+          try {
+            await agent.request('session/close', { sessionId }, {
+              cancellationSignal: AbortSignal.timeout(grace), stopWaitingOnCancel: true,
+            });
+            closeAcknowledged = true;
+          } catch {
+            result.warnings.push('Could not confirm session close. The worker was stopped.');
+          }
+        }
+      }
+      return closeAcknowledged;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      clearTimeout(stopTimer);
+    }
   }
 }
 

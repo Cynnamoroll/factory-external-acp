@@ -176,6 +176,31 @@ describe('Quiet installation detection', () => {
     assert.deepEqual(await available(), []);
   });
 
+  it('keeps installed providers whose version or help probe is slow on a cold start', async t => {
+    const root = await workspace(t);
+    const bin = await isolatedBinaries(root);
+    // Real delays: execFile timeouts do not use the mockable global timers.
+    await writeFile(join(bin, 'agy'), `#!/bin/sh
+case "$*" in
+  "--version") sleep 3.5; echo '1.5.29' ;;
+  "acp --help") echo 'Usage: agy acp [flags]' ;;
+  *) exit 2 ;;
+esac
+`);
+    await writeFile(join(bin, 'grok'), `#!/bin/sh
+case "$*" in
+  "--no-auto-update --version") echo '${UNIFIED_GROK_VERSION}' ;;
+  "--no-auto-update agent stdio --help") sleep 3.5; echo 'Usage: grok agent stdio [OPTIONS]' ;;
+  *) exit 2 ;;
+esac
+`);
+    const registry = new HarnessRegistry([
+      new AntigravityAdapter({ binaryPath: join(bin, 'agy') }),
+      new GrokAdapter({ binaryPath: join(bin, 'grok') }),
+    ]);
+    assert.deepEqual((await inspectProviders(registry)).map(p => p.provider), ['antigravity', 'grok']);
+  });
+
   it('reports actual native versions, not historical baselines, with standard ACP help', async t => {
     const root = await workspace(t);
     const bin = await isolatedBinaries(root);
@@ -272,7 +297,10 @@ describe('Installed ACP choices', () => {
     const bin = await isolatedBinaries(root);
     const binaryPath = join(bin, 'codex');
     const registry = createDefaultRegistry(
-      { binaryPath: join(bin, 'agy') }, { binaryPath: join(bin, 'grok') }, { binaryPath },
+      { binaryPath: join(bin, 'agy') },
+      { binaryPath: join(bin, 'grok') },
+      { binaryPath },
+      { binaryPath: join(bin, 'claude') },
     );
     const { call, cli } = await controls(t, registry, new RunStore({ baseDir: join(root, 'data') }));
     const list = await call('harness_list');

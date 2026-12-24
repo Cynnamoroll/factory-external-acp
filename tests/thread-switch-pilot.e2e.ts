@@ -24,6 +24,7 @@ const pairs: Record<Provider, [Settings, Settings]> = {
   antigravity: [{ model: 'gemini-4-neon', effort: 'high' }, { model: 'gemini-4-carbon', effort: 'low' }],
   grok: [{ model: 'grok-4.7' }, { model: 'grok-4.6' }],
   codex: [{ model: 'gpt-6.3-astra', effort: 'medium' }, { model: 'gpt-6-astra', effort: 'low' }],
+  claude: [{ model: 'sonnet' }, { model: 'opus' }],
 };
 
 class PilotFailure extends Error {}
@@ -155,10 +156,10 @@ async function nativeTurn(
   }
 }
 
-async function codexTurn(options: HarnessRunOptions & Settings, path: string): Promise<Confirmed> {
+async function bridgeTurn(provider: 'codex' | 'claude', options: HarnessRunOptions & Settings, path: string): Promise<Confirmed> {
   const controller = new AbortController();
   let confirmed = false;
-  const result = await registry.run('codex', {
+  const result = await registry.run(provider, {
     ...options, timeoutSeconds: 60, signal: controller.signal, extraEnv: { PATH: path },
   }, event => {
     if (event.type === 'init') {
@@ -169,10 +170,11 @@ async function codexTurn(options: HarnessRunOptions & Settings, path: string): P
     if (event.type === 'tool_start') controller.abort();
   });
   const inactive = !result.toolCalls.length && !result.deniedActions.length;
-  console.log('Codex bridge', { confirmedBeforePrompt: confirmed, cleanExit: result.exitCode === 0, inactive, status: result.status });
+  console.log(provider, { confirmedBeforePrompt: confirmed, cleanExit: result.exitCode === 0, inactive, status: result.status });
   requireCheck(confirmed && inactive && result.status === 'success' && result.conversationId &&
-    matches(result, options) && result.model, 'Unverified Codex turn or action');
-  assertCodexLifecycle(result, options.conversationId ? 'resume' : 'new');
+    matches(result, options) && result.model, 'Unverified bridge turn or action');
+  if (provider === 'codex') assertCodexLifecycle(result, options.conversationId ? 'resume' : 'new');
+  else requireCheck(result.exitCode === 0, 'Unclean SDK exit');
   return { sessionId: result.conversationId, settings: { model: result.model, effort: result.effort }, response: result.response };
 }
 
@@ -197,7 +199,11 @@ async function guardedTurn(provider: Provider, options: HarnessRunOptions & Sett
         console.log('verified launch', provider, info.version);
         if (provider === 'codex') {
           requireCheck(info.acpBridge === 'local-app-server', 'No supported Codex bridge');
-          return await codexTurn(options, path);
+          return await bridgeTurn(provider, options, path);
+        }
+        if (provider === 'claude') {
+          requireCheck(info.acpBridge === 'local-agent-sdk', 'No supported SDK bridge');
+          return await bridgeTurn(provider, options, path);
         }
         if (provider === 'grok' && process.env.HOME) {
           const dispatcher = join(process.env.HOME, '.local/state/omarchy/agent-accounts/bin');

@@ -10,10 +10,15 @@ export const SUPPORTED_VERSIONS = Object.freeze({
   antigravity: '1.5.29',
   grok: '2.0.15',
   codex: '0.177.3',
+  claude: '2.1.355',
 } as const);
 
 type Provider = keyof typeof SUPPORTED_VERSIONS;
 const exec = promisify(execFile);
+
+// Applies to each probe. Large CLIs can take seconds to load from a cold page cache,
+// and discovery starts them all at once. A timeout silently hides an installed provider.
+const PROBE_TIMEOUT_MS = 10_000;
 
 // Hand off the exact probe route once, without serializing PATH or accepting
 // a caller-supplied resolvedPath as proof that this adapter verified it.
@@ -59,6 +64,10 @@ function detectedVersion(provider: Provider, output: string): string | undefined
       version = /^grok (\S+) \([a-f0-9]+, public \d+\.\d+\.\d+\) \[unified\]$/.exec(output)?.[1];
       break;
     }
+    case 'claude': {
+      version = /^(\S+) \(Claude Code\)$/.exec(output)?.[1];
+      break;
+    }
   }
   return isCliVersion(version) ? version : undefined;
 }
@@ -73,6 +82,10 @@ function supportsLaunch(provider: Provider, help: string, stderr: string): boole
     }
     case 'grok': return /^\s*Usage:\s+grok agent stdio(?:\s|$)/m.test(help);
     case 'codex': return /^Usage:\s+codex app-server(?:\s|$)/m.test(help) && /^\s*--stdio(?:\s|$)/m.test(help);
+    case 'claude': return /^Usage:\s+claude(?:\s|$)/m.test(help) &&
+      ['restricted', 'safe-mode', 'no-chrome', 'disable-slash-commands', 'permission-mode', 'resume',
+        'session-id', 'model', 'effort', 'strict-mcp-config', 'tools', 'setting-sources', 'include-partial-messages']
+        .every(flag => new RegExp(`^\\s*(?:-\\w,\\s*)?--${flag}(?:\\s|$)`, 'm').test(help));
   }
 }
 
@@ -89,19 +102,21 @@ export async function checkCliAvailability(
   const { HOME, USER, SHELL, LANG } = process.env;
   const env: NodeJS.ProcessEnv = { PATH: path, HOME, USER, SHELL, LANG };
   if (id === 'antigravity') env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
-  const probe = { cwd: '/', env, signal: options.signal, timeout: 3_000, killSignal: 'SIGKILL', maxBuffer: 128 * 1024 } as const;
+  if (id === 'claude') env.DISABLE_AUTOUPDATER = '1';
+  const probe = { cwd: '/', env, signal: options.signal, timeout: PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 128 * 1024 } as const;
   let version: string | undefined;
   try {
     const versionArgs = id === 'grok' ? ['--no-auto-update', '--version'] : ['--version'];
     const info = await exec(resolvedPath, versionArgs, probe);
     version = detectedVersion(id, info.stdout.trim());
     if (version) {
-      const helpArgs = id === 'codex' ? ['app-server', '--help'] : [...launch.args, '--help'];
+      const helpArgs = id === 'codex' ? ['app-server', '--help'] : id === 'claude' ? ['--help'] : [...launch.args, '--help'];
       const help = await exec(resolvedPath, helpArgs, probe);
       if (supportsLaunch(id, help.stdout, help.stderr)) {
         const available: HarnessAvailability = {
           ...base, available: true, status: 'available', version,
           ...(id === 'codex' ? { acpBridge: 'local-app-server' as const } : {}),
+          ...(id === 'claude' ? { acpBridge: 'local-agent-sdk' as const } : {}),
         };
         verifiedRoutes.set(available, { adapter, binary: resolvedPath, path });
         return available;

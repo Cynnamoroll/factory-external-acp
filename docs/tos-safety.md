@@ -4,6 +4,16 @@
 
 ## Provider eligibility
 
+**Proposed branch exception, not upstream policy:** the [experimental SDK bridge](adding-adapters.md#experimental-sdk-bridge)
+is for explicit, personal local use with an existing authorized Claude Code installation.
+Review [Anthropic's applicable agreements and authentication rules](https://code.claude.com/docs/en/legal-and-compliance)
+before live use or distribution. The plugin neither implements login nor reads tokens or supplies API keys.
+The SDK and CLI can send workspace material to the provider. Use only trusted workspaces.
+Restricted mode, an explicit `Read`/`Edit`/`Write`/`Glob`/`Grep` tool list, strict MCP configuration and a blocking
+pre-tool hook limit execution. `acceptEdits` permits workspace reads, searches and edits without review;
+other eligible requests go through one-use ACP `session/request_permission` review, and ineligible actions
+are denied. These controls are not an OS sandbox. The eligibility rules below describe upstream.
+
 Use only user-managed installations with compatible [protocol and capabilities](adding-adapters.md). Client versions are not pinned: preserve the actual detected version and check the local command help offline. Recheck the actual guarded launcher before each turn. Negotiate ACP v1 and verify required settings and safeguards before sending work; stop if incompatible. No automatic updates, private copies or network lookups for releases.
 
 - **Antigravity** uses [Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/) through `agy acp`.

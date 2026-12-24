@@ -83,7 +83,7 @@ export async function detectInstallation(
   check: OmarchyCheck = checkOmarchy,
 ): Promise<Installation> {
   const name = basename(binary);
-  if (name !== 'agy' && name !== 'grok' && name !== 'codex') return { installed: null, source: 'path' };
+  if (name !== 'agy' && name !== 'grok' && name !== 'codex' && name !== 'claude') return { installed: null, source: 'path' };
   let file = locate(binary, cwd, path);
   // Reordering a user installation must not conceal an existing shadow or promote a new one.
   if (binary === 'grok' && file !== null) {
@@ -103,16 +103,21 @@ export async function detectInstallation(
 export function matchesRelease(provider: string, info: Pick<HarnessAvailability, 'version' | 'acpBridge'>): boolean {
   if (!Object.hasOwn(SUPPORTED_VERSIONS, provider)) return false;
   // Retain the exported name for callers; eligibility is no longer release-pinned.
-  return isCliVersion(info.version) &&
-    info.acpBridge === (provider === 'codex' ? 'local-app-server' : undefined);
+  const expectedBridge = provider === 'codex'
+    ? 'local-app-server'
+    : provider === 'claude'
+      ? 'local-agent-sdk'
+      : undefined;
+  return isCliVersion(info.version) && info.acpBridge === expectedBridge;
 }
 
 export function approvalRestrictions(provider: string) {
-  if (provider !== 'codex') return;
-  return {
-    approvalPolicy: 'no-escalation' as const,
-    permissionNotice: 'workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed.',
-  };
+  if (provider === 'codex') {
+    return {
+      approvalPolicy: 'no-escalation' as const,
+      permissionNotice: 'workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed.',
+    };
+  }
 }
 
 async function inspectProvider(

@@ -210,7 +210,7 @@ esac
 
   it('registers the two native ACP harnesses and the local Codex bridge', () => {
     const registry = createDefaultRegistry();
-    assert.deepEqual(registry.listAdapters().map(x => x.id), ['antigravity', 'grok', 'codex']);
+    assert.deepEqual(registry.listAdapters().map(x => x.id), ['antigravity', 'grok', 'codex', 'claude']);
     assert.deepEqual(registry.listPlanned(), []);
     const grok = registry.get('GROK');
     assert.equal(grok.displayName, 'Grok Build CLI');
@@ -236,7 +236,7 @@ esac
     t.after(() => rm(root, { recursive: true, force: true }));
     const binaryPath = join(root, 'grok');
     const registry = createDefaultRegistry({ binaryPath: join(root, 'agy') }, { binaryPath },
-      { binaryPath: join(root, 'codex') });
+      { binaryPath: join(root, 'codex') }, { binaryPath: join(root, 'claude') });
     const grok = registry.get('grok');
     assert.equal((await grok.checkAvailability()).status, 'missing_binary');
     await writeFile(binaryPath, `#!/bin/sh

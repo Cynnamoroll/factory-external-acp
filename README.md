@@ -1,5 +1,10 @@
 # Factory External ACP
 
+**Experimental branch:** Explicit `claude` requests use a [local Claude Agent SDK bridge](docs/adding-adapters.md#experimental-sdk-bridge).
+This is a proposed exception to upstream's native ACP and provider SDK rules, not an approved release.
+Workspace reads and edits can happen without prompting. Permission requests are denied.
+Use a trusted disposable workspace. Effort levels require an explicit model and are checked against the catalog and runtime hooks.
+
 Delegate coding tasks from Factory Droid to Antigravity, Grok Build or Codex through their official CLIs. The Workstream orchestrator owns each conversation directly; follow progress in its chat and **Tasks**.
 
 ## Install

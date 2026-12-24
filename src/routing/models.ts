@@ -38,7 +38,7 @@ function match(row: HarnessModelInfo, query: string, effort?: string) {
   const embedded = !!variant && (query === row.id || shorthand || (full && input.endsWith(` ${variant}`)));
   const requested = effort ?? (embedded ? variant : undefined);
   const supported = !requested || (agy ? requested === variant :
-    row.provider === 'codex' && row.supportedEfforts?.includes(requested));
+    (row.provider === 'codex' || row.provider === 'claude') && row.supportedEfforts?.includes(requested));
   return { rank: exact ? 3 : full ? 2 : 1, model, effort: requested, supported };
 }
 
@@ -92,7 +92,8 @@ export async function resolveModels(
   }
   const variant = reservedVariant(model, effort, provider);
   const scoped = variant ? 'antigravity' : provider;
-  const providers = scoped ? [scoped] : registry.listAdapters().map(a => a.id);
+  // SDK catalog lookup opens a CLI session. Do not start it for unrelated model searches.
+  const providers = scoped ? [scoped] : registry.listAdapters().map(a => a.id).filter(id => id !== 'claude');
   const results = await Promise.allSettled(providers.map(id => listProviderModels(registry, id, probe)));
   const catalogs = [];
   let unavailable: UnavailableProvider | undefined;

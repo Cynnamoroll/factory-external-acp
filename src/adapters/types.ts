@@ -7,7 +7,7 @@ import type {
   UnrecognizedEditShape,
 } from '../acp/diagnostics.js';
 
-export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | (string & {});
+export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | 'claude' | (string & {});
 
 export type HarnessMode = 'default' | 'plan' | 'accept-edits';
 
@@ -83,7 +83,7 @@ export interface HarnessAvailability {
   agentLabel: string;
   binary: string;
   protocol: 'acp' | null;
-  acpBridge?: 'local-app-server';
+  acpBridge?: 'local-app-server' | 'local-agent-sdk';
   launch?: HarnessLaunch;
   available: boolean;
   status: HarnessAvailabilityStatus;

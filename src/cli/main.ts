@@ -293,7 +293,11 @@ export async function runCli(
             ? `${p.version ?? 'available'} (${p.resolvedPath ?? p.binary})`
             : `${p.status}${p.reason ? ` — ${p.reason}` : ''}`;
           const installed = p.installation.installed === null ? 'unknown' : p.installation.installed ? 'yes' : 'no';
-          const route = p.acpBridge ? 'ACP via local App Server bridge' : 'ACP';
+          const route = p.acpBridge === 'local-agent-sdk'
+            ? 'ACP via local Agent SDK bridge'
+            : p.acpBridge
+              ? 'ACP via local App Server bridge'
+              : 'ACP';
           io.stdout(`  - ${p.provider} ${p.agentLabel} (${p.displayName}): installed=${installed} (${p.installation.source}), ${route}=${detail}\n`);
           if (p.permissionNotice) io.stdout(`    ${p.permissionNotice}\n`);
         }

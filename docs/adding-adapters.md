@@ -16,6 +16,32 @@ Check installation quietly with Omarchy's local `--installed` check or safe exec
 
 Use natural language or `/harness`, `/harness-models` and `/harness-stop` with one generic worker. For a missing, unknown, incompatible or unverified harness, return only the available names or “No supported ACP harnesses are available.” Never prompt to install, start a login, invoke the missing provider or silently choose another one.
 
+## Experimental SDK bridge
+
+This branch proposes a single additional exception, pending maintainer approval.
+`claude` (`acpBridge: local-agent-sdk`, label from `harness_list`) uses ACP v1 to an in-process agent
+backed by the [official TypeScript SDK](https://code.claude.com/docs/en/agent-sdk/typescript).
+The SDK drives the verified user installation. There is no native `claude acp` claim,
+direct inference API or custom print-mode fallback. Platform binary packages are excluded.
+
+Name the provider explicitly. Version and help discovery does not call a model and requires `--effort` among the CLI flags.
+`harness_models` opens a short-lived SDK query without a prompt and reads `supportedModels()`, including per-model `supportedEfforts`.
+Normal turns allow `Read`, `Edit`, `Write`, `Glob` and `Grep`, gate the input stream on hook acknowledgment, effective `setPermissionMode`
+and a unique match between the SDK catalog and `getContextUsage().model`.
+`canUseTool` forwards eligible requests through ACP `session/request_permission` as single-use (`allow-once`/`reject-once`, never `updatedPermissions`), and deduplicates reviewed denials against `permission_denials`.
+Effort (`low`, `medium`, `high`, `xhigh`, `max`) requires an explicit model and must appear in that model's advertised `supportedEfforts` before input.
+Because the CLI does not expose effective effort before a turn starts (and `settings_applied` does not catch silent `'max'` downgrades),
+the bridge passes `--effort` via the SDK and verifies the applied `event.effort.level` in `PreToolUse` (blocking the tool and stopping the turn on mismatch)
+and `Stop` hooks (requiring confirmation before accepting `result`), plus `system/init` when present.
+Metadata frames (`command_lifecycle`, `rate_limit_event`) are ignored before `system/init` only after checking `session_id`;
+child (`parent_tool_use_id`), replay (`isReplay`) and `<synthetic>` frames are filtered out, and streamed text blocks are reconciled with snapshots.
+The session ID is supplied on start or resume and checked on returned events, not independently
+confirmed by the CLI before input. A mismatched event stops the turn, not a rollback.
+
+Run `pnpm test:e2e --no-cache --retries 0 tests/claude-sdk.e2e.ts` after building.
+This uses the actual SDK and packaged CLI/MCP server with a simulated vendor executable.
+It does not validate a subscription, a real edit by Claude Code or hosted use.
+
 ## Codex-only bridge
 
 The `[Codex]` integration is for personal local use. It does not change Factory's native BYOK. Every turn, including a follow-up, goes over ACP to this project's local bridge. The bridge translates to the installed, unmodified `codex app-server --stdio` using [OpenAI's documented JSON-RPC protocol](https://developers.openai.com/codex/app-server/). Codex runs its own agent loop. The launch descriptor names the bridge's CLI target, **not a native ACP command**.
