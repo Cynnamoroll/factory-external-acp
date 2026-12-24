@@ -1,5 +1,5 @@
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk/core';
-import { RequestError, type SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
+import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
 import { isSafeEffort, isSafeModelId, type HarnessModelInfo } from '../adapters/types.js';
 
 export function catalog(models: ModelInfo[]) {
@@ -20,10 +20,16 @@ export function catalog(models: ModelInfo[]) {
   return rows;
 }
 
-export function confirmedModel(rows: ReturnType<typeof catalog>, wire: string, requested?: string, requestedEffort?: string) {
+export function confirmedModel(
+  rows: ReturnType<typeof catalog>,
+  wire: string,
+  requested: string | undefined,
+  requestedEffort: string | undefined,
+  invalidParams: (message: string) => Error,
+) {
   const matches = [...rows.values()].filter(row => row.wire === wire &&
     (!requested || row.info.id === requested || row.wire === requested));
-  if (matches.length !== 1) throw RequestError.invalidParams(undefined, 'Unverified Claude model.');
+  if (matches.length !== 1) throw invalidParams('Unverified Claude model.');
   const match = matches[0]!;
   const value = requested === match.wire ? match.wire : match.info.id;
   const configOptions: SessionConfigOption[] = [{
@@ -31,7 +37,7 @@ export function confirmedModel(rows: ReturnType<typeof catalog>, wire: string, r
   }];
   if (requestedEffort) {
     if (!match.info.supportedEfforts?.includes(requestedEffort)) {
-      throw RequestError.invalidParams(undefined, 'Unverified Claude effort.');
+      throw invalidParams('Unverified Claude effort.');
     }
     configOptions.push({
       type: 'select', category: 'thought_level', id: 'thought_level', name: 'Effort',

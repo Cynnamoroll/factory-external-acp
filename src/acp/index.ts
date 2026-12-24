@@ -3,7 +3,7 @@ import { Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import {
-  ClientApp, ndJsonStream, RequestError, type ClientContext, type SessionConfigOption,
+  AgentApp, ClientApp, ndJsonStream, RequestError, type ClientContext, type SessionConfigOption,
   type NewSessionRequest, type ResumeSessionRequest,
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult } from '../adapters/types.js';
@@ -190,7 +190,8 @@ async function execute(
     const { connectClaude } = await import('../claude/index.js');
     signal.throwIfAborted();
     const sdk = connectClaude(app, adapter.binary, options.cwd, env.PATH, signal,
-      options.conversationId, options.model, options.effort, onDrift, reapTools);
+      options.conversationId, options.model, options.effort, onDrift, reapTools,
+      { AgentApp, invalidParams: message => RequestError.invalidParams(undefined, message) });
     try {
       await drive(sdk.connection);
     } finally {

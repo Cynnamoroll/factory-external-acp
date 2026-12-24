@@ -2,9 +2,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
-import {
-  AgentApp, type AgentContext, type ClientApp, type PromptResponse,
-  type RequestPermissionRequest, type RequestPermissionResponse, type SessionUpdate,
+import type {
+  AgentApp as AgentAppType, AgentContext, ClientApp, PromptResponse,
+  RequestPermissionRequest, RequestPermissionResponse, SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable';
 import { query, type EffortLevel, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk/core';
 import { catalog, confirmedModel } from './models.js';
@@ -287,7 +287,8 @@ async function stream(w: ReturnType<typeof worker>, client: AgentContext, sessio
 
 export function connectClaude(app: ClientApp, binary: string, cwd: string, path: string,
   signal: AbortSignal, resume: string | undefined, requested: string | undefined, requestedEffort: string | undefined,
-  drift: () => void, reapTools: (pid: number) => boolean) {
+  drift: () => void, reapTools: (pid: number) => boolean,
+  acp: { AgentApp: typeof AgentAppType; invalidParams: (message: string) => Error }) {
   if (requestedEffort !== undefined && !isClaudeEffort(requestedEffort)) {
     throw new Error('Unsupported Claude effort.');
   }
@@ -315,9 +316,9 @@ export function connectClaude(app: ClientApp, binary: string, cwd: string, path:
     if (mode?.mode !== 'acceptEdits') throw new Error('Unverified SDK permission mode.');
     model = (await w.sdk.getContextUsage({ detail: 'summary' })).model;
     w.verify();
-    return { configOptions: confirmedModel(rows, model, requested, effort) };
+    return { configOptions: confirmedModel(rows, model, requested, effort, acp.invalidParams) };
   }
-  const agent = new AgentApp()
+  const agent = new acp.AgentApp()
     .onRequest('initialize', () => ({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } }))
     .onRequest('session/new', async ({ params }) => ({ sessionId: id, ...await open(params.cwd) }))
     .onRequest('session/resume', ({ params }) => open(params.cwd, params.sessionId))
