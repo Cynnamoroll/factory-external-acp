@@ -11,6 +11,7 @@ export function ready(adapter: HarnessAdapter) {
     binary: adapter.binary, protocol: 'acp', launch: adapter.launch,
     version: SUPPORTED_VERSIONS[adapter.id as keyof typeof SUPPORTED_VERSIONS],
     ...(adapter.id === 'codex' ? { acpBridge: 'local-app-server' as const } : {}),
+    ...(adapter.id === 'claude' ? { acpBridge: 'local-agent-sdk' as const } : {}),
     available: true, status: 'available',
   });
 }

@@ -14,7 +14,45 @@ Disable Antigravity updates with `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the child
 
 Check installation quietly with Omarchy's local `--installed` check or safe executable discovery elsewhere. Check version and relevant command help only for installed providers. Do not call a model during discovery. `listAdapters()` describes implementation support; `listAllProviders()` offers only the installed, ACP-capable subset.
 
-Use natural language or `/harness`, `/harness-models` and `/harness-stop` with one generic worker. For a missing, unknown, incompatible or unverified harness, return only the available names or “No supported ACP harnesses are available.” Never prompt to install, start a login, invoke the missing provider or silently choose another one.
+Use natural language or `/harness`, `/harness-models` and `/harness-stop` with one generic worker. For a missing, unknown, incompatible or unverified harness, return only the available names or “No supported ACP harnesses are available.” If the search runs out of time without finding any, report that it did not finish instead. Never prompt to install, start a login, invoke the missing provider or silently choose another one.
+
+## Experimental SDK bridge
+
+This branch proposes a single additional exception, pending maintainer approval.
+The adapter is not registered by default. Set `FBE_EXPERIMENTAL_CLAUDE=1` in the CLI or MCP server environment to enable it.
+`claude` (`acpBridge: local-agent-sdk`, label from `harness_list`) uses ACP v1 to an in-process agent
+backed by the [official TypeScript SDK](https://code.claude.com/docs/en/agent-sdk/typescript).
+The SDK drives the verified user installation. There is no native `claude acp` claim,
+direct inference API or custom print-mode fallback. Platform binary packages are excluded.
+
+Name the provider explicitly. Version and help discovery does not call a model and requires `--effort` among the CLI flags.
+`harness_models` opens a short-lived SDK query without a prompt and reads `supportedModels()`, including per-model `supportedEfforts`.
+Normal turns allow `Read`, `Edit`, `Write`, `Glob` and `Grep`, gate the input stream on hook acknowledgment, effective `setPermissionMode`
+and a unique match between the SDK catalog and `getContextUsage().model`.
+`canUseTool` forwards eligible requests through ACP `session/request_permission` as single-use (`allow-once`/`reject-once`, never `updatedPermissions`), and deduplicates reviewed denials against `permission_denials`. Local denials end the turn normally; only a `refusal` stop reason from the SDK is reported as a provider refusal.
+A withdrawn request cancels its review without affecting later ones. Writes to `.claude/settings.json` and `.claude/settings.local.json` are blocked in `PreToolUse` and again before review.
+The worker gets only the vetted environment: allowed overrides and removals apply, API-key variables are never forwarded.
+Effort (`low`, `medium`, `high`, `xhigh`, `max`) requires an explicit model and must appear in that model's advertised `supportedEfforts` before input.
+The bridge passes `--effort` via the SDK and, before any prompt, requires `get_settings` to report the same `applied.effort`. A different or missing value stops the turn with no prompt sent.
+
+**Also pending maintainer approval, as part of this exception:** reading effective effort uses the SDK's `getSettings()` method, which sends the `get_settings` control request.
+The method exists at runtime but is missing from the public `Query` type, so it is not a documented public API. The reply also contains the CLI's merged settings. The bridge reads only `applied.effort` and does not log or forward the rest.
+The public types report effective effort only after a prompt, in hook events and sometimes `system/init`, too late to stop an unconfirmed turn. A missing method or changed reply also stops the turn before any prompt.
+Recheck this on every SDK upgrade and switch to a public equivalent if one appears. If this request is not approved, reject effort selection rather than sending an unconfirmed prompt.
+
+Hooks then detect drift: `PreToolUse` blocks the tool and stops the turn on a mismatched `event.effort.level`,
+and `Stop` must match before any `result` is accepted, including after a denial. A terminal SDK error always fails the turn, even after a denial or without `Stop`. `system/init` is checked when it reports effort.
+Metadata frames (`command_lifecycle`, `rate_limit_event`) are ignored before `system/init` only after checking `session_id`;
+child (`parent_tool_use_id`), replay (`isReplay`) and `<synthetic>` frames are filtered out, and streamed text blocks are reconciled with snapshots.
+The session ID is supplied on start or resume and checked on returned events, not independently
+confirmed by the CLI before input. A mismatched event stops the turn, not a rollback.
+
+The SDK is a dependency of `src/claude` only. `pnpm build` bundles it into `plugin/bin/claude-bridge.mjs` and `dist/claude/index.js`,
+then `scripts/check-dist.mjs` imports the built `dist/` entry points.
+
+Run `pnpm test:e2e --no-cache --retries 0 tests/claude-sdk.e2e.ts` after building.
+This uses the actual SDK and packaged CLI/MCP server with a simulated vendor executable.
+It does not validate a subscription, a real edit by Claude Code or hosted use.
 
 ## Codex-only bridge
 

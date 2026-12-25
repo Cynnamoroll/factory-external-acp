@@ -35,9 +35,10 @@ export async function prepareDelegation(
   spaceOptions?: SpaceClientOptions,
   probe?: InstallationProbe,
   factoryAttested = false,
+  signal?: AbortSignal,
 ) {
   const cwd = await realpath(args.cwd ?? process.cwd());
-  const adapter = await selectProvider(registry, args.provider, probe, cwd);
+  const adapter = await selectProvider(registry, args.provider, probe, cwd, signal);
   // Reject incompatible legacy settings before creating a task or opening a session.
   launchArgs(adapter, { ...args, cwd });
   const conversationId = args.conversationId;

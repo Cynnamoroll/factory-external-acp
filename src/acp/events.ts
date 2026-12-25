@@ -69,6 +69,8 @@ export class TurnEvents {
     if (u.sessionUpdate !== 'tool_call' && u.sessionUpdate !== 'tool_call_update') return;
     if (this.result.provider === 'codex' && u._meta?.['factory/denied'] === true) {
       this.deny(u.toolCallId, u.kind, undefined, 'no_escalation');
+    } else if (this.result.provider === 'claude' && u._meta?.['factory/denied'] === true) {
+      this.deny(u.toolCallId, u.kind, undefined, 'request_ineligible');
     } else if (this.result.provider === 'codex' && u._meta?.['factory/providerDeclined'] === true) {
       this.deny(u.toolCallId, u.kind);
       this.signal('provider_refused');

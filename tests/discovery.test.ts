@@ -17,7 +17,8 @@ import { GrokAdapter } from '../src/adapters/grok.js';
 import { createDefaultRegistry, HarnessRegistry } from '../src/adapters/registry.js';
 import { runCli } from '../src/cli/main.js';
 import {
-  approvalRestrictions, detectInstallation, inspectProviders, matchesRelease, type InstallationProbe,
+  approvalRestrictions, detectInstallation, inspectProviders, matchesRelease, selectProvider,
+  type InstallationProbe,
 } from '../src/discovery/index.js';
 import { createHarnessMcpServer } from '../src/mcp/server.js';
 import { RunStore } from '../src/runner/index.js';
@@ -176,6 +177,67 @@ describe('Quiet installation detection', () => {
     assert.deepEqual(await available(), []);
   });
 
+  it('keeps installed providers whose version or help probe is slow on a cold start', async t => {
+    const root = await workspace(t);
+    const bin = await isolatedBinaries(root);
+    // Real delays: execFile timeouts do not use the mockable global timers.
+    await writeFile(join(bin, 'agy'), `#!/bin/sh
+case "$*" in
+  "--version") sleep 3.5 && echo '1.5.29' ;;
+  "acp --help") echo 'Usage: agy acp [flags]' ;;
+  *) exit 2 ;;
+esac
+`);
+    await writeFile(join(bin, 'grok'), `#!/bin/sh
+case "$*" in
+  "--no-auto-update --version") echo '${UNIFIED_GROK_VERSION}' ;;
+  "--no-auto-update agent stdio --help") sleep 3.5 && echo 'Usage: grok agent stdio [OPTIONS]' ;;
+  *) exit 2 ;;
+esac
+`);
+    const registry = new HarnessRegistry([
+      new AntigravityAdapter({ binaryPath: join(bin, 'agy') }),
+      new GrokAdapter({ binaryPath: join(bin, 'grok') }),
+    ]);
+    assert.deepEqual((await inspectProviders(registry)).map(p => p.provider), ['antigravity', 'grok']);
+  });
+
+  it('stops slow probes on cancellation without searching for alternatives', async t => {
+    const root = await workspace(t);
+    const bin = await isolatedBinaries(root);
+    await writeFile(join(bin, 'agy'), '#!/bin/sh\nexec sleep 8\n');
+    await writeFile(join(bin, 'grok'), '#!/bin/sh\necho called >> "$0.log"\nexit 2\n');
+    const registry = new HarnessRegistry([
+      new AntigravityAdapter({ binaryPath: join(bin, 'agy') }),
+      new GrokAdapter({ binaryPath: join(bin, 'grok') }),
+    ]);
+    const started = Date.now();
+    await assert.rejects(selectProvider(registry, 'antigravity', undefined, undefined, AbortSignal.timeout(300)),
+      { name: 'TimeoutError' });
+    assert.ok(Date.now() - started < 5000);
+    assert.equal(existsSync(join(bin, 'grok.log')), false);
+  });
+
+  it('does not report an unfinished search for alternatives as a verified absence', async t => {
+    const installed: InstallationProbe = async () => ({ installed: true, source: 'path' });
+    const agy = new AntigravityAdapter();
+    const grok = new GrokAdapter();
+    const registry = new HarnessRegistry([agy, grok]);
+    agy.checkAvailability = async () => { throw new Error('unusable'); };
+    grok.checkAvailability = async () => { throw new Error('unusable'); };
+    await assert.rejects(selectProvider(registry, 'antigravity', installed),
+      { message: 'No supported ACP harnesses are available.' });
+    const deadline = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+    grok.checkAvailability = async options => {
+      deadline.abort();
+      options?.signal?.throwIfAborted();
+      return assert.fail('The search deadline must reach each probe');
+    };
+    await assert.rejects(selectProvider(registry, 'antigravity', installed),
+      { message: 'The check for available ACP harnesses did not finish in time.' });
+  });
+
   it('reports actual native versions, not historical baselines, with standard ACP help', async t => {
     const root = await workspace(t);
     const bin = await isolatedBinaries(root);
@@ -272,7 +334,10 @@ describe('Installed ACP choices', () => {
     const bin = await isolatedBinaries(root);
     const binaryPath = join(bin, 'codex');
     const registry = createDefaultRegistry(
-      { binaryPath: join(bin, 'agy') }, { binaryPath: join(bin, 'grok') }, { binaryPath },
+      { binaryPath: join(bin, 'agy') },
+      { binaryPath: join(bin, 'grok') },
+      { binaryPath },
+      { binaryPath: join(bin, 'claude') },
     );
     const { call, cli } = await controls(t, registry, new RunStore({ baseDir: join(root, 'data') }));
     const list = await call('harness_list');

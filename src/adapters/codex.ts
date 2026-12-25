@@ -28,9 +28,9 @@ export class CodexAdapter implements HarnessAdapter {
     return checkCliAvailability(this, options);
   }
 
-  async listModels(availability?: HarnessAvailability): Promise<HarnessModelInfo[]> {
-    const { binary, path } = await modelLauncher(this, availability);
+  async listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
+    const { binary, path } = await modelLauncher(this, availability, signal);
     const { listCodexModels } = await import('../codex/index.js');
-    return listCodexModels(binary, path);
+    return listCodexModels(binary, path, signal);
   }
 }

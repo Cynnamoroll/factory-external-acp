@@ -79,11 +79,15 @@ export interface WorkstreamTaskSyncController {
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   antigravity: 'Antigravity',
   grok: 'Grok',
+  codex: 'Codex',
+  claude: 'Claude Code',
 };
 
 const PROVIDER_AGENT_LABELS: Record<string, string> = {
   antigravity: '[Antigravity]',
   grok: '[Grok]',
+  codex: '[Codex]',
+  claude: '[Claude]',
 };
 
 const PROVIDER_CODES: Record<string, string> = {

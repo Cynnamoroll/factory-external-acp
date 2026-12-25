@@ -1,12 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import {
-  ClientApp, ndJsonStream, RequestError, type ClientContext, type SessionConfigOption,
+  AgentApp, ClientApp, ndJsonStream, RequestError, type ClientContext, type SessionConfigOption,
   type NewSessionRequest, type ResumeSessionRequest,
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult } from '../adapters/types.js';
+import { vettedEnv } from '../adapters/worker-env.js';
 import { codexEnv, connectCodex } from '../codex/index.js';
 import type { PermissionDenialDetail, PermissionDenialReason } from './diagnostics.js';
 import { TurnEvents } from './events.js';
@@ -19,12 +21,7 @@ export { isEligiblePermission } from './permissions.js';
 function workerEnv(provider: string, { cwd, extraEnv }: HarnessRunOptions): NodeJS.ProcessEnv {
   if (provider === 'codex') return codexEnv(cwd, extraEnv);
   if (provider === 'antigravity') return { ...process.env, ...extraEnv, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
-  // Use the user's launcher and guarded PATH without inheriting API-key overrides.
-  const env: NodeJS.ProcessEnv = { PWD: cwd };
-  for (const key of ['HOME', 'PATH', 'USER', 'SHELL', 'LANG', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
-    env[key] = extraEnv && Object.hasOwn(extraEnv, key) ? extraEnv[key] : process.env[key];
-  }
-  return env;
+  return vettedEnv(provider, cwd, extraEnv);
 }
 
 function reapTools(pid: number): boolean {
@@ -138,7 +135,9 @@ async function execute(
   const result = events.result;
   const disclosure = adapter.id === 'codex'
     ? 'Codex workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. No escalation approvals are available.'
-    : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
+    : adapter.id === 'claude'
+      ? 'Claude Agent SDK: workspace reads, searches, and edits may run without prompting; other eligible requests are sent via ACP for review. No shell or bypass.'
+      : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
   result.warnings.push(disclosure);
   events.emit({ type: 'status', state: 'starting', message: disclosure });
   const decisions = new AbortController();
@@ -156,7 +155,7 @@ async function execute(
       }
       if (live) events.update(params.update);
     })
-    .onRequest('session/request_permission', async ({ params }) => {
+    .onRequest('session/request_permission', async ({ params, signal: withdrawn }) => {
       if (!live || params.sessionId !== result.conversationId || signal.aborted) {
         return { outcome: { outcome: 'cancelled' } };
       }
@@ -167,7 +166,7 @@ async function execute(
       let blockedLabel: string | undefined;
       let reason: PermissionDenialReason | undefined;
       let detail: PermissionDenialDetail | undefined;
-      const reply = await decidePermission(params, options, decisions.signal, seen, label => {
+      const reply = await decidePermission(params, options, AbortSignal.any([decisions.signal, withdrawn]), seen, label => {
         blockedLabel = label;
       }, adapter.id, (code, check, denialDetail) => {
         reason ??= code;
@@ -183,6 +182,22 @@ async function execute(
     });
   signal.throwIfAborted();
   const env = workerEnv(adapter.id, options);
+  if (adapter.id === 'claude') {
+    if (!env.PATH) throw new TurnError('Claude requires the guarded worker PATH.');
+    const { connectClaude } = await import('../claude/index.js');
+    signal.throwIfAborted();
+    const sdk = connectClaude(app, adapter.binary, options.cwd, env, signal,
+      options.conversationId, options.model, options.effort, onDrift, reapTools,
+      { AgentApp, invalidParams: message => RequestError.invalidParams(undefined, message) });
+    try {
+      await drive(sdk.connection);
+    } finally {
+      sdk.connection.close();
+      result.exitCode = await sdk.shutdown() ?? null;
+    }
+    if (result.exitCode !== 0 && result.status === 'success') throw new TurnError('Claude SDK worker exited abnormally.');
+    return;
+  }
   if (adapter.id === 'codex' && !env.PATH) throw new TurnError('Codex requires the guarded worker PATH.');
   const child = spawn(adapter.binary, args, {
     cwd: options.cwd, env, detached: process.platform !== 'win32',
@@ -212,79 +227,17 @@ async function execute(
   const connection = adapter.id === 'codex'
     ? connectCodex(app, child, options.cwd, env.PATH!, onDrift)
     : app.connect(nativeStream());
-  const { agent } = connection;
-  let closeAcknowledged = false;
   let cleanupSignal: NodeJS.Signals | undefined;
-  let stopTimer: NodeJS.Timeout | undefined;
-  const stop = () => {
-    decisions.abort();
-    if (live && result.conversationId) {
-      void agent.notify('session/cancel', { sessionId: result.conversationId }).catch(() => {});
-      stopTimer = setTimeout(() => connection.close(), grace);
-    } else {
-      connection.close();
-    }
-  };
-  signal.addEventListener('abort', stop, { once: true });
+  let closeAcknowledged = false;
   try {
-    const { sessionId, config, canClose } = await session(agent, options, events, signal);
-    try {
-      try {
-        Object.assign(result, await configure(adapter.id, agent, sessionId, config, options, signal));
-        configured = true;
-        // Watch for drift while the runner commits the verified selection.
-        // Output and permission requests still belong to no live prompt.
-        signal.throwIfAborted();
-        if (options.beforePrompt) {
-          try {
-            await options.beforePrompt({
-              provider: adapter.id, conversationId: sessionId, model: result.model, effort: result.effort,
-            });
-          } catch {
-            delete result.model;
-            delete result.effort;
-            throw new TurnError('Could not verify and save the ACP configuration. No prompt sent.');
-          }
-        }
-      } finally {
-        // Preserve the conversation binding even when a setting is rejected.
-        events.emit({
-          type: 'init', conversationId: sessionId, cwd: options.cwd,
-          model: signal.aborted ? undefined : result.model, effort: signal.aborted ? undefined : result.effort,
-        });
-      }
-      signal.throwIfAborted();
-      live = true;
-      const reply = await agent.request('session/prompt', {
-        sessionId, prompt: [{ type: 'text', text: options.prompt }],
-      });
-      events.complete(reply);
-    } finally {
-      live = false;
-      configured = false;
-      decisions.abort();
-      if (canClose && !signal.aborted) {
-        try {
-          await agent.request('session/close', { sessionId }, {
-            cancellationSignal: AbortSignal.timeout(grace), stopWaitingOnCancel: true,
-          });
-          closeAcknowledged = true;
-        } catch {
-          result.warnings.push('Could not confirm session close. The worker was stopped.');
-        }
-      }
-    }
+    closeAcknowledged = await drive(connection);
   } catch (error) {
     if (spawnError) throw new TurnError(`Could not launch the ${adapter.displayName} ACP worker.`);
     throw error;
   } finally {
-    signal.removeEventListener('abort', stop);
-    clearTimeout(stopTimer);
     closing = Date.now();
     const output = child.stdout instanceof Socket ? child.stdout : undefined;
     const before = output?.bytesRead ?? 0;
-    // Closing the SDK cancels the stdout reader. Keep draining until the
-    // worker has flushed after stdin EOF, with live events and approvals off.
     try {
       cleanupSignal = await shutdown(child, closed, grace);
     } finally {
@@ -302,6 +255,75 @@ async function execute(
       throw new TurnError('The ACP worker exited abnormally. Review partial work.');
     }
     result.warnings.push(`The ACP session closed successfully, but the worker required ${cleanupSignal} during cleanup.`);
+  }
+
+  async function drive(connection: ReturnType<ClientApp['connect']>) {
+    const { agent } = connection;
+    let closeAcknowledged = false;
+    let stopTimer: NodeJS.Timeout | undefined;
+    const stop = () => {
+      decisions.abort();
+      if (live && result.conversationId) {
+        void agent.notify('session/cancel', { sessionId: result.conversationId }).catch(() => {});
+        stopTimer = setTimeout(() => connection.close(), grace);
+      } else {
+        connection.close();
+      }
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      const { sessionId, config, canClose } = await session(agent, options, events, signal);
+      try {
+        try {
+          Object.assign(result, await configure(adapter.id, agent, sessionId, config, options, signal));
+          configured = true;
+          // Watch for drift while the runner commits the verified selection.
+          // Output and permission requests still belong to no live prompt.
+          signal.throwIfAborted();
+          if (options.beforePrompt) {
+            try {
+              await options.beforePrompt({
+                provider: adapter.id, conversationId: sessionId, model: result.model, effort: result.effort,
+              });
+            } catch {
+              delete result.model;
+              delete result.effort;
+              throw new TurnError('Could not verify and save the ACP configuration. No prompt sent.');
+            }
+          }
+        } finally {
+          // Preserve the conversation binding even when a setting is rejected.
+          events.emit({
+            type: 'init', conversationId: sessionId, cwd: options.cwd,
+            model: signal.aborted ? undefined : result.model, effort: signal.aborted ? undefined : result.effort,
+          });
+        }
+        signal.throwIfAborted();
+        live = true;
+        const reply = await agent.request('session/prompt', {
+          sessionId, prompt: [{ type: 'text', text: options.prompt }],
+        });
+        events.complete(reply);
+      } finally {
+        live = false;
+        configured = false;
+        decisions.abort();
+        if (canClose && !signal.aborted) {
+          try {
+            await agent.request('session/close', { sessionId }, {
+              cancellationSignal: AbortSignal.timeout(grace), stopWaitingOnCancel: true,
+            });
+            closeAcknowledged = true;
+          } catch {
+            result.warnings.push('Could not confirm session close. The worker was stopped.');
+          }
+        }
+      }
+      return closeAcknowledged;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      clearTimeout(stopTimer);
+    }
   }
 }
 
@@ -324,7 +346,9 @@ export async function runAcpTurn(
       throw new TurnError('Invalid ACP timeoutSeconds.');
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1000);
-    await execute(adapter, { ...options, cwd: resolve(options.cwd) }, events,
+    // Claude reports its real working directory, which must match exactly.
+    const cwd = adapter.id === 'claude' ? await realpath(options.cwd) : resolve(options.cwd);
+    await execute(adapter, { ...options, cwd }, events,
       AbortSignal.any([signal, drift.signal]), grace, () => drift.abort());
   } catch (error) {
     result.status = 'error';

@@ -11788,7 +11788,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve11.call(this, root, ref);
+      let _sch = resolve12.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a = root.localRefs) === null || _a === void 0 ? void 0 : _a[ref];
         const { schemaId } = this.opts;
@@ -11815,7 +11815,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve11(root, ref) {
+    function resolve12(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -12675,11 +12675,11 @@ var require_fast_uri = __commonJS({
         normalizeString(uri, options);
       } else if (typeof uri === "object") {
         uri = /** @type {T} */
-        parse3(serialize(uri, options), options);
+        parse4(serialize(uri, options), options);
       }
       return uri;
     }
-    function resolve11(baseURI, relativeURI, options) {
+    function resolve12(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -12718,8 +12718,8 @@ var require_fast_uri = __commonJS({
     function resolveComponent(base, relative4, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
-        base = parse3(serialize(base, options), options);
-        relative4 = parse3(serialize(relative4, options), options);
+        base = parse4(serialize(base, options), options);
+        relative4 = parse4(serialize(relative4, options), options);
       }
       options = options || {};
       if (!options.tolerant && relative4.scheme) {
@@ -13037,7 +13037,7 @@ var require_fast_uri = __commonJS({
       }
       return { parsed, malformedAuthorityOrPort, malformedPercentEncoding, malformedSchemeSpecific, malformedHost, malformedScheme };
     }
-    function parse3(uri, opts) {
+    function parse4(uri, opts) {
       return parseWithStatus(uri, opts).parsed;
     }
     function normalizeString(uri, opts) {
@@ -13070,11 +13070,11 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize: normalize2,
-      resolve: resolve11,
+      resolve: resolve12,
       resolveComponent,
       equal,
       serialize,
-      parse: parse3
+      parse: parse4
     };
     module.exports = fastUri;
     module.exports.default = fastUri;
@@ -15742,9 +15742,9 @@ var require_ajv = __commonJS({
   }
 });
 
-// node_modules/.pnpm/ajv-formats@3.0.1_ajv@8.20.0/node_modules/ajv-formats/dist/formats.js
+// node_modules/.pnpm/ajv-formats@3.0.1/node_modules/ajv-formats/dist/formats.js
 var require_formats = __commonJS({
-  "node_modules/.pnpm/ajv-formats@3.0.1_ajv@8.20.0/node_modules/ajv-formats/dist/formats.js"(exports) {
+  "node_modules/.pnpm/ajv-formats@3.0.1/node_modules/ajv-formats/dist/formats.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.formatNames = exports.fastFormats = exports.fullFormats = void 0;
@@ -15945,9 +15945,9 @@ var require_formats = __commonJS({
   }
 });
 
-// node_modules/.pnpm/ajv-formats@3.0.1_ajv@8.20.0/node_modules/ajv-formats/dist/limit.js
+// node_modules/.pnpm/ajv-formats@3.0.1/node_modules/ajv-formats/dist/limit.js
 var require_limit = __commonJS({
-  "node_modules/.pnpm/ajv-formats@3.0.1_ajv@8.20.0/node_modules/ajv-formats/dist/limit.js"(exports) {
+  "node_modules/.pnpm/ajv-formats@3.0.1/node_modules/ajv-formats/dist/limit.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.formatLimitDefinition = void 0;
@@ -16017,9 +16017,9 @@ var require_limit = __commonJS({
   }
 });
 
-// node_modules/.pnpm/ajv-formats@3.0.1_ajv@8.20.0/node_modules/ajv-formats/dist/index.js
+// node_modules/.pnpm/ajv-formats@3.0.1/node_modules/ajv-formats/dist/index.js
 var require_dist = __commonJS({
-  "node_modules/.pnpm/ajv-formats@3.0.1_ajv@8.20.0/node_modules/ajv-formats/dist/index.js"(exports, module) {
+  "node_modules/.pnpm/ajv-formats@3.0.1/node_modules/ajv-formats/dist/index.js"(exports, module) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     var formats_1 = require_formats();
@@ -16506,17 +16506,52 @@ var init_diagnostics = __esm({
   }
 });
 
+// src/acp/protected-paths.ts
+import { lstatSync as lstatSync2, realpathSync } from "node:fs";
+import { dirname, isAbsolute as isAbsolute2, join as join2, parse as parse3, resolve as resolve2, sep as sep2 } from "node:path";
+function physicalPath(path2) {
+  const { root } = parse3(path2);
+  let current2 = root;
+  for (const part of path2.slice(root.length).split(sep2)) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      current2 = dirname(current2);
+      continue;
+    }
+    const next = join2(current2, part);
+    current2 = lstatSync2(next, { throwIfNoEntry: false }) ? realpathSync(next) : next;
+  }
+  return current2;
+}
+function isClaudeSettingsPath(cwd, path2) {
+  const target = resolve2(cwd, path2);
+  if (claudeSettings.test(target)) return true;
+  try {
+    const raw = isAbsolute2(path2) ? path2 : `${resolve2(cwd)}${sep2}${path2}`;
+    return [target, raw].some((candidate) => claudeSettings.test(physicalPath(candidate)));
+  } catch {
+    return true;
+  }
+}
+var claudeSettings;
+var init_protected_paths = __esm({
+  "src/acp/protected-paths.ts"() {
+    "use strict";
+    claudeSettings = /[\\/]\.claude[\\/]settings(?:\.local)?\.json$/i;
+  }
+});
+
 // src/acp/permissions.ts
 import { randomUUID } from "node:crypto";
-import { lstatSync as lstatSync2, realpathSync } from "node:fs";
-import { isAbsolute as isAbsolute2, join as join2, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+import { lstatSync as lstatSync3, realpathSync as realpathSync2 } from "node:fs";
+import { isAbsolute as isAbsolute3, join as join3, relative as relative2, resolve as resolve3, sep as sep3 } from "node:path";
 function isSafeDeniedLabel(value) {
   return typeof value === "string" && /^(?:pwd|(?:npm|pnpm|yarn) (?:run )?(?:test|lint|typecheck|build)|node --test)$/.test(value);
 }
 function workspaceRelative(cwd, path2) {
   if (!path2 || path2.length > 4096 || controls.test(path2) || path2.split(/[\\/]/).some((p) => p === ".." || sensitiveFile.test(p))) return;
-  const rel = relative2(cwd, resolve2(cwd, path2));
-  if (rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute2(rel)) return;
+  const rel = relative2(cwd, resolve3(cwd, path2));
+  if (rel === ".." || rel.startsWith(`..${sep3}`) || isAbsolute3(rel)) return;
   return rel;
 }
 function safePath(cwd, path2, rootRead = false) {
@@ -16524,16 +16559,19 @@ function safePath(cwd, path2, rootRead = false) {
   if (rel === void 0) return false;
   let current2 = cwd;
   try {
-    if (realpathSync(cwd) !== cwd) return false;
-    if (!rel) return rootRead && lstatSync2(cwd).isDirectory();
-    for (const part of rel.split(sep2)) {
-      current2 = join2(current2, part);
-      if (lstatSync2(current2, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    if (realpathSync2(cwd) !== cwd) return false;
+    if (!rel) return rootRead && lstatSync3(cwd).isDirectory();
+    for (const part of rel.split(sep3)) {
+      current2 = join3(current2, part);
+      if (lstatSync3(current2, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
     }
     return true;
   } catch {
     return false;
   }
+}
+function safeWrite(cwd, path2) {
+  return safePath(cwd, path2) && !isClaudeSettingsPath(cwd, path2);
 }
 function words(command) {
   if (!command || command.length > 512 || /[;&|`$<>\\]|[^\S ]/u.test(command) || controls.test(command)) return;
@@ -16551,7 +16589,7 @@ function words(command) {
 function safeFile(cwd, path2) {
   if (!safePath(cwd, path2)) return false;
   try {
-    return lstatSync2(resolve2(cwd, path2)).isFile();
+    return lstatSync3(resolve3(cwd, path2)).isFile();
   } catch {
     return false;
   }
@@ -16635,9 +16673,9 @@ function safeCommand(cwd, command) {
   if (args && routineCommand(cwd, args)) return true;
   if (sensitive.test(command) || command.length > 512 || command.includes("..")) return false;
   const write = /^(?:echo|printf) [\w .%'"\\-]+(?: *> *>? *([\w./-]+))?$/.exec(command);
-  if (write) return !write[1] || safePath(cwd, write[1]);
+  if (write) return !write[1] || safeWrite(cwd, write[1]);
   const touch = /^touch ([\w./-]+)$/.exec(command);
-  if (touch) return !touch[1].startsWith("-") && safePath(cwd, touch[1]);
+  if (touch) return !touch[1].startsWith("-") && safeWrite(cwd, touch[1]);
   return false;
 }
 function isValidLabel(value) {
@@ -16645,11 +16683,11 @@ function isValidLabel(value) {
 }
 function ineligibleCheck(request) {
   const { command, paths, cwd, kind } = request;
-  if (!isAbsolute2(cwd)) return "ineligible_cwd";
+  if (!isAbsolute3(cwd)) return "ineligible_cwd";
   if (!Array.isArray(paths) || paths.length > 16) return "ineligible_path_count";
   if (!isValidLabel(request.conversationId) || !isValidLabel(request.toolCallId)) return "ineligible_identifier";
   if (!isValidLabel(request.title)) return "ineligible_title";
-  if (!paths.every((path2) => typeof path2 === "string" && safePath(cwd, path2, kind === "read"))) {
+  if (!paths.every((path2) => typeof path2 === "string" && (kind === "edit" ? safeWrite(cwd, path2) : safePath(cwd, path2, kind === "read")))) {
     return "ineligible_path_safety";
   }
   if (kind === "execute") {
@@ -16722,7 +16760,7 @@ function inspectFileContent(call, cwd, gate = "file_content") {
           if (!Object.hasOwn(content, i)) return "other";
           const item2 = content[i];
           if (!item2 || typeof item2 !== "object" || item2.type !== "diff") return "other";
-          if (!target || item2.path !== target || !isAbsolute2(target) || typeof item2.oldText !== "string") {
+          if (!target || item2.path !== target || !isAbsolute3(target) || typeof item2.oldText !== "string") {
             otherDiff = true;
           }
         }
@@ -16731,7 +16769,7 @@ function inspectFileContent(call, cwd, gate = "file_content") {
       if (!Object.hasOwn(content, 0)) return "other";
       const item = content[0];
       if (!item || typeof item !== "object" || item.type !== "diff") return "other";
-      return target && item.path === target && isAbsolute2(target) && typeof item.oldText === "string" ? "same_target_diff" : "other_diff";
+      return target && item.path === target && isAbsolute3(target) && typeof item.oldText === "string" ? "same_target_diff" : "other_diff";
     };
     const hasItemMeta = (list) => {
       if (!Array.isArray(list)) return false;
@@ -16808,7 +16846,7 @@ function describeAction(sessionId, cwd, call) {
     return fail("unrecognized_command_fields");
   }
   for (const dir of [raw?.Cwd, raw?.cwd]) {
-    if (dir !== void 0 && (typeof dir !== "string" || !dir.trim() || !safePath(cwd, dir, true) || resolve2(cwd, dir) !== cwd)) {
+    if (dir !== void 0 && (typeof dir !== "string" || !dir.trim() || !safePath(cwd, dir, true) || resolve3(cwd, dir) !== cwd)) {
       return fail("unrecognized_cwd");
     }
   }
@@ -16962,6 +17000,7 @@ var init_permissions = __esm({
     "use strict";
     init_antigravity_input();
     init_diagnostics();
+    init_protected_paths();
     sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
     controls = /[\p{Cc}\p{Cf}]/u;
     sensitiveFile = /(?:\.(?:git|ssh|env)\b|api[\s_-]?key|private[\s_-]?key|(?:^|[\W_])(?:sudo|authorization|credentials?|secrets?|tokens?|passwords?)(?:[\W_]|$)|^(?:\.npmrc|\.netrc|id_(?:rsa|ed25519))$|\.(?:pem|p12|pfx|key)$)/i;
@@ -16983,6 +17022,9 @@ function isSafeModelId(value) {
 }
 function isSafeEffort(value) {
   return typeof value === "string" && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
+}
+function isClaudeEffort(value) {
+  return typeof value === "string" && /^(?:low|medium|high|xhigh|max)$/.test(value);
 }
 function normalizeModelSelection(provider, model, effort) {
   if (model !== void 0 && !isSafeModelId(model)) throw new Error("Invalid model ID.");
@@ -17024,9 +17066,9 @@ var init_types2 = __esm({
 });
 
 // src/adapters/grok-path.ts
-import { accessSync, constants as constants2, existsSync, realpathSync as realpathSync2, statSync } from "node:fs";
+import { accessSync, constants as constants2, existsSync, realpathSync as realpathSync3, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute as isAbsolute4, join as join4, resolve as resolve4, sep as sep3 } from "node:path";
+import { delimiter, dirname as dirname2, isAbsolute as isAbsolute5, join as join5, resolve as resolve5, sep as sep4 } from "node:path";
 function executable(file) {
   try {
     accessSync(file, constants2.X_OK);
@@ -17039,12 +17081,12 @@ function trusted(file, home, cwd) {
   const uid = process.getuid?.();
   if (uid === void 0 || !executable(file)) return false;
   try {
-    for (const candidate of [file, realpathSync2(file)]) {
-      if (!candidate.startsWith(home + sep3)) return false;
-      for (let entry = candidate; entry !== dirname(entry); entry = dirname(entry)) {
+    for (const candidate of [file, realpathSync3(file)]) {
+      if (!candidate.startsWith(home + sep4)) return false;
+      for (let entry = candidate; entry !== dirname2(entry); entry = dirname2(entry)) {
         const stat2 = statSync(entry);
         if (stat2.uid !== uid || stat2.mode & 18) return false;
-        if (stat2.isDirectory() && (existsSync(join4(entry, ".git")) || entry === cwd && cwd !== home)) return false;
+        if (stat2.isDirectory() && (existsSync(join5(entry, ".git")) || entry === cwd && cwd !== home)) return false;
         if (entry === home) break;
       }
     }
@@ -17063,21 +17105,21 @@ function sameFile(a, b) {
   }
 }
 function grokPath(path2 = process.env.PATH ?? "", cwd = process.cwd(), home = homedir()) {
-  if (!isAbsolute4(home) || home !== resolve4(home) || home === "/") return path2;
+  if (!isAbsolute5(home) || home !== resolve5(home) || home === "/") return path2;
   const entries = path2.split(delimiter);
-  const dispatcher = join4(home, ".local/state/omarchy/agent-accounts/bin");
-  const user = join4(home, ".local/bin");
+  const dispatcher = join5(home, ".local/state/omarchy/agent-accounts/bin");
+  const user = join5(home, ".local/bin");
   if (!entries.includes(dispatcher)) return path2;
-  const first = entries.findIndex((dir) => executable(resolve4(cwd, dir, "grok")));
+  const first = entries.findIndex((dir) => executable(resolve5(cwd, dir, "grok")));
   if (entries[first] !== dispatcher) return path2;
   const system = entries.findIndex((dir, index) => index > first && (dir === "/usr/bin" || dir === "/bin"));
   if (system < 0 || entries.slice(0, system).includes(user)) return path2;
-  const binary = join4(user, "grok");
-  if (!trusted(join4(dispatcher, "grok"), home, cwd) || !trusted(binary, home, cwd)) return path2;
+  const binary = join5(user, "grok");
+  if (!trusted(join5(dispatcher, "grok"), home, cwd) || !trusted(binary, home, cwd)) return path2;
   for (const dir of entries.slice(first + 1, system)) {
-    const candidate = resolve4(cwd, dir, "grok");
+    const candidate = resolve5(cwd, dir, "grok");
     if (!executable(candidate)) continue;
-    if (!isAbsolute4(dir) || dir !== resolve4(dir) || !trusted(candidate, home, cwd) || !sameFile(candidate, binary)) return path2;
+    if (!isAbsolute5(dir) || dir !== resolve5(dir) || !trusted(candidate, home, cwd) || !sameFile(candidate, binary)) return path2;
   }
   return [...entries.slice(0, system), user, ...entries.slice(system).filter((dir) => dir !== user)].join(delimiter);
 }
@@ -17090,10 +17132,12 @@ var init_grok_path = __esm({
 // src/adapters/versions.ts
 import { execFile } from "node:child_process";
 import { accessSync as accessSync2, constants as constants3, statSync as statSync2 } from "node:fs";
-import { delimiter as delimiter2, isAbsolute as isAbsolute5, join as join5 } from "node:path";
+import { delimiter as delimiter2, isAbsolute as isAbsolute6, join as join6 } from "node:path";
 import { promisify } from "node:util";
-async function modelLauncher(adapter, availability) {
-  const info = availability ?? await adapter.checkAvailability();
+async function modelLauncher(adapter, availability, signal) {
+  signal?.throwIfAborted();
+  const info = availability ?? await adapter.checkAvailability({ signal });
+  signal?.throwIfAborted();
   const route = verifiedRoutes.get(info);
   if (!route || route.adapter !== adapter || !info.available || info.status !== "available" || info.resolvedPath !== route.binary || info.binary !== adapter.binary || info.provider !== adapter.id) {
     throw new Error("Unable to list models: CLI verification failed.");
@@ -17102,10 +17146,10 @@ async function modelLauncher(adapter, availability) {
   return route;
 }
 function launcher(binary, path2) {
-  if (isAbsolute5(binary)) return binary;
+  if (isAbsolute6(binary)) return binary;
   for (const dir of path2.split(delimiter2)) {
-    if (!isAbsolute5(dir)) continue;
-    const file = join5(dir, binary);
+    if (!isAbsolute6(dir)) continue;
+    const file = join6(dir, binary);
     try {
       accessSync2(file, constants3.X_OK);
       if (statSync2(file).isFile()) return file;
@@ -17129,6 +17173,10 @@ function detectedVersion(provider, output) {
       version2 = /^grok (\S+) \([a-f0-9]+, public \d+\.\d+\.\d+\) \[unified\]$/.exec(output)?.[1];
       break;
     }
+    case "claude": {
+      version2 = /^(\S+) \(Claude Code\)$/.exec(output)?.[1];
+      break;
+    }
   }
   return isCliVersion(version2) ? version2 : void 0;
 }
@@ -17143,6 +17191,22 @@ function supportsLaunch(provider, help, stderr) {
       return /^\s*Usage:\s+grok agent stdio(?:\s|$)/m.test(help);
     case "codex":
       return /^Usage:\s+codex app-server(?:\s|$)/m.test(help) && /^\s*--stdio(?:\s|$)/m.test(help);
+    case "claude":
+      return /^Usage:\s+claude(?:\s|$)/m.test(help) && [
+        "restricted",
+        "safe-mode",
+        "no-chrome",
+        "disable-slash-commands",
+        "permission-mode",
+        "resume",
+        "session-id",
+        "model",
+        "effort",
+        "strict-mcp-config",
+        "tools",
+        "setting-sources",
+        "include-partial-messages"
+      ].every((flag) => new RegExp(`^\\s*(?:-\\w,\\s*)?--${flag}(?:\\s|$)`, "m").test(help));
   }
 }
 async function checkCliAvailability(adapter, options = {}) {
@@ -17155,22 +17219,32 @@ async function checkCliAvailability(adapter, options = {}) {
   const { HOME, USER, SHELL, LANG } = process.env;
   const env = { PATH: path2, HOME, USER, SHELL, LANG };
   if (id2 === "antigravity") env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
-  const probe = { cwd: "/", env, signal: options.signal, timeout: 3e3, killSignal: "SIGKILL", maxBuffer: 128 * 1024 };
+  if (id2 === "claude") env.DISABLE_AUTOUPDATER = "1";
+  const deadline = Date.now() + PROBE_TIMEOUT_MS;
+  const probe = (args) => exec(resolvedPath, args, {
+    cwd: "/",
+    env,
+    signal: options.signal,
+    timeout: Math.max(1, deadline - Date.now()),
+    killSignal: "SIGKILL",
+    maxBuffer: 128 * 1024
+  });
   let version2;
   try {
     const versionArgs = id2 === "grok" ? ["--no-auto-update", "--version"] : ["--version"];
-    const info = await exec(resolvedPath, versionArgs, probe);
+    const info = await probe(versionArgs);
     version2 = detectedVersion(id2, info.stdout.trim());
     if (version2) {
-      const helpArgs = id2 === "codex" ? ["app-server", "--help"] : [...launch.args, "--help"];
-      const help = await exec(resolvedPath, helpArgs, probe);
+      const helpArgs = id2 === "codex" ? ["app-server", "--help"] : id2 === "claude" ? ["--help"] : [...launch.args, "--help"];
+      const help = await probe(helpArgs);
       if (supportsLaunch(id2, help.stdout, help.stderr)) {
         const available = {
           ...base,
           available: true,
           status: "available",
           version: version2,
-          ...id2 === "codex" ? { acpBridge: "local-app-server" } : {}
+          ...id2 === "codex" ? { acpBridge: "local-app-server" } : {},
+          ...id2 === "claude" ? { acpBridge: "local-agent-sdk" } : {}
         };
         verifiedRoutes.set(available, { adapter, binary: resolvedPath, path: path2 });
         return available;
@@ -17181,7 +17255,7 @@ async function checkCliAvailability(adapter, options = {}) {
   }
   return { ...base, version: version2, available: false, status: "error", reason: `Could not verify ${displayName} CLI identity and protocol support.` };
 }
-var SUPPORTED_VERSIONS, exec, verifiedRoutes;
+var SUPPORTED_VERSIONS, exec, PROBE_TIMEOUT_MS, verifiedRoutes;
 var init_versions2 = __esm({
   "src/adapters/versions.ts"() {
     "use strict";
@@ -17189,9 +17263,11 @@ var init_versions2 = __esm({
     SUPPORTED_VERSIONS = Object.freeze({
       antigravity: "1.5.29",
       grok: "2.0.15",
-      codex: "0.177.3"
+      codex: "0.177.3",
+      claude: "2.1.355"
     });
     exec = promisify(execFile);
+    PROBE_TIMEOUT_MS = 1e4;
     verifiedRoutes = /* @__PURE__ */ new WeakMap();
   }
 });
@@ -17259,6 +17335,8 @@ var init_events = __esm({
         if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") return;
         if (this.result.provider === "codex" && u._meta?.["factory/denied"] === true) {
           this.deny(u.toolCallId, u.kind, void 0, "no_escalation");
+        } else if (this.result.provider === "claude" && u._meta?.["factory/denied"] === true) {
+          this.deny(u.toolCallId, u.kind, void 0, "request_ineligible");
         } else if (this.result.provider === "codex" && u._meta?.["factory/providerDeclined"] === true) {
           this.deny(u.toolCallId, u.kind);
           this.signal("provider_refused");
@@ -17379,12 +17457,13 @@ var init_antigravity = __esm({
       checkAvailability(options) {
         return checkCliAvailability(this, options);
       }
-      async listModels(availability) {
-        const { binary, path: path2 } = await modelLauncher(this, availability);
+      async listModels(availability, signal) {
+        const { binary, path: path2 } = await modelLauncher(this, availability, signal);
         try {
           const { stdout } = await discover(binary, ["models"], {
             cwd: "/",
             env: { ...process.env, PATH: path2, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+            signal,
             timeout: 3e4,
             killSignal: "SIGKILL"
           });
@@ -17396,6 +17475,55 @@ var init_antigravity = __esm({
           }
           throw new Error("Unable to list models with `agy models`.");
         }
+      }
+    };
+  }
+});
+
+// src/adapters/worker-env.ts
+function vettedEnv(provider, cwd, extraEnv) {
+  const env = { PWD: cwd };
+  for (const key of provider === "claude" ? [...inherited, "CLAUDE_CONFIG_DIR"] : inherited) {
+    env[key] = extraEnv && Object.hasOwn(extraEnv, key) ? extraEnv[key] : process.env[key];
+  }
+  return env;
+}
+var inherited;
+var init_worker_env = __esm({
+  "src/adapters/worker-env.ts"() {
+    "use strict";
+    inherited = ["HOME", "PATH", "USER", "SHELL", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+  }
+});
+
+// src/adapters/claude.ts
+var ClaudeAdapter;
+var init_claude = __esm({
+  "src/adapters/claude.ts"() {
+    "use strict";
+    init_versions2();
+    init_worker_env();
+    ClaudeAdapter = class {
+      id = "claude";
+      displayName = "Claude Code";
+      agentLabel = "[Claude]";
+      protocol = "acp";
+      launch = { command: "claude", args: [] };
+      binary;
+      defaultTimeoutSeconds;
+      killGraceMs;
+      constructor(options = {}) {
+        this.binary = options.binaryPath ?? this.launch.command;
+        this.defaultTimeoutSeconds = options.defaultTimeoutSeconds ?? 600;
+        this.killGraceMs = options.killGraceMs ?? 1500;
+      }
+      checkAvailability(options) {
+        return checkCliAvailability(this, options);
+      }
+      async listModels(availability, signal) {
+        const { binary, path: path2 } = await modelLauncher(this, availability, signal);
+        const { listClaudeModels } = await import("./claude-bridge.mjs");
+        return listClaudeModels(binary, vettedEnv(this.id, "/", { PATH: path2 }), signal);
       }
     };
   }
@@ -17472,17 +17600,17 @@ function openTaskChannel() {
   return channel;
 }
 function nextTask() {
-  return new Promise((resolve11) => {
+  return new Promise((resolve12) => {
     if (typeof MessageChannel !== "function") {
       if (typeof setImmediate === "function") {
-        setImmediate(resolve11);
+        setImmediate(resolve12);
       } else {
-        setTimeout(resolve11, 0);
+        setTimeout(resolve12, 0);
       }
       return;
     }
     taskChannel ??= openTaskChannel();
-    if (tasksAwaited.push(resolve11) === 1) {
+    if (tasksAwaited.push(resolve12) === 1) {
       taskChannel.receiver.ref?.();
     }
     taskChannel.sender.postMessage(void 0);
@@ -17840,11 +17968,11 @@ var init_jsonrpc = __esm({
         const id2 = this.nextRequestId++;
         let cancel = () => {
         };
-        const response = new Promise((resolve11, reject) => {
+        const response = new Promise((resolve12, reject) => {
           const pendingResponse = {
             resolve: (value) => {
               try {
-                resolve11(mapResponse ? mapResponse(value) : value);
+                resolve12(mapResponse ? mapResponse(value) : value);
               } catch (error2) {
                 reject(error2);
               }
@@ -17922,8 +18050,8 @@ var init_jsonrpc = __esm({
         this.stream = stream;
         this.staticHandlers = handlers;
         this.fallbackHandlers = [...options?.fallbackHandlers ?? []];
-        this.closedPromise = new Promise((resolve11) => {
-          this.abortController.signal.addEventListener("abort", () => resolve11());
+        this.closedPromise = new Promise((resolve12) => {
+          this.abortController.signal.addEventListener("abort", () => resolve12());
         });
         void nextTask();
         void this.receive();
@@ -18187,13 +18315,13 @@ var init_jsonrpc = __esm({
       /**
        * Adds a typed request handler for one method.
        */
-      onReceiveRequest(method, parse3, handler) {
+      onReceiveRequest(method, parse4, handler) {
         return this.withHandler({
           handleMessage: async (message, cx) => {
             if (message.kind !== "request" || message.method !== method) {
               return Handled.no(message);
             }
-            const request = parse3(message.params);
+            const request = parse4(message.params);
             return await handler(request, message.responder, cx) ?? Handled.yes();
           },
           describe: () => `${this.connectionName ?? "request"}:${method}`
@@ -18202,13 +18330,13 @@ var init_jsonrpc = __esm({
       /**
        * Adds a typed notification handler for one method.
        */
-      onReceiveNotification(method, parse3, handler) {
+      onReceiveNotification(method, parse4, handler) {
         return this.withHandler({
           handleMessage: async (message, cx) => {
             if (message.kind !== "notification" || message.method !== method) {
               return Handled.no(message);
             }
-            const notification = parse3(message.params);
+            const notification = parse4(message.params);
             return await handler(notification, cx) ?? Handled.yes();
           },
           describe: () => `${this.connectionName ?? "notification"}:${method}`
@@ -21052,8 +21180,8 @@ var init_bindings = __esm({
         if (this.failed) {
           return Promise.reject(this.failure);
         }
-        return new Promise((resolve11, reject) => {
-          this.waiters.push({ resolve: resolve11, reject });
+        return new Promise((resolve12, reject) => {
+          this.waiters.push({ resolve: resolve12, reject });
         });
       }
     };
@@ -21764,10 +21892,10 @@ var init_rpc = __esm({
         }
       }
       request(method, params) {
-        return new Promise((resolve11, reject) => {
+        return new Promise((resolve12, reject) => {
           if (this.stopped) throw new Error("Codex disconnected.");
           const id2 = ++this.sequence;
-          this.pending.set(id2, { resolve: resolve11, reject });
+          this.pending.set(id2, { resolve: resolve12, reject });
           this.send({ id: id2, method, params });
         });
       }
@@ -21876,22 +22004,31 @@ function codexEnv(cwd, extra) {
   const { HOME, PATH, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env;
   return { HOME, PATH: extra?.PATH ?? PATH, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, PWD: cwd };
 }
-async function listCodexModels(binary, path2) {
+async function listCodexModels(binary, path2, signal) {
+  signal?.throwIfAborted();
   const child = spawn(binary, ["app-server", "--stdio"], { cwd: "/", env: codexEnv("/", { PATH: path2 }) });
-  const closed = new Promise((resolve11) => child.once("close", () => resolve11()));
+  const closed = new Promise((resolve12) => child.once("close", () => resolve12()));
   child.stderr.resume();
-  const timer = setTimeout(() => child.kill("SIGKILL"), 1e4);
+  const stop = () => {
+    child.kill("SIGKILL");
+  };
+  const timer = setTimeout(stop, 1e4);
+  signal?.addEventListener("abort", stop, { once: true });
+  let models;
   try {
     const server = new AppServer(child);
     await server.initialize();
-    return (await catalog(server)).map((entry) => entry.info);
+    models = (await catalog(server)).map((entry) => entry.info);
   } catch {
     throw new Error("Unable to list Codex models through App Server.");
   } finally {
     child.stdin.end();
     await closed;
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   }
+  signal?.throwIfAborted();
+  return models;
 }
 function commandText(value) {
   if (typeof value !== "string") return;
@@ -22072,8 +22209,8 @@ var init_codex = __esm({
       updates = Promise.resolve();
       resolve;
       reject;
-      result = new Promise((resolve11, reject) => {
-        this.resolve = resolve11;
+      result = new Promise((resolve12, reject) => {
+        this.resolve = resolve12;
         this.reject = reject;
       });
       start(text2, selection2) {
@@ -22212,10 +22349,10 @@ var init_codex2 = __esm({
       checkAvailability(options) {
         return checkCliAvailability(this, options);
       }
-      async listModels(availability) {
-        const { binary, path: path2 } = await modelLauncher(this, availability);
+      async listModels(availability, signal) {
+        const { binary, path: path2 } = await modelLauncher(this, availability, signal);
         const { listCodexModels: listCodexModels2 } = await Promise.resolve().then(() => (init_codex(), codex_exports));
-        return listCodexModels2(binary, path2);
+        return listCodexModels2(binary, path2, signal);
       }
     };
   }
@@ -22240,6 +22377,7 @@ var init_grok = __esm({
   "src/adapters/grok.ts"() {
     "use strict";
     init_versions2();
+    init_worker_env();
     exec2 = promisify3(execFile5);
     ANSI_ESCAPE2 = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
     GrokAdapter = class {
@@ -22259,13 +22397,13 @@ var init_grok = __esm({
       checkAvailability(options) {
         return checkCliAvailability(this, options);
       }
-      async listModels(availability) {
-        const { binary, path: path2 } = await modelLauncher(this, availability);
+      async listModels(availability, signal) {
+        const { binary, path: path2 } = await modelLauncher(this, availability, signal);
         try {
-          const { HOME, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env;
           const { stdout, stderr } = await exec2(binary, ["--no-auto-update", "models"], {
             cwd: "/",
-            env: { HOME, PATH: path2, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS },
+            env: vettedEnv(this.id, "/", { PATH: path2 }),
+            signal,
             timeout: 3e4,
             killSignal: "SIGKILL",
             maxBuffer: 128 * 1024
@@ -22286,11 +22424,11 @@ ${stderr}`);
 });
 
 // src/acp/settings.ts
-import { basename as basename2, isAbsolute as isAbsolute10, resolve as resolve8 } from "node:path";
+import { basename as basename2, isAbsolute as isAbsolute11, resolve as resolve9 } from "node:path";
 function launchArgs(adapter, options) {
   const expected = launches.get(adapter.id);
   const approved2 = expected?.launch;
-  if (!approved2 || adapter.agentLabel !== expected.agentLabel || adapter.protocol !== "acp" || adapter.launch?.command !== approved2.command || !Array.isArray(adapter.launch.args) || adapter.launch.args.length !== approved2.args.length || approved2.args.some((arg, i) => arg !== adapter.launch.args[i]) || adapter.binary !== approved2.command && !(isAbsolute10(adapter.binary) && basename2(adapter.binary) === approved2.command)) {
+  if (!approved2 || adapter.agentLabel !== expected.agentLabel || adapter.protocol !== "acp" || adapter.launch?.command !== approved2.command || !Array.isArray(adapter.launch.args) || adapter.launch.args.length !== approved2.args.length || approved2.args.some((arg, i) => arg !== adapter.launch.args[i]) || adapter.binary !== approved2.command && !(isAbsolute11(adapter.binary) && basename2(adapter.binary) === approved2.command)) {
     throw new TurnError("Requires an approved provider and exact ACP launch.");
   }
   if (options.allowShell !== void 0 || options.dangerouslySkipPermissions) {
@@ -22310,6 +22448,19 @@ function launchArgs(adapter, options) {
     if (options.effort !== void 0 && !options.model) throw new TurnError("Codex effort requires an explicit model.");
     return args;
   }
+  if (adapter.id === "claude") {
+    if (options.mode !== void 0 || options.sandbox !== void 0 || options.addDirs?.length) {
+      throw new TurnError("Claude Code requires its fixed acceptEdits ACP-reviewed policy. Mode, sandbox and directory overrides are unsupported.");
+    }
+    if (options.effort !== void 0 && !options.model) throw new TurnError("Claude effort requires an explicit model.");
+    if (options.effort !== void 0 && !isClaudeEffort(options.effort)) {
+      throw new TurnError("Unsupported Claude effort level.");
+    }
+    if (options.conversationId !== void 0 && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(options.conversationId)) {
+      throw new TurnError("Invalid Claude Code session ID.");
+    }
+    return args;
+  }
   if (adapter.id === "grok") {
     if (options.mode !== void 0) throw new TurnError("Grok ACP does not support mode selection.");
     if (options.sandbox !== void 0) throw new TurnError("Grok ACP sandbox options are not supported.");
@@ -22322,7 +22473,7 @@ function launchArgs(adapter, options) {
   if (options.sandbox) args.push("--sandbox");
   for (const dir of options.addDirs ?? []) {
     if (!dir.trim()) throw new TurnError("An additional directory cannot be empty.");
-    args.push("--add-dir", resolve8(options.cwd, dir));
+    args.push("--add-dir", resolve9(options.cwd, dir));
   }
   return args;
 }
@@ -22380,6 +22531,7 @@ var init_settings = __esm({
   "src/acp/settings.ts"() {
     "use strict";
     init_antigravity();
+    init_claude();
     init_codex2();
     init_grok();
     init_types2();
@@ -22388,6 +22540,7 @@ var init_settings = __esm({
     agyModes = /* @__PURE__ */ new Set(["default", "accept-edits", "plan"]);
     launches = /* @__PURE__ */ new Map([
       ["antigravity", new AntigravityAdapter()],
+      ["claude", new ClaudeAdapter()],
       ["codex", new CodexAdapter()],
       ["grok", new GrokAdapter()]
     ]);
@@ -22401,17 +22554,14 @@ __export(acp_exports, {
   runAcpTurn: () => runAcpTurn
 });
 import { spawn as spawn2 } from "node:child_process";
+import { realpath as realpath3 } from "node:fs/promises";
 import { Socket } from "node:net";
-import { resolve as resolve9 } from "node:path";
+import { resolve as resolve10 } from "node:path";
 import { Readable, Writable } from "node:stream";
 function workerEnv(provider, { cwd, extraEnv }) {
   if (provider === "codex") return codexEnv(cwd, extraEnv);
   if (provider === "antigravity") return { ...process.env, ...extraEnv, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
-  const env = { PWD: cwd };
-  for (const key of ["HOME", "PATH", "USER", "SHELL", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]) {
-    env[key] = extraEnv && Object.hasOwn(extraEnv, key) ? extraEnv[key] : process.env[key];
-  }
-  return env;
+  return vettedEnv(provider, cwd, extraEnv);
 }
 function reapTools(pid) {
   try {
@@ -22505,7 +22655,7 @@ async function session(agent, options, events, signal) {
 async function execute(adapter, options, events, signal, grace, onDrift) {
   const args = launchArgs(adapter, options);
   const result = events.result;
-  const disclosure = adapter.id === "codex" ? "Codex workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. No escalation approvals are available." : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
+  const disclosure = adapter.id === "codex" ? "Codex workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. No escalation approvals are available." : adapter.id === "claude" ? "Claude Agent SDK: workspace reads, searches, and edits may run without prompting; other eligible requests are sent via ACP for review. No shell or bypass." : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
   result.warnings.push(disclosure);
   events.emit({ type: "status", state: "starting", message: disclosure });
   const decisions = new AbortController();
@@ -22519,7 +22669,7 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
       return;
     }
     if (live) events.update(params.update);
-  }).onRequest("session/request_permission", async ({ params }) => {
+  }).onRequest("session/request_permission", async ({ params, signal: withdrawn }) => {
     if (!live || params.sessionId !== result.conversationId || signal.aborted) {
       return { outcome: { outcome: "cancelled" } };
     }
@@ -22530,7 +22680,7 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
     let blockedLabel;
     let reason;
     let detail;
-    const reply = await decidePermission(params, options, decisions.signal, seen, (label) => {
+    const reply = await decidePermission(params, options, AbortSignal.any([decisions.signal, withdrawn]), seen, (label) => {
       blockedLabel = label;
     }, adapter.id, (code, check2, denialDetail) => {
       reason ??= code;
@@ -22545,6 +22695,32 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
   });
   signal.throwIfAborted();
   const env = workerEnv(adapter.id, options);
+  if (adapter.id === "claude") {
+    if (!env.PATH) throw new TurnError("Claude requires the guarded worker PATH.");
+    const { connectClaude } = await import("./claude-bridge.mjs");
+    signal.throwIfAborted();
+    const sdk = connectClaude(
+      app,
+      adapter.binary,
+      options.cwd,
+      env,
+      signal,
+      options.conversationId,
+      options.model,
+      options.effort,
+      onDrift,
+      reapTools,
+      { AgentApp, invalidParams: (message) => RequestError.invalidParams(void 0, message) }
+    );
+    try {
+      await drive(sdk.connection);
+    } finally {
+      sdk.connection.close();
+      result.exitCode = await sdk.shutdown() ?? null;
+    }
+    if (result.exitCode !== 0 && result.status === "success") throw new TurnError("Claude SDK worker exited abnormally.");
+    return;
+  }
   if (adapter.id === "codex" && !env.PATH) throw new TurnError("Codex requires the guarded worker PATH.");
   const child = spawn2(adapter.binary, args, {
     cwd: options.cwd,
@@ -22584,80 +22760,14 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
     return adapter.id === "antigravity" ? checkPreviewFields(stream) : stream;
   };
   const connection = adapter.id === "codex" ? connectCodex(app, child, options.cwd, env.PATH, onDrift) : app.connect(nativeStream());
-  const { agent } = connection;
-  let closeAcknowledged = false;
   let cleanupSignal;
-  let stopTimer;
-  const stop = () => {
-    decisions.abort();
-    if (live && result.conversationId) {
-      void agent.notify("session/cancel", { sessionId: result.conversationId }).catch(() => {
-      });
-      stopTimer = setTimeout(() => connection.close(), grace);
-    } else {
-      connection.close();
-    }
-  };
-  signal.addEventListener("abort", stop, { once: true });
+  let closeAcknowledged = false;
   try {
-    const { sessionId, config: config2, canClose } = await session(agent, options, events, signal);
-    try {
-      try {
-        Object.assign(result, await configure(adapter.id, agent, sessionId, config2, options, signal));
-        configured = true;
-        signal.throwIfAborted();
-        if (options.beforePrompt) {
-          try {
-            await options.beforePrompt({
-              provider: adapter.id,
-              conversationId: sessionId,
-              model: result.model,
-              effort: result.effort
-            });
-          } catch {
-            delete result.model;
-            delete result.effort;
-            throw new TurnError("Could not verify and save the ACP configuration. No prompt sent.");
-          }
-        }
-      } finally {
-        events.emit({
-          type: "init",
-          conversationId: sessionId,
-          cwd: options.cwd,
-          model: signal.aborted ? void 0 : result.model,
-          effort: signal.aborted ? void 0 : result.effort
-        });
-      }
-      signal.throwIfAborted();
-      live = true;
-      const reply = await agent.request("session/prompt", {
-        sessionId,
-        prompt: [{ type: "text", text: options.prompt }]
-      });
-      events.complete(reply);
-    } finally {
-      live = false;
-      configured = false;
-      decisions.abort();
-      if (canClose && !signal.aborted) {
-        try {
-          await agent.request("session/close", { sessionId }, {
-            cancellationSignal: AbortSignal.timeout(grace),
-            stopWaitingOnCancel: true
-          });
-          closeAcknowledged = true;
-        } catch {
-          result.warnings.push("Could not confirm session close. The worker was stopped.");
-        }
-      }
-    }
+    closeAcknowledged = await drive(connection);
   } catch (error2) {
     if (spawnError) throw new TurnError(`Could not launch the ${adapter.displayName} ACP worker.`);
     throw error2;
   } finally {
-    signal.removeEventListener("abort", stop);
-    clearTimeout(stopTimer);
     closing = Date.now();
     const output = child.stdout instanceof Socket ? child.stdout : void 0;
     const before = output?.bytesRead ?? 0;
@@ -22679,6 +22789,80 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
     }
     result.warnings.push(`The ACP session closed successfully, but the worker required ${cleanupSignal} during cleanup.`);
   }
+  async function drive(connection2) {
+    const { agent } = connection2;
+    let closeAcknowledged2 = false;
+    let stopTimer;
+    const stop = () => {
+      decisions.abort();
+      if (live && result.conversationId) {
+        void agent.notify("session/cancel", { sessionId: result.conversationId }).catch(() => {
+        });
+        stopTimer = setTimeout(() => connection2.close(), grace);
+      } else {
+        connection2.close();
+      }
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      const { sessionId, config: config2, canClose } = await session(agent, options, events, signal);
+      try {
+        try {
+          Object.assign(result, await configure(adapter.id, agent, sessionId, config2, options, signal));
+          configured = true;
+          signal.throwIfAborted();
+          if (options.beforePrompt) {
+            try {
+              await options.beforePrompt({
+                provider: adapter.id,
+                conversationId: sessionId,
+                model: result.model,
+                effort: result.effort
+              });
+            } catch {
+              delete result.model;
+              delete result.effort;
+              throw new TurnError("Could not verify and save the ACP configuration. No prompt sent.");
+            }
+          }
+        } finally {
+          events.emit({
+            type: "init",
+            conversationId: sessionId,
+            cwd: options.cwd,
+            model: signal.aborted ? void 0 : result.model,
+            effort: signal.aborted ? void 0 : result.effort
+          });
+        }
+        signal.throwIfAborted();
+        live = true;
+        const reply = await agent.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: options.prompt }]
+        });
+        events.complete(reply);
+      } finally {
+        live = false;
+        configured = false;
+        decisions.abort();
+        if (canClose && !signal.aborted) {
+          try {
+            await agent.request("session/close", { sessionId }, {
+              cancellationSignal: AbortSignal.timeout(grace),
+              stopWaitingOnCancel: true
+            });
+            closeAcknowledged2 = true;
+          } catch {
+            result.warnings.push("Could not confirm session close. The worker was stopped.");
+          }
+        }
+      }
+      return closeAcknowledged2;
+    } finally {
+      signal.removeEventListener("abort", stop);
+      clearTimeout(stopTimer);
+    }
+  }
 }
 async function runAcpTurn(adapter, options, onEvent) {
   const start = Date.now();
@@ -22695,9 +22879,10 @@ async function runAcpTurn(adapter, options, onEvent) {
       throw new TurnError("Invalid ACP timeoutSeconds.");
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1e3);
+    const cwd = adapter.id === "claude" ? await realpath3(options.cwd) : resolve10(options.cwd);
     await execute(
       adapter,
-      { ...options, cwd: resolve9(options.cwd) },
+      { ...options, cwd },
       events,
       AbortSignal.any([signal, drift.signal]),
       grace,
@@ -22738,6 +22923,7 @@ var init_acp3 = __esm({
   "src/acp/index.ts"() {
     "use strict";
     init_acp2();
+    init_worker_env();
     init_codex();
     init_events();
     init_antigravity_input();
@@ -22749,8 +22935,8 @@ var init_acp3 = __esm({
 
 // src/mcp/server.ts
 import { createHash as createHash10 } from "node:crypto";
-import { readFileSync, realpathSync as realpathSync5 } from "node:fs";
-import { resolve as resolve10 } from "node:path";
+import { readFileSync, realpathSync as realpathSync6 } from "node:fs";
+import { resolve as resolve11 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // node_modules/.pnpm/zod@3.25.76/node_modules/zod/v4/mini/external.js
@@ -26356,7 +26542,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task3.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve11) => setTimeout(resolve11, pollInterval));
+        await new Promise((resolve12) => setTimeout(resolve12, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -26373,7 +26559,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task: task2, relatedTask } = options ?? {};
-    return new Promise((resolve11, reject) => {
+    return new Promise((resolve12, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -26451,7 +26637,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve11(parseResult.data);
+            resolve12(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -26713,12 +26899,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve11, reject) => {
+    return new Promise((resolve12, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve11, interval);
+      const timeoutId = setTimeout(resolve12, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -27859,7 +28045,7 @@ var McpServer = class {
     let task2 = createTaskResult.task;
     const pollInterval = task2.pollInterval ?? 5e3;
     while (task2.status !== "completed" && task2.status !== "failed" && task2.status !== "cancelled") {
-      await new Promise((resolve11) => setTimeout(resolve11, pollInterval));
+      await new Promise((resolve12) => setTimeout(resolve12, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -28523,12 +28709,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve11) => {
+    return new Promise((resolve12) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve11();
+        resolve12();
       } else {
-        this._stdout.once("drain", resolve11);
+        this._stdout.once("drain", resolve12);
       }
     });
   }
@@ -28543,18 +28729,18 @@ init_diagnostics();
 init_zod();
 import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
-import { isAbsolute as isAbsolute3, join as join3, resolve as resolve3 } from "node:path";
+import { isAbsolute as isAbsolute4, join as join4, resolve as resolve4 } from "node:path";
 
 // src/routing/schema.ts
 init_zod();
 init_types2();
-var providerId = external_exports.enum(["antigravity", "grok", "codex"]);
+var providerId = external_exports.enum(["antigravity", "grok", "codex", "claude"]);
 var effortId = external_exports.string().refine(isSafeEffort, "Unsupported effort.");
 var modelId = external_exports.string().refine(isSafeModelId, "Invalid model ID.");
 var bindingId = external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 var routeSchema = external_exports.object({
   provider: providerId,
-  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Codex]"]),
+  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Codex]", "[Claude]"]),
   model: modelId.optional(),
   effort: effortId.optional()
 }).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model), "Inconsistent route.");
@@ -28602,7 +28788,7 @@ var switchRequest = switchInput.superRefine((request, ctx) => {
 });
 var continuation = external_exports.object({
   provider: providerId,
-  cwd: external_exports.string().refine((path2) => isAbsolute3(path2) && !path2.includes("\0")),
+  cwd: external_exports.string().refine((path2) => isAbsolute4(path2) && !path2.includes("\0")),
   conversationId: external_exports.string().refine((id2) => !!id2.trim()),
   workstreamSpaceId: bindingId,
   workstreamTaskId: bindingId,
@@ -28614,11 +28800,11 @@ function digest(tool, request) {
   return createHash2("sha256").update(`${tool}\0`).update(JSON.stringify(request)).digest("hex");
 }
 async function proofDirectory(root, create) {
-  if (!root || !isAbsolute3(root) || root === "/" || resolve3(root) !== root || /[\x00-\x1f\x7f$]/.test(root) || root.trim() !== root || await realpath(root) !== root) throw new Error();
+  if (!root || !isAbsolute4(root) || root === "/" || resolve4(root) !== root || /[\x00-\x1f\x7f$]/.test(root) || root.trim() !== root || await realpath(root) !== root) throw new Error();
   const uid = process.getuid?.();
   const base = await lstat(root);
   if (!base.isDirectory() || base.uid !== uid || base.mode & 18) throw new Error();
-  const dir = join3(root, "permission-actors");
+  const dir = join4(root, "permission-actors");
   if (create) await mkdir(dir, { recursive: true, mode: 448 });
   const stat2 = await lstat(dir);
   if (!stat2.isDirectory() || stat2.uid !== uid || stat2.mode & 63) throw new Error();
@@ -28628,7 +28814,7 @@ async function consumeActor(tool, input, baseDir = process.env.FBE_ROUTE_DATA) {
   try {
     const key = digest(tool, schemas[tool].parse(input));
     const dir = await proofDirectory(baseDir, false);
-    const path2 = join3(dir, key);
+    const path2 = join4(dir, key);
     const claimed = `${path2}.${randomUUID2()}`;
     await rename(path2, claimed);
     try {
@@ -28660,26 +28846,28 @@ init_zod();
 
 // src/routing/index.ts
 init_zod();
-import { isAbsolute as isAbsolute8 } from "node:path";
+import { isAbsolute as isAbsolute9 } from "node:path";
 
 // src/discovery/index.ts
 init_grok_path();
 init_versions2();
 import { execFile as execFile2 } from "node:child_process";
-import { accessSync as accessSync3, constants as constants4, existsSync as existsSync2, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
-import { basename, delimiter as delimiter3, dirname as dirname2, isAbsolute as isAbsolute6, join as join6, resolve as resolve5 } from "node:path";
+import { accessSync as accessSync3, constants as constants4, existsSync as existsSync2, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
+import { basename, delimiter as delimiter3, dirname as dirname3, isAbsolute as isAbsolute7, join as join7, resolve as resolve6 } from "node:path";
 var DEFAULT_PROVIDER = "antigravity";
 var NONE_AVAILABLE = "No supported ACP harnesses are available.";
+var SEARCH_INCOMPLETE = "The check for available ACP harnesses did not finish in time.";
 var UnavailableProvider = class extends Error {
 };
+var DISCOVERY_TIMEOUT_MS = 15e3;
 var packageBin = "/usr/share/omarchy/bin";
 var launcher2 = "/omarchy/agent-accounts/bin/";
 function trustedPackageTool(name) {
-  const file = join6(packageBin, name);
+  const file = join7(packageBin, name);
   try {
     const stat2 = statSync3(file);
-    const target = realpathSync3(file);
-    return stat2.isFile() && stat2.uid === 0 && !(stat2.mode & 18) && (target === file || target === join6("/usr/bin", name));
+    const target = realpathSync4(file);
+    return stat2.isFile() && stat2.uid === 0 && !(stat2.mode & 18) && (target === file || target === join7("/usr/bin", name));
   } catch {
     return false;
   }
@@ -28688,7 +28876,7 @@ var checkOmarchy = async (binary, directory2) => {
   if (process.platform !== "linux" || !trustedPackageTool("omarchy") || !trustedPackageTool("omarchy-default-agent") || !trustedPackageTool("omarchy-install-ai-cli")) return null;
   return new Promise((done) => {
     const path2 = [packageBin, "/usr/bin", ...directory2 ? [directory2] : []].join(":");
-    execFile2(join6(packageBin, "omarchy"), ["default", "agent", "--installed", binary], {
+    execFile2(join7(packageBin, "omarchy"), ["default", "agent", "--installed", binary], {
       cwd: "/",
       env: { PATH: path2 },
       timeout: 1200,
@@ -28701,21 +28889,21 @@ var checkOmarchy = async (binary, directory2) => {
   });
 };
 function insideRepo(directory2) {
-  for (let dir = directory2; dirname2(dir) !== dir; dir = dirname2(dir)) {
-    if (existsSync2(join6(dir, ".git"))) return true;
+  for (let dir = directory2; dirname3(dir) !== dir; dir = dirname3(dir)) {
+    if (existsSync2(join7(dir, ".git"))) return true;
   }
   return false;
 }
 function locate(binary, cwd, path2) {
-  const directories = isAbsolute6(binary) ? [dirname2(binary)] : path2.split(delimiter3);
+  const directories = isAbsolute7(binary) ? [dirname3(binary)] : path2.split(delimiter3);
   for (const entry of directories) {
-    const file = resolve5(cwd, entry, basename(binary));
-    if (!isAbsolute6(entry) && existsSync2(resolve5(entry, basename(binary)))) return null;
+    const file = resolve6(cwd, entry, basename(binary));
+    if (!isAbsolute7(entry) && existsSync2(resolve6(entry, basename(binary)))) return null;
     try {
       accessSync3(file, constants4.X_OK);
       if (!statSync3(file).isFile()) continue;
-      const target = realpathSync3(file);
-      if (!isAbsolute6(entry) || dirname2(file) === cwd || dirname2(target) === cwd || insideRepo(dirname2(file)) || insideRepo(dirname2(target))) return null;
+      const target = realpathSync4(file);
+      if (!isAbsolute7(entry) || dirname3(file) === cwd || dirname3(target) === cwd || insideRepo(dirname3(file)) || insideRepo(dirname3(target))) return null;
       if (file.includes(launcher2) || target.includes(launcher2)) continue;
       return file;
     } catch {
@@ -28724,7 +28912,7 @@ function locate(binary, cwd, path2) {
 }
 async function detectInstallation(binary, cwd = process.cwd(), path2 = process.env.PATH ?? "", check2 = checkOmarchy) {
   const name = basename(binary);
-  if (name !== "agy" && name !== "grok" && name !== "codex") return { installed: null, source: "path" };
+  if (name !== "agy" && name !== "grok" && name !== "codex" && name !== "claude") return { installed: null, source: "path" };
   let file = locate(binary, cwd, path2);
   if (binary === "grok" && file !== null) {
     const scoped = grokPath(path2, cwd);
@@ -28732,28 +28920,30 @@ async function detectInstallation(binary, cwd = process.cwd(), path2 = process.e
     if (scoped !== path2) file = locate(binary, cwd, scoped);
   }
   if (file === null) return { installed: null, source: "path" };
-  if (!isAbsolute6(binary)) {
-    const installed = await check2(name, file && dirname2(file)).catch(() => null);
+  if (!isAbsolute7(binary)) {
+    const installed = await check2(name, file && dirname3(file)).catch(() => null);
     if (installed === false || installed && file) return { installed, source: "omarchy" };
   }
   return { installed: Boolean(file), source: "path" };
 }
 function matchesRelease(provider, info) {
   if (!Object.hasOwn(SUPPORTED_VERSIONS, provider)) return false;
-  return isCliVersion(info.version) && info.acpBridge === (provider === "codex" ? "local-app-server" : void 0);
+  const expectedBridge = provider === "codex" ? "local-app-server" : provider === "claude" ? "local-agent-sdk" : void 0;
+  return isCliVersion(info.version) && info.acpBridge === expectedBridge;
 }
 function approvalRestrictions(provider) {
-  if (provider !== "codex") return;
-  return {
-    approvalPolicy: "no-escalation",
-    permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
-  };
+  if (provider === "codex") {
+    return {
+      approvalPolicy: "no-escalation",
+      permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
+    };
+  }
 }
-async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd()) {
+async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd(), signal) {
   try {
     const installation = await probe(adapter.binary, cwd);
-    if (!installation.installed) return;
-    const info = await adapter.checkAvailability({ cwd });
+    if (!installation.installed || signal?.aborted) return;
+    const info = await adapter.checkAvailability({ cwd, signal });
     if (!info.available || info.status !== "available" || info.protocol !== "acp") return;
     if (info.provider !== adapter.id || info.binary !== adapter.binary || !matchesRelease(adapter.id, info)) return;
     return { adapter, info, installation };
@@ -28761,9 +28951,9 @@ async function inspectProvider(adapter, probe = detectInstallation, cwd = proces
     return;
   }
 }
-async function inspectProviders(registry2, probe, cwd = process.cwd(), exclude) {
+async function inspectProviders(registry2, probe, cwd = process.cwd(), exclude, signal) {
   const adapters = registry2.listAdapters().filter((a) => a.id !== exclude);
-  const results = await Promise.all(adapters.map(({ id: id2 }) => inspectProvider(registry2.get(id2), probe, cwd)));
+  const results = await Promise.all(adapters.map(({ id: id2 }) => inspectProvider(registry2.get(id2), probe, cwd, signal)));
   return results.filter((result) => result !== void 0).map(({ adapter, info, installation }) => ({
     ...info,
     installation,
@@ -28775,27 +28965,33 @@ async function inspectProviders(registry2, probe, cwd = process.cwd(), exclude) 
     ...approvalRestrictions(adapter.id)
   }));
 }
-async function resolveProvider(registry2, provider = DEFAULT_PROVIDER, probe, cwd = process.cwd()) {
+async function resolveProvider(registry2, provider = DEFAULT_PROVIDER, probe, cwd = process.cwd(), signal) {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
+  const limit = signal ? AbortSignal.any([deadline, signal]) : deadline;
   const adapter = registry2.has(provider) ? registry2.get(provider) : void 0;
-  const verified = adapter && await inspectProvider(adapter, probe, cwd);
+  const verified = adapter && await inspectProvider(adapter, probe, cwd, limit);
+  signal?.throwIfAborted();
   if (verified) return verified;
-  const available = await inspectProviders(registry2, probe, cwd, adapter?.id);
+  const available = await inspectProviders(registry2, probe, cwd, adapter?.id, limit);
+  signal?.throwIfAborted();
   const names = available.map((info) => info.agentLabel);
-  throw new UnavailableProvider(names.length ? `Available ACP harnesses: ${names.join(", ")}.` : NONE_AVAILABLE);
+  if (names.length) throw new UnavailableProvider(`Available ACP harnesses: ${names.join(", ")}.`);
+  throw new UnavailableProvider(deadline.aborted ? SEARCH_INCOMPLETE : NONE_AVAILABLE);
 }
-async function selectProvider(registry2, provider, probe, cwd) {
-  return (await resolveProvider(registry2, provider, probe, cwd)).adapter;
+async function selectProvider(registry2, provider, probe, cwd, signal) {
+  return (await resolveProvider(registry2, provider, probe, cwd, signal)).adapter;
 }
-async function listProviderModels(registry2, provider, probe) {
-  const { adapter, info } = await resolveProvider(registry2, provider, probe);
-  return { adapter, models: await adapter.listModels(info) };
+async function listProviderModels(registry2, provider, probe, signal) {
+  const { adapter, info } = await resolveProvider(registry2, provider, probe, void 0, signal);
+  return { adapter, models: await adapter.listModels(info, signal) };
 }
 
 // src/workstream/space.ts
 import { execFile as execFile3 } from "node:child_process";
 import { mkdtemp, rm, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 var RevisionConflictError = class extends Error {
   spaceId;
   path;
@@ -28819,7 +29015,7 @@ var RevisionConflictError = class extends Error {
   }
 };
 function defaultExecCommand(command, args, options = {}) {
-  return new Promise((resolve11) => {
+  return new Promise((resolve12) => {
     execFile3(
       command,
       [...args],
@@ -28831,7 +29027,7 @@ function defaultExecCommand(command, args, options = {}) {
       },
       (err, stdout, stderr) => {
         if (!err) {
-          resolve11({
+          resolve12({
             exitCode: 0,
             stdout: stdout ?? "",
             stderr: stderr ?? ""
@@ -28840,7 +29036,7 @@ function defaultExecCommand(command, args, options = {}) {
         }
         const execErr = err;
         const numericExit = typeof execErr.code === "number" ? execErr.code : null;
-        resolve11({
+        resolve12({
           exitCode: numericExit,
           stdout: stdout ?? "",
           stderr: stderr ?? "",
@@ -29001,8 +29197,8 @@ async function getSpaceDoc(spaceId, path2, options = {}) {
   };
 }
 async function writeSpaceDoc(spaceId, path2, content, optimistic, options = {}) {
-  const tempDir = await mkdtemp(join7(tmpdir(), "fbe-space-doc-"));
-  const tempFile = join7(tempDir, "payload.txt");
+  const tempDir = await mkdtemp(join8(tmpdir(), "fbe-space-doc-"));
+  const tempFile = join8(tempDir, "payload.txt");
   try {
     await writeFile2(tempFile, content, "utf8");
     const args = ["doc", "write", spaceId, path2, "--file", tempFile];
@@ -29190,11 +29386,15 @@ function summarizeAudit(audit) {
 // src/workstream/task-sync.ts
 var PROVIDER_DISPLAY_NAMES = {
   antigravity: "Antigravity",
-  grok: "Grok"
+  grok: "Grok",
+  codex: "Codex",
+  claude: "Claude Code"
 };
 var PROVIDER_AGENT_LABELS = {
   antigravity: "[Antigravity]",
-  grok: "[Grok]"
+  grok: "[Grok]",
+  codex: "[Codex]",
+  claude: "[Claude]"
 };
 var PROVIDER_CODES = {
   antigravity: "AGY",
@@ -29562,7 +29762,9 @@ function reservedVariant(model, effort, provider) {
 function match(row, query, effort) {
   const agy = row.provider === "antigravity";
   const { model = row.id, effort: variant } = normalizeModelSelection(row.provider, row.id);
-  const exact = query === row.id || query === model;
+  const advertised = query === row.id || query === model;
+  const resolved = !advertised && query === row.resolvedModel;
+  const exact = advertised || resolved;
   const input = normalize(query);
   const names = /* @__PURE__ */ new Set([normalize(row.id), normalize(row.displayName), normalize(model)]);
   const base = normalize(model);
@@ -29575,8 +29777,8 @@ function match(row, query, effort) {
   if (!exact && !full && !aliases.has(input) && !shorthand) return;
   const embedded = !!variant && (query === row.id || shorthand || full && input.endsWith(` ${variant}`));
   const requested = effort ?? (embedded ? variant : void 0);
-  const supported = !requested || (agy ? requested === variant : row.provider === "codex" && row.supportedEfforts?.includes(requested));
-  return { rank: exact ? 3 : full ? 2 : 1, model, effort: requested, supported };
+  const supported = !requested || (agy ? requested === variant : (row.provider === "codex" || row.provider === "claude") && row.supportedEfforts?.includes(requested));
+  return { rank: advertised ? 4 : resolved ? 3 : full ? 2 : 1, model: resolved ? query : model, effort: requested, supported, resolved };
 }
 function matchModels(catalogs, model, effort) {
   const choices = /* @__PURE__ */ new Map();
@@ -29591,6 +29793,7 @@ function matchModels(catalogs, model, effort) {
       if (names.has(row.id) && (row.provider === "codex" || names.get(row.id) !== name)) conflicts.add(row.id);
       names.set(row.id, name);
     }
+    const shared = !names.has(model) && catalog2.models.filter((row) => row.resolvedModel === model).length > 1;
     for (const row of catalog2.models) {
       if (row.provider !== catalog2.provider || !isSafeModelId(row.id)) continue;
       const candidate = match(row, model, effort);
@@ -29601,7 +29804,7 @@ function matchModels(catalogs, model, effort) {
         choices.clear();
       }
       if (!candidate.supported) continue;
-      if (conflicts.has(row.id)) conflicting = true;
+      if (conflicts.has(row.id) || candidate.resolved && shared) conflicting = true;
       const route = routeSchema.parse({
         provider: catalog2.provider,
         agentLabel: catalog2.agentLabel,
@@ -29615,17 +29818,17 @@ function matchModels(catalogs, model, effort) {
   if (!choices.size) throw new RouteError(best ? "The requested effort is not supported for this model." : "No available harness advertises this model. Specify an exact model and provider.");
   return [...choices.values()];
 }
-async function resolveModels(registry2, request, probe) {
+async function resolveModels(registry2, request, probe, signal) {
   const { model, effort, provider } = request;
   if (!model) {
     if (!provider || effort) throw new RouteError("Specify a model for the requested effort.");
-    const adapter = await selectProvider(registry2, provider, probe);
+    const adapter = await selectProvider(registry2, provider, probe, void 0, signal);
     return [routeSchema.parse({ provider: adapter.id, agentLabel: adapter.agentLabel })];
   }
   const variant = reservedVariant(model, effort, provider);
   const scoped = variant ? "antigravity" : provider;
-  const providers = scoped ? [scoped] : registry2.listAdapters().map((a) => a.id);
-  const results = await Promise.allSettled(providers.map((id2) => listProviderModels(registry2, id2, probe)));
+  const providers = scoped ? [scoped] : registry2.listAdapters().map((a) => a.id).filter((id2) => id2 !== "claude");
+  const results = await Promise.allSettled(providers.map((id2) => listProviderModels(registry2, id2, probe, signal)));
   const catalogs = [];
   let unavailable2;
   for (const result of results) {
@@ -29652,7 +29855,7 @@ async function resolveModels(registry2, request, probe) {
 init_zod();
 import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
 import { lstat as lstat2, mkdir as mkdir2, readFile as readFile2, readdir as readdir2, realpath as realpath2, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute7, join as join8, resolve as resolve6 } from "node:path";
+import { isAbsolute as isAbsolute8, join as join9, resolve as resolve7 } from "node:path";
 var snapshot = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var selection = snapshot.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
@@ -29667,13 +29870,13 @@ function directory(root, segments, create = false) {
   return privateDirectory(root, ["routes", ...segments], create);
 }
 async function privateDirectory(root, segments, create = false) {
-  if (!isAbsolute7(root) || root === "/" || resolve6(root) !== root || /[\x00-\x1f$]/.test(root)) throw storageError();
-  let path2 = resolve6(root);
+  if (!isAbsolute8(root) || root === "/" || resolve7(root) !== root || /[\x00-\x1f$]/.test(root)) throw storageError();
+  let path2 = resolve7(root);
   if (create) await mkdir2(path2, { recursive: true, mode: 448 });
   try {
     if (await realpath2(path2) !== path2) throw storageError();
     for (const segment of ["", ...segments]) {
-      path2 = join8(path2, segment);
+      path2 = join9(path2, segment);
       if (create && segment) await mkdir2(path2, { recursive: true, mode: 448 });
       const stat2 = await lstat2(path2);
       if (!stat2.isDirectory() || stat2.uid !== process.getuid?.() || stat2.mode & (segment ? 63 : 18)) {
@@ -29714,39 +29917,39 @@ var RouteStore = class {
   scope;
   async current() {
     const dir = await directory(this.root, this.scope);
-    return dir ? load(join8(dir, "default.json"), selection) : null;
+    return dir ? load(join9(dir, "default.json"), selection) : null;
   }
   async permissions() {
     const dir = await directory(this.root, this.scope);
-    const saved = dir && await load(join8(dir, "permissions.json"), policy);
+    const saved = dir && await load(join9(dir, "permissions.json"), policy);
     return saved || { mode: "orchestrator", revision: null };
   }
   async setPermissions(mode) {
     const dir = await directory(this.root, this.scope, true);
-    await save(join8(dir, "permissions.json"), policy.parse({ mode, revision: randomUUID3() }));
+    await save(join9(dir, "permissions.json"), policy.parse({ mode, revision: randomUUID3() }));
   }
   async set(route) {
     const dir = await directory(this.root, this.scope, true);
-    await save(join8(dir, "default.json"), selection.parse({ routeId: randomUUID3(), route }));
+    await save(join9(dir, "default.json"), selection.parse({ routeId: randomUUID3(), route }));
   }
   async clear() {
     const dir = await directory(this.root, this.scope);
-    if (dir) await rm2(join8(dir, "default.json"), { force: true });
+    if (dir) await rm2(join9(dir, "default.json"), { force: true });
   }
   async issue(taskId, route, defaultId) {
     const dir = await directory(this.root, this.scope, true);
     const routeId = randomUUID3();
-    await save(join8(dir, `${hash(taskId)}.json`), assignment.parse({ routeId, route, defaultId }));
+    await save(join9(dir, `${hash(taskId)}.json`), assignment.parse({ routeId, route, defaultId }));
     return routeId;
   }
   async hasAssignment(taskId) {
     const dir = await directory(this.root, this.scope);
-    return !!dir && !!await load(join8(dir, `${hash(taskId)}.json`), assignment);
+    return !!dir && !!await load(join9(dir, `${hash(taskId)}.json`), assignment);
   }
   async claim(taskId, routeId, request) {
     const dir = await directory(this.root, this.scope);
     if (!dir) throw storageError();
-    const path2 = join8(dir, `${hash(taskId)}.json`);
+    const path2 = join9(dir, `${hash(taskId)}.json`);
     const info = await load(path2, assignment);
     if (!info || info.routeId !== routeId || info.route.provider !== request.provider || info.route.model !== request.model || info.route.effort !== request.effort) {
       throw new RouteError("Missing, stale or mismatched task handoff. Ask the orchestrator to resolve it again.");
@@ -29833,7 +30036,7 @@ var Router = class {
   get data() {
     return (this.options.env ?? process.env).FBE_ROUTE_DATA;
   }
-  async route(request) {
+  async route(request, signal) {
     const {
       action,
       workstreamSpaceId: space,
@@ -29851,28 +30054,30 @@ var Router = class {
     }
     const store = new RouteStore(this.data ?? "", owner2, space);
     if (action === "clear") {
+      signal?.throwIfAborted();
       await store.clear();
       return { status: "cleared", route: null };
     }
     const current2 = await store.current();
-    const inherited = !model && !provider;
-    if (inherited && !current2) return { status: "unset", route: null };
+    const inherited2 = !model && !provider;
+    if (inherited2 && !current2) return { status: "unset", route: null };
     if (action === "show") return { status: "selected", route: current2?.route };
     if (taskId) await verifyTask(this.options, space, taskId);
-    const choices = await resolveModels(this.registry, inherited ? current2.route : request, this.probe);
+    const choices = await resolveModels(this.registry, inherited2 ? current2.route : request, this.probe, signal);
     if (choices.length !== 1) return { status: "ambiguous", choices, route: null };
     const route = choices[0];
-    if (inherited && (route.model !== current2.route.model || route.effort !== current2.route.effort)) {
+    if (inherited2 && (route.model !== current2.route.model || route.effort !== current2.route.effort)) {
       throw new RouteError("The saved selection is no longer advertised. Resolve a new model.");
     }
+    signal?.throwIfAborted();
     if (action === "set") await store.set(route);
     const handoff = taskId && {
       orchestratorSessionId: owner2,
-      routeId: await store.issue(taskId, route, inherited ? current2.routeId : void 0)
+      routeId: await store.issue(taskId, route, inherited2 ? current2.routeId : void 0)
     };
     return { status: "selected", route, handoff };
   }
-  async validate(args, previous) {
+  async validate(args, previous, signal) {
     const { handoff, agentSessionId: wrapper } = args;
     const taskId = args.workstreamTaskId ?? previous?.taskId;
     const space = args.workstreamSpaceId ?? previous?.spaceId;
@@ -29889,7 +30094,7 @@ var Router = class {
     }
     if (!args.interactive && !handoff && this.data === void 0 && (!taskId || previous)) return;
     const actor = wrapper ?? (this.options.sessionId?.trim() || env.FACTORY_SESSION_ID?.trim());
-    if (!actor || !taskId || !space || args.createWorkstreamTask || !args.cwd || !isAbsolute8(args.cwd)) {
+    if (!actor || !taskId || !space || args.createWorkstreamTask || !args.cwd || !isAbsolute9(args.cwd)) {
       throw new RouteError("Supply the real conversation owner, Workstream, existing task and absolute workspace.");
     }
     [actor, taskId, space].forEach((id2) => bindingId.parse(id2));
@@ -29908,8 +30113,9 @@ var Router = class {
       if (handoff.orchestratorSessionId !== owner2) {
         throw new RouteError("The conversation owner must belong to the selected Workstream orchestrator.");
       }
+      signal?.throwIfAborted();
       const route = await store.claim(taskId, handoff.routeId, args);
-      const choices = await resolveModels(this.registry, route, this.probe);
+      const choices = await resolveModels(this.registry, route, this.probe, signal);
       if (choices.length !== 1 || choices[0]?.model !== route.model || choices[0]?.effort !== route.effort) {
         throw new RouteError("The selected model or effort is no longer advertised.");
       }
@@ -29959,39 +30165,39 @@ import {
   chmodSync,
   closeSync as closeSync2,
   constants as constants5,
-  lstatSync as lstatSync3,
+  lstatSync as lstatSync4,
   mkdirSync,
   openSync as openSync2,
   readdirSync,
-  realpathSync as realpathSync4,
+  realpathSync as realpathSync5,
   rmdirSync
 } from "node:fs";
 import { createConnection, createServer } from "node:net";
-import { isAbsolute as isAbsolute9, join as join9, resolve as resolve7 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join10, resolve as resolve8 } from "node:path";
 init_diagnostics();
 var path = external_exports.string().min(1).max(4096).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 var actionSchema = external_exports.object({
-  provider: external_exports.enum(["antigravity", "grok"]),
-  cwd: path.refine(isAbsolute9),
+  provider: external_exports.enum(["antigravity", "grok", "claude"]),
+  cwd: path.refine(isAbsolute10),
   kind: external_exports.enum(["execute", "read", "edit"]),
   command: path.max(512).optional(),
   paths: external_exports.array(path).max(16),
   expiresAt: external_exports.string().datetime()
-}).refine((a) => a.kind === "execute" ? !!a.command : a.provider === "antigravity" && !a.command && a.paths.length > 0);
+}).refine((a) => a.kind === "execute" ? a.provider !== "claude" && !!a.command : (a.provider === "antigravity" || a.provider === "claude") && !a.command && a.paths.length > 0);
 var unavailable = () => new Error("Review unavailable, expired or not inspected by this owner.");
 var uuid2 = external_exports.string().uuid();
 function reviewPath(root, ref, diagnostic = false) {
   const ids = [ref.workstreamSpaceId, ref.orchestratorSessionId, ref.workstreamTaskId, ref.agentSessionId];
-  if (!isAbsolute9(root) || root === "/" || resolve7(root) !== root || /[\x00-\x1f$]/.test(root) || !ids.every((id2) => bindingId.safeParse(id2).success) || !uuid2.safeParse(ref.reviewId).success) throw unavailable();
+  if (!isAbsolute10(root) || root === "/" || resolve8(root) !== root || /[\x00-\x1f$]/.test(root) || !ids.every((id2) => bindingId.safeParse(id2).success) || !uuid2.safeParse(ref.reviewId).success) throw unavailable();
   if (diagnostic) ids.unshift("terminal-diagnosis");
   const key = createHash4("sha256").update(JSON.stringify([...ids, ref.reviewId])).digest("hex");
-  return join9(root, "reviews", key);
+  return join10(root, "reviews", key);
 }
 function privateDirectory2(root, directory2, create) {
-  for (const dir of [root, join9(root, "reviews"), directory2]) {
+  for (const dir of [root, join10(root, "reviews"), directory2]) {
     if (create) mkdirSync(dir, { recursive: dir !== directory2, mode: 448 });
-    const info = lstatSync3(dir);
-    if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & (dir === root ? 18 : 63) || realpathSync4(dir) !== dir) throw unavailable();
+    const info = lstatSync4(dir);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & (dir === root ? 18 : 63) || realpathSync5(dir) !== dir) throw unavailable();
   }
   const fd = openSync2(directory2, constants5.O_RDONLY | constants5.O_DIRECTORY | constants5.O_NOFOLLOW);
   return { fd, prefix: `/proc/self/fd/${fd}` };
@@ -30002,7 +30208,7 @@ function remaining(action) {
   return ms;
 }
 function frame(socket, limit) {
-  return new Promise((resolve11, reject) => {
+  return new Promise((resolve12, reject) => {
     let bytes = Buffer.alloc(0);
     const closed = () => reject(unavailable());
     const data = (chunk) => {
@@ -30013,7 +30219,7 @@ function frame(socket, limit) {
       if (end !== bytes.length - 1) return void socket.destroy();
       socket.off("data", data);
       socket.off("close", closed);
-      resolve11(bytes.toString("utf8", 0, end));
+      resolve12(bytes.toString("utf8", 0, end));
     };
     socket.once("close", closed);
     socket.on("data", data);
@@ -30035,9 +30241,9 @@ async function publishReview(root, binding, action, signal, onReady, report) {
     const channel = privateDirectory2(root, key, true);
     directory2 = key;
     fd = channel.fd;
-    const endpoint = join9(channel.prefix, randomUUID4());
-    return await new Promise((resolve11) => {
-      deny = () => resolve11("deny");
+    const endpoint = join10(channel.prefix, randomUUID4());
+    return await new Promise((resolve12) => {
+      deny = () => resolve12("deny");
       timer = setTimeout(deny, ms);
       signal.addEventListener("abort", deny, { once: true });
       server.once("error", deny);
@@ -30061,7 +30267,7 @@ async function publishReview(root, binding, action, signal, onReady, report) {
           socket.end("ok\n");
           socket.destroySoon();
           if (decision === "deny") report?.("review_declined");
-          resolve11(decision);
+          resolve12(decision);
         }).catch(lost);
       });
       server.listen(endpoint, () => {
@@ -30092,10 +30298,10 @@ async function offerDiagnosis(root, scope, proof, signal, current2) {
   const snapshot3 = investigation.parse(proof);
   if (signal.aborted || !await current2() || signal.aborted) return;
   const channel = privateDirectory2(root, directory2, true);
-  const endpoint = join9(channel.prefix, randomUUID4());
+  const endpoint = join10(channel.prefix, randomUUID4());
   const expires = Date.now() + 12e4;
   const server = createServer();
-  return new Promise((resolve11) => {
+  return new Promise((resolve12) => {
     let peer;
     let done = false;
     const close = () => {
@@ -30110,7 +30316,7 @@ async function offerDiagnosis(root, scope, proof, signal, current2) {
         rmdirSync(directory2);
       } catch {
       }
-      resolve11(void 0);
+      resolve12(void 0);
     };
     const timer = setTimeout(close, 12e4).unref();
     signal.addEventListener("abort", close, { once: true });
@@ -30132,7 +30338,7 @@ async function offerDiagnosis(root, scope, proof, signal, current2) {
       try {
         chmodSync(endpoint, 384);
         server.unref();
-        resolve11(ref);
+        resolve12(ref);
       } catch {
         close();
       }
@@ -30149,8 +30355,8 @@ async function redeemDiagnosis(root, scope, ref, signal) {
   try {
     const names = readdirSync(channel.prefix);
     if (names.length !== 1) throw unavailable();
-    const endpoint = join9(channel.prefix, uuid2.parse(names[0]));
-    const info = lstatSync3(endpoint);
+    const endpoint = join10(channel.prefix, uuid2.parse(names[0]));
+    const info = lstatSync4(endpoint);
     if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 63) throw unavailable();
     peer = createConnection(endpoint);
     peer.on("error", close);
@@ -30182,8 +30388,8 @@ async function inspectReview(root, binding, ownerLifetimeSignal) {
     fd = channel.fd;
     const names = readdirSync(channel.prefix);
     if (names.length !== 1) throw unavailable();
-    const endpoint = join9(channel.prefix, uuid2.parse(names[0]));
-    const info = lstatSync3(endpoint);
+    const endpoint = join10(channel.prefix, uuid2.parse(names[0]));
+    const info = lstatSync4(endpoint);
     if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 63) throw unavailable();
     const client = createConnection(endpoint);
     socket = client;
@@ -30290,7 +30496,7 @@ var ApprovalPolicy = class {
     return { status: "submitted", mode, reviewId, decision };
   }
   async forTurn(scope, provider, interactive) {
-    if (!scope || !interactive || provider !== "antigravity" && provider !== "grok") return {};
+    if (!scope || !interactive || provider !== "antigravity" && provider !== "grok" && provider !== "claude") return {};
     const root = this.root;
     const store = new RouteStore(root, scope.orchestratorSessionId, scope.workstreamSpaceId);
     const policy2 = await store.permissions();
@@ -30332,12 +30538,14 @@ var ApprovalPolicy = class {
 
 // src/adapters/registry.ts
 init_events();
-import { basename as basename3, isAbsolute as isAbsolute11 } from "node:path";
+import { basename as basename3, isAbsolute as isAbsolute12 } from "node:path";
 init_antigravity();
+init_claude();
 init_codex2();
 init_grok();
 init_grok_path();
 init_types2();
+init_claude();
 init_codex2();
 init_grok();
 init_versions2();
@@ -30345,7 +30553,8 @@ var PLANNED_PROVIDERS = [];
 var approved = /* @__PURE__ */ new Map([
   ["antigravity", new AntigravityAdapter()],
   ["grok", new GrokAdapter()],
-  ["codex", new CodexAdapter()]
+  ["codex", new CodexAdapter()],
+  ["claude", new ClaudeAdapter()]
 ]);
 var InvalidAgentLabelError = class extends Error {
   provider;
@@ -30392,7 +30601,7 @@ function assertAcpAdapter(adapter) {
     throw new Error(`${expected.displayName} requires the exact agentLabel '${expected.agentLabel}'.`);
   }
   const launch = adapter.launch;
-  if (launch?.command !== expected.launch.command || typeof adapter.binary !== "string" || adapter.binary !== launch.command && (!isAbsolute11(adapter.binary) || basename3(adapter.binary) !== launch.command) || !Array.isArray(launch.args) || launch.args.length !== expected.launch.args.length || expected.launch.args.some((arg, index) => launch.args[index] !== arg)) {
+  if (launch?.command !== expected.launch.command || typeof adapter.binary !== "string" || adapter.binary !== launch.command && (!isAbsolute12(adapter.binary) || basename3(adapter.binary) !== launch.command) || !Array.isArray(launch.args) || launch.args.length !== expected.launch.args.length || expected.launch.args.some((arg, index) => launch.args[index] !== arg)) {
     const command = [expected.launch.command, ...expected.launch.args].join(" ");
     throw new Error(`${expected.displayName} requires the official ACP launch '${command}'.`);
   }
@@ -30448,11 +30657,11 @@ var HarnessRegistry = class {
     };
     if (signal?.aborted) return fail();
     const binary = adapter.binary;
-    if (!isAbsolute11(binary) && !(await detectInstallation(binary, options.cwd, incoming)).installed) {
+    if (!isAbsolute12(binary) && !(await detectInstallation(binary, options.cwd, incoming)).installed) {
       return fail();
     }
     const info = await adapter.checkAvailability({ path: path2, cwd: options.cwd, signal });
-    if (signal?.aborted || !info.available || info.status !== "available" || info.protocol !== "acp" || !matchesRelease(adapter.id, info) || info.provider !== adapter.id || info.binary !== binary || !info.resolvedPath || !isAbsolute11(info.resolvedPath)) return fail();
+    if (signal?.aborted || !info.available || info.status !== "available" || info.protocol !== "acp" || !matchesRelease(adapter.id, info) || info.provider !== adapter.id || info.binary !== binary || !info.resolvedPath || !isAbsolute12(info.resolvedPath)) return fail();
     const { runAcpTurn: runAcpTurn2 } = await Promise.resolve().then(() => (init_acp3(), acp_exports));
     if (this.get(provider) !== adapter || adapter.binary !== binary) return fail();
     const worker = Object.create(adapter, { binary: { value: info.resolvedPath } });
@@ -30469,11 +30678,12 @@ var HarnessRegistry = class {
     return inspectProviders(this, probe);
   }
 };
-function createDefaultRegistry(antigravityOptions, grokOptions, codexOptions) {
+function createDefaultRegistry(antigravityOptions, grokOptions, codexOptions, claudeOptions) {
   return new HarnessRegistry([
     new AntigravityAdapter(antigravityOptions),
     new GrokAdapter(grokOptions),
-    new CodexAdapter(codexOptions)
+    new CodexAdapter(codexOptions),
+    ...claudeOptions || process.env.FBE_EXPERIMENTAL_CLAUDE === "1" ? [new ClaudeAdapter(claudeOptions)] : []
   ]);
 }
 
@@ -31117,7 +31327,7 @@ function validateDroidCommitCommand(command) {
 import { createHash as createHash5 } from "node:crypto";
 import { chmod, mkdtemp as mkdtemp2, readFile as readFile3, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { delimiter as delimiter4, join as join10 } from "node:path";
+import { delimiter as delimiter4, join as join11 } from "node:path";
 var SAFE_PROBE = "factory-safe-probe";
 function buildShimScript(params) {
   const knownCommands = /* @__PURE__ */ new Set([...BLOCKED_GIT_SUBCOMMANDS, "config", SAFE_PROBE]);
@@ -31289,11 +31499,11 @@ process.exit(res.status ?? 0);
 }
 async function createGitGuardShim(options = {}) {
   const rootDir = await mkdtemp2(
-    join10(tmpdir2(), options.tempDirPrefix ?? "fbe-git-guard-")
+    join11(tmpdir2(), options.tempDirPrefix ?? "fbe-git-guard-")
   );
-  const binDir = join10(rootDir, "bin");
-  const shimPath = join10(binDir, "git");
-  const auditLogPath = join10(rootDir, "blocked-git.jsonl");
+  const binDir = join11(rootDir, "bin");
+  const shimPath = join11(binDir, "git");
+  const auditLogPath = join11(rootDir, "blocked-git.jsonl");
   const { mkdir: mkdir4 } = await import("node:fs/promises");
   await mkdir4(binDir, { recursive: true });
   const script = buildShimScript({
@@ -31361,7 +31571,7 @@ async function withGitGuard(fn, options) {
 import { execFile as execFile6 } from "node:child_process";
 import { createHash as createHash6 } from "node:crypto";
 import { accessSync as accessSync4, constants as constants6 } from "node:fs";
-import { delimiter as delimiter5, join as join11 } from "node:path";
+import { delimiter as delimiter5, join as join12 } from "node:path";
 import { promisify as promisify4 } from "node:util";
 var execFileAsync = promisify4(execFile6);
 function resolveRealGitBinary() {
@@ -31369,7 +31579,7 @@ function resolveRealGitBinary() {
   for (const dir of pathEntries) {
     if (!dir) continue;
     if (dir.includes("fbe-git-guard-")) continue;
-    const candidate = join11(dir, "git");
+    const candidate = join12(dir, "git");
     try {
       accessSync4(candidate, constants6.X_OK);
       return candidate;
@@ -31655,13 +31865,13 @@ import {
   mkdir as mkdir3,
   readdir as readdir3,
   readFile as readFile4,
-  realpath as realpath3,
+  realpath as realpath4,
   rename as rename3,
   unlink as unlink2,
   writeFile as writeFile5
 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 // src/runner/selection.ts
@@ -31845,7 +32055,7 @@ function resolveDefaultRunStoreDir() {
   if (fromPluginData) {
     return fromPluginData;
   }
-  return join12(homedir2(), ".factory", "data", "factory-byok-extended");
+  return join13(homedir2(), ".factory", "data", "factory-byok-extended");
 }
 var RunStore = class {
   baseDir;
@@ -31853,16 +32063,16 @@ var RunStore = class {
   logsDir;
   constructor(options = {}) {
     this.baseDir = options.baseDir ?? resolveDefaultRunStoreDir();
-    this.runsDir = join12(this.baseDir, "runs");
-    this.logsDir = join12(this.baseDir, "logs");
+    this.runsDir = join13(this.baseDir, "runs");
+    this.logsDir = join13(this.baseDir, "logs");
   }
   getRunPath(runId) {
     assertRunId(runId);
-    return join12(this.runsDir, `${runId}.json`);
+    return join13(this.runsDir, `${runId}.json`);
   }
   getLogPath(runId) {
     assertRunId(runId);
-    return join12(this.logsDir, `${runId}.jsonl`);
+    return join13(this.logsDir, `${runId}.jsonl`);
   }
   async ensureDirectories() {
     await Promise.all([
@@ -31912,7 +32122,7 @@ var RunStore = class {
     for (const file of entries) {
       if (!file.endsWith(".json")) continue;
       try {
-        const raw = await readFile4(join12(this.runsDir, file), "utf8");
+        const raw = await readFile4(join13(this.runsDir, file), "utf8");
         const record2 = parseRecord(raw, target);
         if (record2) records.push(record2);
       } catch {
@@ -31934,7 +32144,7 @@ var RunStore = class {
     if (!acp.length) {
       throw new Error("Legacy conversation cannot resume over ACP. Its logs are preserved. Start a new conversation explicitly.");
     }
-    const cwd = await realpath3(target.cwd);
+    const cwd = await realpath4(target.cwd);
     if (acp.some((r) => r.cwd !== cwd)) {
       throw new Error("This conversation belongs to a different workspace. Use its original workspace.");
     }
@@ -32050,10 +32260,10 @@ var RunStore = class {
   }
   async claim(identity, conflict, deadline = 0) {
     const key = createHash8("sha256").update(JSON.stringify(identity)).digest("hex");
-    const dir = join12(this.baseDir, "turns", key);
+    const dir = join13(this.baseDir, "turns", key);
     await mkdir3(dir, { recursive: true, mode: 448 });
     const ticket = `${process.pid}-${randomUUID5()}`;
-    const path2 = join12(dir, ticket);
+    const path2 = join13(dir, ticket);
     await writeFile5(path2, "", { flag: "wx", mode: 384 });
     const release = () => unlink2(path2);
     try {
@@ -32094,7 +32304,7 @@ var RunStore = class {
 
 // src/runner/execute.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
-import { realpath as realpath5 } from "node:fs/promises";
+import { realpath as realpath6 } from "node:fs/promises";
 import { delimiter as delimiter6 } from "node:path";
 init_types2();
 
@@ -32102,7 +32312,7 @@ init_types2();
 init_zod();
 init_types2();
 import { createHash as createHash9, randomUUID as randomUUID6 } from "node:crypto";
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 var choice = external_exports.object({
   model: external_exports.string().refine(isSafeModelId),
   effort: external_exports.string().refine(isSafeEffort).optional()
@@ -32124,7 +32334,7 @@ var bindingKey = (target, scope) => digest3(
 );
 async function switchSnapshot(baseDir, target, scope) {
   const dir = await privateDirectory(baseDir, ["switches"]);
-  const saved = dir ? await load(join13(dir, `${threadKey(target)}.json`), metadata) : null;
+  const saved = dir ? await load(join14(dir, `${threadKey(target)}.json`), metadata) : null;
   const id2 = digest3(threadKey(target), saved);
   const spent = !saved?.pending || target.consumedRevision === id2;
   if (saved && scope && saved.binding !== bindingKey(target, scope) && !spent) {
@@ -32177,13 +32387,13 @@ async function writeSwitch(baseDir, target, scope, pending) {
     recovery: target.uncertain,
     pending
   });
-  await save(join13(dir, `${threadKey(target)}.json`), state);
+  await save(join14(dir, `${threadKey(target)}.json`), state);
 }
 
 // src/skills/index.ts
-import { readdir as readdir4, readFile as readFile5, realpath as realpath4, stat } from "node:fs/promises";
+import { readdir as readdir4, readFile as readFile5, realpath as realpath5, stat } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { isAbsolute as isAbsolute12, join as join14, relative as relative3 } from "node:path";
+import { isAbsolute as isAbsolute13, join as join15, relative as relative3 } from "node:path";
 var SKILL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 var MAX_SKILL_BODY_BYTES = 16384;
 var MAX_SKILLS_PER_TURN = 4;
@@ -32197,21 +32407,21 @@ function resolveFactoryHome(explicit) {
   const raw = explicit !== void 0 ? explicit : process.env.FBE_FACTORY_HOME;
   if (raw !== void 0) {
     const trimmed = raw.trim();
-    return trimmed && isAbsolute12(trimmed) ? trimmed : null;
+    return trimmed && isAbsolute13(trimmed) ? trimmed : null;
   }
   const home = homedir3();
-  return home && isAbsolute12(home) ? join14(home, ".factory") : null;
+  return home && isAbsolute13(home) ? join15(home, ".factory") : null;
 }
 async function safeRealpath(path2) {
   try {
-    return await realpath4(path2);
+    return await realpath5(path2);
   } catch {
     return null;
   }
 }
 function isContained(rootReal, targetReal) {
   const rel = relative3(rootReal, targetReal);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute12(rel);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute13(rel);
 }
 function unquote(value) {
   const trimmed = value.trim();
@@ -32284,9 +32494,9 @@ async function scanSkillsDir(skillsDir, source, discovered) {
   }
   for (const entry of entries) {
     if (EXCLUDED_SKILLS.has(entry)) continue;
-    const skillDirReal = await safeRealpath(join14(rootReal, entry));
+    const skillDirReal = await safeRealpath(join15(rootReal, entry));
     if (!skillDirReal || !isContained(rootReal, skillDirReal)) continue;
-    const skillFileReal = await safeRealpath(join14(skillDirReal, "SKILL.md"));
+    const skillFileReal = await safeRealpath(join15(skillDirReal, "SKILL.md"));
     if (!skillFileReal || !isContained(skillDirReal, skillFileReal)) continue;
     let fileSize;
     try {
@@ -32332,9 +32542,9 @@ async function scanSkillsDir(skillsDir, source, discovered) {
   }
 }
 async function collectPluginSkillDirs(factoryHome) {
-  const pluginsRoot = await safeRealpath(join14(factoryHome, "plugins"));
+  const pluginsRoot = await safeRealpath(join15(factoryHome, "plugins"));
   if (!pluginsRoot) return [];
-  const installedDir = await safeRealpath(join14(pluginsRoot, "installed_plugins"));
+  const installedDir = await safeRealpath(join15(pluginsRoot, "installed_plugins"));
   if (!installedDir || !isContained(pluginsRoot, installedDir)) return [];
   let files;
   try {
@@ -32345,7 +32555,7 @@ async function collectPluginSkillDirs(factoryHome) {
   const seen = /* @__PURE__ */ new Set();
   const skillDirs = [];
   for (const file of files) {
-    const fileReal = await safeRealpath(join14(installedDir, file));
+    const fileReal = await safeRealpath(join15(installedDir, file));
     if (!fileReal || !isContained(installedDir, fileReal)) continue;
     let parsed;
     try {
@@ -32354,23 +32564,23 @@ async function collectPluginSkillDirs(factoryHome) {
       continue;
     }
     for (const installPath of extractInstallPaths(parsed)) {
-      if (!isAbsolute12(installPath)) continue;
+      if (!isAbsolute13(installPath)) continue;
       const installReal = await safeRealpath(installPath);
       if (!installReal || !isContained(pluginsRoot, installReal) || seen.has(installReal)) continue;
       seen.add(installReal);
-      skillDirs.push(join14(installReal, "skills"));
+      skillDirs.push(join15(installReal, "skills"));
     }
   }
   return skillDirs;
 }
 async function discoverInstalledSkills(options) {
   const discovered = /* @__PURE__ */ new Map();
-  if (isAbsolute12(options.cwd)) {
-    await scanSkillsDir(join14(options.cwd, ".factory", "skills"), "project", discovered);
+  if (isAbsolute13(options.cwd)) {
+    await scanSkillsDir(join15(options.cwd, ".factory", "skills"), "project", discovered);
   }
   const factoryHome = resolveFactoryHome(options.factoryHome);
   if (factoryHome) {
-    await scanSkillsDir(join14(factoryHome, "skills"), "user", discovered);
+    await scanSkillsDir(join15(factoryHome, "skills"), "user", discovered);
     for (const pluginSkillsDir of await collectPluginSkillDirs(factoryHome)) {
       await scanSkillsDir(pluginSkillsDir, "plugin", discovered);
     }
@@ -32458,7 +32668,7 @@ async function resolveTurnSkills(options) {
 // src/runner/changes.ts
 import { execFile as execFile7 } from "node:child_process";
 import { lstat as lstat3 } from "node:fs/promises";
-import { join as join15 } from "node:path";
+import { join as join16 } from "node:path";
 import { promisify as promisify5 } from "node:util";
 var git = promisify5(execFile7);
 async function snapshotChanges(root) {
@@ -32477,7 +32687,7 @@ async function snapshotChanges(root) {
       const path2 = /^(?:1 (?:\S+ ){7}|u (?:\S+ ){9}|\? )(.+)$/s.exec(entry)?.[1];
       if (!path2 || path2.includes("\uFFFD")) return;
       try {
-        const stat2 = await lstat3(join15(root, path2), { bigint: true });
+        const stat2 = await lstat3(join16(root, path2), { bigint: true });
         state.set(path2, `${entry}:${stat2.ino}:${stat2.mtimeNs}:${stat2.size}:${stat2.mode}`);
       } catch (error2) {
         if (error2.code !== "ENOENT") throw error2;
@@ -32535,7 +32745,7 @@ async function prepareContinuation(store, request, hooks) {
     ...request,
     allowOwnershipTransfer: !!hooks?.scope && hooks.scope.orchestratorSessionId === hooks.scope.agentSessionId
   });
-  const inherited = { model: previous.requestedModel, effort: previous.requestedEffort };
+  const inherited2 = { model: previous.requestedModel, effort: previous.requestedEffort };
   const linked2 = previous.spaceId && previous.taskId && previous.agentSessionId;
   const scope = hooks?.scope;
   const ownershipTransfer = !!scope && scope.orchestratorSessionId === scope.agentSessionId && scope.agentSessionId !== previous.agentSessionId;
@@ -32547,7 +32757,7 @@ async function prepareContinuation(store, request, hooks) {
     if (thread.uncertain) throw new Error("Uncertain configuration. Ask the orchestrator to set or clear the switch.");
     return {
       previous,
-      settings: inherited,
+      settings: inherited2,
       selection: previous.selection && selectionSchema.parse({ version: 1, previous: head })
     };
   }
@@ -32578,7 +32788,7 @@ async function executeHarnessRun(request, deps = {}) {
   const registry2 = deps.registry ?? createDefaultRegistry();
   const adapter = registry2.get(request.provider);
   const runStore = deps.runStore ?? new RunStore();
-  const cwd = await realpath5(request.cwd);
+  const cwd = await realpath6(request.cwd);
   const provider = adapter.id;
   if (request.skipEditOnlyInstruction || request.dangerouslySkipPermissions) {
     throw new Error("The edit-only boundary and permission checks cannot be disabled.");
@@ -32909,7 +33119,7 @@ async function runTurn(request, deps, agentLabel, resolvedSkills, continuation2)
 }
 
 // src/routing/switch.ts
-import { realpath as realpath6 } from "node:fs/promises";
+import { realpath as realpath7 } from "node:fs/promises";
 function checkRevision(expected, current2) {
   if (expected !== current2) {
     throw new RouteError("The thread selection changed. Show it again before setting or clearing a switch.");
@@ -32936,9 +33146,9 @@ var ThreadSwitches = class {
     }
     await verifyWrapper(this.options, scope);
   }
-  async choices(provider, model, effort) {
+  async choices(provider, model, effort, signal) {
     const query = provider === "grok" && /^\d+\.\d+$/.test(model) ? `grok-${model}` : model;
-    const routes = await resolveModels(this.registry, { provider, model: query, effort }, this.probe);
+    const routes = await resolveModels(this.registry, { provider, model: query, effort }, this.probe, signal);
     return routes.map((route) => ({ model: route.model, effort: route.effort }));
   }
   async ownerRequest(input, signal) {
@@ -32961,7 +33171,7 @@ var ThreadSwitches = class {
       const model = recovery ? current2.confirmed?.model : input.model ?? current2.pending?.model ?? current2.confirmed?.model;
       if (!model) throw new RouteError("No confirmed model is available. Specify an advertised model.");
       const effort = recovery ? current2.confirmed?.effort : input.effort;
-      const choices = await this.choices(current2.provider, model, effort);
+      const choices = await this.choices(current2.provider, model, effort, signal);
       if (choices.length !== 1) return { status: "ambiguous", choices };
       pending = choices[0];
       if (!input.model && (pending.model !== model || pending.effort !== effort)) {
@@ -32984,7 +33194,7 @@ var ThreadSwitches = class {
     const verified = await consumeContinuationActor(args, this.actorRoot);
     const { provider, conversationId, cwd, agentSessionId } = args;
     if (!provider || !conversationId || !cwd || !agentSessionId) return;
-    const thread = { provider, conversationId, cwd: await realpath6(cwd) };
+    const thread = { provider, conversationId, cwd: await realpath7(cwd) };
     const { id: id2, saved } = await switchSnapshot(this.store.baseDir, thread);
     const consumed = saved?.pending && (await this.store.resolveTurn({
       ...thread,
@@ -33027,10 +33237,10 @@ var ThreadSwitches = class {
 // src/mcp/delegation.ts
 init_diagnostics();
 init_settings();
-import { realpath as realpath7 } from "node:fs/promises";
-async function prepareDelegation(args, registry2, runStore, spaceOptions, probe, factoryAttested = false) {
-  const cwd = await realpath7(args.cwd ?? process.cwd());
-  const adapter = await selectProvider(registry2, args.provider, probe, cwd);
+import { realpath as realpath8 } from "node:fs/promises";
+async function prepareDelegation(args, registry2, runStore, spaceOptions, probe, factoryAttested = false, signal) {
+  const cwd = await realpath8(args.cwd ?? process.cwd());
+  const adapter = await selectProvider(registry2, args.provider, probe, cwd, signal);
   launchArgs(adapter, { ...args, cwd });
   const conversationId = args.conversationId;
   const target = {
@@ -33150,7 +33360,7 @@ var Turn2 = class {
   constructor(options) {
     this.options = options;
     this.options = { ...options };
-    this.canDecide = options.interactive === true && (options.provider === "antigravity" || options.provider === "grok");
+    this.canDecide = options.interactive === true && (options.provider === "antigravity" || options.provider === "grok" || options.provider === "claude");
     this.conversationId = options.conversationId;
     this.renew();
   }
@@ -33236,7 +33446,7 @@ var Turn2 = class {
       expiresAt: new Date(expires).toISOString()
     };
     this.renew();
-    return new Promise((resolve11) => {
+    return new Promise((resolve12) => {
       const deny = () => settle("deny");
       const timer = setTimeout(() => settle("deny", true), expires - Date.now());
       const settle = (decision, timedOut = false) => {
@@ -33253,7 +33463,7 @@ var Turn2 = class {
         this.pending = void 0;
         lifetime.abort();
         this.progress = allowed ? "Allowed one action" : "Action denied";
-        resolve11(allowed ? "allow_once" : "deny");
+        resolve12(allowed ? "allow_once" : "deny");
         this.notify();
       };
       const reviewId = review2 ? randomUUID8() : void 0;
@@ -33345,12 +33555,12 @@ var Turn2 = class {
     if (this.result || signal.aborted) return;
     if (this.pending?.ready && (!this.pending.reviewId || !this.pending.announced)) return;
     if (!this.controller.signal.aborted) this.renew();
-    await new Promise((resolve11) => {
+    await new Promise((resolve12) => {
       const wake = () => {
         clearTimeout(timer);
         signal.removeEventListener("abort", this.cancel);
         this.waiters.delete(wake);
-        resolve11();
+        resolve12();
       };
       const timer = setTimeout(wake, seconds * 1e3);
       this.waiters.add(wake);
@@ -33393,7 +33603,7 @@ function diagnose(result) {
     signals,
     file,
     audit: violation ? "blocked" : checked ? "checked" : "unknown",
-    provider: ["antigravity", "grok", "codex"].includes(record2.provider) ? record2.provider : "unknown"
+    provider: ["antigravity", "grok", "codex", "claude"].includes(record2.provider) ? record2.provider : "unknown"
   };
   if (violation) return { ...facts, issue: "git_policy", next: "stop_review_audit" };
   if (status === "auth_required" || record2.authRequired || signals.includes("access_required")) {
@@ -33652,17 +33862,17 @@ function createHarnessMcpServer(dependencies = {}) {
     let scope;
     if (!args.conversationId) {
       try {
-        scope = await router.validate(args);
+        scope = await router.validate(args, void 0, signal);
       } catch (error2) {
         return jsonContent({ status: "error", error: routingError(error2) }, true);
       }
     }
     try {
       const ingress = args.conversationId ? await switches.ingress(args) : void 0;
-      const { target, sync, agentLabel, previousBinding } = await prepareDelegation(args, registry2, runStore, spaceOptions, probe, ingress?.verified === true);
+      const { target, sync, agentLabel, previousBinding } = await prepareDelegation(args, registry2, runStore, spaceOptions, probe, ingress?.verified === true, signal);
       let policy2;
       try {
-        if (previousBinding) scope = await router.validate(args, previousBinding);
+        if (previousBinding) scope = await router.validate(args, previousBinding, signal);
         if (scope) target.agentSessionId = scope.agentSessionId;
         policy2 = await approvals2.forTurn(scope, target.provider, args.interactive);
       } catch (error2) {
@@ -33782,8 +33992,8 @@ function createHarnessMcpServer(dependencies = {}) {
         openWorldHint: false
       }
     },
-    async () => {
-      const providers = await inspectProviders(registry2, probe);
+    async (_args, extra) => {
+      const providers = await inspectProviders(registry2, probe, void 0, void 0, extra.signal);
       return jsonContent({
         serverSha256: SERVER_SHA256,
         defaultProvider: providers.some((p) => p.provider === DEFAULT_PROVIDER) ? DEFAULT_PROVIDER : null,
@@ -33813,9 +34023,9 @@ function createHarnessMcpServer(dependencies = {}) {
         openWorldHint: false
       }
     },
-    async ({ provider, query }) => {
+    async ({ provider, query }, extra) => {
       try {
-        const { adapter, models } = await listProviderModels(registry2, provider, probe);
+        const { adapter, models } = await listProviderModels(registry2, provider, probe, extra.signal);
         const needle = query?.toLowerCase();
         const filtered = needle ? models.filter((m) => m.id.toLowerCase().includes(needle) || m.displayName.toLowerCase().includes(needle)) : models;
         return jsonContent({
@@ -33836,9 +34046,9 @@ function createHarnessMcpServer(dependencies = {}) {
     title: "Manage Workstream Model Routing",
     description: "Orchestrator only: set, show, clear, or resolve Workstream model preferences and one-use handoffs.",
     inputSchema: routeRequest
-  }, async (args) => {
+  }, async (args, extra) => {
     try {
-      return jsonContent(await router.route(args));
+      return jsonContent(await router.route(args, extra.signal));
     } catch (error2) {
       return jsonContent({ status: "error", error: routingError(error2), route: null }, true);
     }
@@ -34019,7 +34229,7 @@ function createHarnessMcpServer(dependencies = {}) {
       }
     },
     async ({ cwd, recentCommits, commitMessage, commitCommand }) => {
-      const resolvedCwd = cwd ? resolve10(cwd) : process.cwd();
+      const resolvedCwd = cwd ? resolve11(cwd) : process.cwd();
       const repoAudit = await auditRepoForDroidCommit(
         resolvedCwd,
         recentCommits
@@ -34086,9 +34296,9 @@ function isDirectEntry(metaUrl) {
   const argv1 = process.argv[1];
   if (!argv1) return false;
   try {
-    return realpathSync5(fileURLToPath(metaUrl)) === realpathSync5(argv1);
+    return realpathSync6(fileURLToPath(metaUrl)) === realpathSync6(argv1);
   } catch {
-    return resolve10(fileURLToPath(metaUrl)) === resolve10(argv1);
+    return resolve11(fileURLToPath(metaUrl)) === resolve11(argv1);
   }
 }
 if (isDirectEntry(import.meta.url)) {

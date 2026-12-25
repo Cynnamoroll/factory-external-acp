@@ -20,14 +20,14 @@ export interface ReviewBinding {
 
 const path = z.string().min(1).max(4096).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const actionSchema = z.object({
-  provider: z.enum(['antigravity', 'grok']),
+  provider: z.enum(['antigravity', 'grok', 'claude']),
   cwd: path.refine(isAbsolute),
   kind: z.enum(['execute', 'read', 'edit']),
   command: path.max(512).optional(),
   paths: z.array(path).max(16),
   expiresAt: z.string().datetime(),
-}).refine(a => a.kind === 'execute' ? !!a.command :
-  a.provider === 'antigravity' && !a.command && a.paths.length > 0);
+}).refine(a => a.kind === 'execute' ? a.provider !== 'claude' && !!a.command :
+  (a.provider === 'antigravity' || a.provider === 'claude') && !a.command && a.paths.length > 0);
 
 export interface ReviewAction {
   provider: string;

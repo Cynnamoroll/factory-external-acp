@@ -7,7 +7,7 @@ import type {
   UnrecognizedEditShape,
 } from '../acp/diagnostics.js';
 
-export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | (string & {});
+export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | 'claude' | (string & {});
 
 export type HarnessMode = 'default' | 'plan' | 'accept-edits';
 
@@ -20,6 +20,10 @@ export function isSafeModelId(value: unknown): value is string {
 export function isSafeEffort(value: unknown): value is string {
   // Codex ultra may proactively launch additional agents.
   return typeof value === 'string' && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
+}
+
+export function isClaudeEffort(value: unknown): value is 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
+  return typeof value === 'string' && /^(?:low|medium|high|xhigh|max)$/.test(value);
 }
 
 export function normalizeModelSelection(provider: string, model?: string, effort?: string): { model?: string; effort?: string } {
@@ -83,7 +87,7 @@ export interface HarnessAvailability {
   agentLabel: string;
   binary: string;
   protocol: 'acp' | null;
-  acpBridge?: 'local-app-server';
+  acpBridge?: 'local-app-server' | 'local-agent-sdk';
   launch?: HarnessLaunch;
   available: boolean;
   status: HarnessAvailabilityStatus;
@@ -99,6 +103,8 @@ export interface HarnessModelInfo {
   id: string;
   displayName: string;
   provider: string;
+  /** Verified wire ID behind an advertised alias. */
+  resolvedModel?: string;
   supportedEfforts?: string[];
   defaultEffort?: string;
   isDefault?: boolean;
@@ -322,7 +328,7 @@ export interface HarnessAdapter {
   readonly protocol: 'acp';
   readonly launch: HarnessLaunch;
   checkAvailability(options?: HarnessProbeOptions): Promise<HarnessAvailability>;
-  listModels(availability?: HarnessAvailability): Promise<HarnessModelInfo[]>;
+  listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]>;
 }
 
 export interface PlannedProviderInfo {

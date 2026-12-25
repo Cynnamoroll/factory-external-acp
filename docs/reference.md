@@ -29,7 +29,9 @@ A thread switch changes neither the default nor another conversation. Ask whatâ€
 
 ## Permission and Git limits
 
-[Permission review](tos-safety.md#permission-review) covers Antigravity and Grok only. The orchestrator directly owns each conversation and reviews its eligible requests by default, with or without a model preference. Legacy linked interactive wrappers retain the same review until transferred. In human review and standalone chats, `AskUser` offers **Allow once** or **Deny**. A message is never consent. Requests expire after at most 120 seconds. For Grok, only strictly verified command requests qualify. Grok read and edit requests are denied without prompting.
+[Permission review](tos-safety.md#permission-review) covers Antigravity and Grok only. The orchestrator directly owns each conversation and reviews its eligible requests by default, with or without a model preference. Legacy linked interactive wrappers retain the same review until transferred. In human review and standalone chats, `AskUser` offers **Allow once** or **Deny**. A message is never consent. Requests expire after at most 120 seconds. For Grok, only strictly verified command requests qualify. Grok read and edit requests are denied without prompting. If the off-by-default [experimental SDK bridge](adding-adapters.md#experimental-sdk-bridge) is enabled, its eligible workspace read, search and edit requests use the same one-use review; it has no command requests.
+
+For every provider, requests to write `.claude/settings.json` or `.claude/settings.local.json` are denied before review.
 
 **Codex has no escalation approvals.** Workspace edits, builds and tests may run without prompting. The bridge denies every permission request. There is no **Allow once** or replay. Discovery requires App Server help advertising `--stdio`, `acpBridge: "local-app-server"`, `approvalPolicy: "no-escalation"` and `permissionNotice`. Require `workspace-write` with sandbox network access disabled and all granular approval categories disabled on start, resume and every turn. Reject weaker settings. Use `interactive: false` for Codex and non-interactive workers.
 

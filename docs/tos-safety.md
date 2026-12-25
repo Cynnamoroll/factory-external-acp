@@ -4,6 +4,20 @@
 
 ## Provider eligibility
 
+**Proposed branch exception, not upstream policy:** the [experimental SDK bridge](adding-adapters.md#experimental-sdk-bridge)
+is for explicit, personal local use with an existing authorized Claude Code installation.
+It is disabled unless `FBE_EXPERIMENTAL_CLAUDE=1` is set, pending maintainer approval.
+The same approval must cover its `getSettings()` control request, which the SDK ships but omits from its public types.
+The reply contains the CLI's merged settings; the bridge reads only the [applied effort](adding-adapters.md#experimental-sdk-bridge) to confirm it before a prompt.
+Review [Anthropic's applicable agreements and authentication rules](https://code.claude.com/docs/en/legal-and-compliance)
+before live use or distribution. The plugin neither implements login nor reads tokens or supplies API keys.
+The SDK and CLI can send workspace material to the provider. Use only trusted workspaces.
+Restricted mode, an explicit `Read`/`Edit`/`Write`/`Glob`/`Grep` tool list, strict MCP configuration and a blocking
+pre-tool hook limit execution. `acceptEdits` permits workspace reads, searches and edits without review;
+other eligible requests go through one-use ACP `session/request_permission` review, and ineligible actions
+are denied. The hook and the review policy both block writes to `.claude/settings.json` and
+`.claude/settings.local.json`. These controls are not an OS sandbox. The eligibility rules below describe upstream.
+
 Use only user-managed installations with compatible [protocol and capabilities](adding-adapters.md). Client versions are not pinned: preserve the actual detected version and check the local command help offline. Recheck the actual guarded launcher before each turn. Negotiate ACP v1 and verify required settings and safeguards before sending work; stop if incompatible. No automatic updates, private copies or network lookups for releases.
 
 - **Antigravity** uses [Google's ACP interface](https://antigravity.google/docs/ide/extensions/acp/) through `agy acp`.
@@ -40,5 +54,5 @@ A message or reference is never a grant. Use the [verified review channel](addin
 1. **Keep authentication in the vendor CLI.** Never collect, inspect, forward or log credentials, keyrings, cookies, tokens, private configuration, or other vendor state. Do not call vendor APIs directly, modify the CLI, pool entitlements, or offer a raw inference proxy.
 2. **Limit the task and workspace.** Delegate only necessary, authorized content. Keep private data out of prompts, logs, and shared reports. A vendor process can transmit data under its own settings and policies.
 3. **Check actual capabilities.** Never silently relax a requested safety restriction or switch to a fresh session when continuation fails. Before delegating, explain that the CLI can allow or deny some operations without asking the client. Do not promise an approval prompt for every action.
-4. **Use scoped decisions.** Only Antigravity and Grok can ask Factory to approve one eligible action at a time. Grok approvals cover only an [exact, verified foreground Bash command](adding-adapters.md#sessions-capabilities-and-decisions) in the active session. Deny Grok read, edit and other permission kinds. This limits ACP approvals, not what the CLI may do without asking. Deny all Codex requests and all unknown, stale, unsafe or unanswered requests. Never offer blanket approval or approval for forbidden Git operations. Stop or report a denial rather than implying that an action ran.
+4. **Use scoped decisions.** Only Antigravity and Grok can ask Factory to approve one eligible action at a time, plus the experimental SDK bridge for file requests when enabled. Grok approvals cover only an [exact, verified foreground Bash command](adding-adapters.md#sessions-capabilities-and-decisions) in the active session. Deny Grok read, edit and other permission kinds. This limits ACP approvals, not what the CLI may do without asking. Deny all Codex requests and all unknown, stale, unsafe or unanswered requests. Never offer blanket approval or approval for forbidden Git operations. Stop or report a denial rather than implying that an action ran.
 5. **Leave commits to Droid.** Keep the runner's `PATH` Git guard and pre/post `HEAD` audit active. The guard is not a sandbox: it covers commands resolved through `PATH`, and the audit detects a changed `HEAD` after the fact. Inspect changes and failed or partial turns before proceeding. Only Droid may commit with the configured signing identity, hooks intact, the Factory Droid co-author trailer, and no third-party attribution. Bracketed harness labels belong in agent and task titles, never in commits.

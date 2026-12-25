@@ -72,7 +72,7 @@ function diagnose(result?: RunnerExecutionResult) {
   const facts = {
     permissions, signals, file,
     audit: violation ? 'blocked' : checked ? 'checked' : 'unknown',
-    provider: ['antigravity', 'grok', 'codex'].includes(record.provider) ? record.provider : 'unknown',
+    provider: ['antigravity', 'grok', 'codex', 'claude'].includes(record.provider) ? record.provider : 'unknown',
   };
   if (violation) return { ...facts, issue: 'git_policy', next: 'stop_review_audit' };
   if (status === 'auth_required' || record.authRequired || signals.includes('access_required')) {

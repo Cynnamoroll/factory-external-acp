@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { AntigravityAdapter } from '../src/adapters/antigravity.js';
 import { CodexAdapter } from '../src/adapters/index.js';
 import { grokPath } from '../src/adapters/grok-path.js';
 import {
+  ClaudeAdapter,
   createDefaultRegistry,
   GrokAdapter,
   HarnessRegistry,
@@ -208,7 +211,56 @@ esac
     await assert.rejects(readFile(join(shadow, 'calls')), { code: 'ENOENT' });
   });
 
-  it('registers the two native ACP harnesses and the local Codex bridge', () => {
+  it('does not probe a launcher or open a catalog for an already cancelled model request', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'fbe-cancelled-models-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    for (const [Adapter, name] of [
+      [AntigravityAdapter, 'agy'], [GrokAdapter, 'grok'], [CodexAdapter, 'codex'], [ClaudeAdapter, 'claude'],
+    ] as const) {
+      const binaryPath = join(root, name);
+      await writeFile(binaryPath, '#!/bin/sh\necho "$*" >> "$0.log"\nexit 1\n', { mode: 0o700 });
+      const adapter = new Adapter({ binaryPath });
+      await assert.rejects(adapter.listModels(undefined, AbortSignal.abort()), { name: 'AbortError' });
+      await assert.rejects(readFile(`${binaryPath}.log`), { code: 'ENOENT' });
+    }
+  });
+
+  it('rejects a Codex catalog cancelled while its worker is closing', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'fbe-codex-cleanup-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const binaryPath = join(root, 'codex');
+    await writeFile(binaryPath, `#!${process.execPath}
+const { writeFileSync } = require('node:fs');
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') { console.log('codex-cli 0.177.3'); process.exit(0); }
+if (args === 'app-server --help') { console.log('Usage: codex app-server\\n  --stdio'); process.exit(0); }
+setInterval(() => {}, 1000);
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { method, id } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === 'initialize' ? { userAgent: 'codex-cli/0.177.3' }
+    : { data: [{ id: 'example', displayName: 'Example' }] };
+  console.log(JSON.stringify({ id, result }));
+}).on('close', () => writeFileSync(process.argv[1] + '.closing', ''));
+`, { mode: 0o700 });
+    const controller = new AbortController();
+    const listing = assert.rejects(new CodexAdapter({ binaryPath }).listModels(undefined, controller.signal),
+      { name: 'AbortError' });
+    // The bridge closes stdin only after it has received the catalog.
+    const deadline = Date.now() + 5000;
+    while (!existsSync(`${binaryPath}.closing`) && Date.now() < deadline) await setTimeout(10);
+    assert.ok(existsSync(`${binaryPath}.closing`));
+    controller.abort();
+    await listing;
+  });
+
+  it('registers the two native ACP harnesses and the local Codex bridge', t => {
+    const original = process.env.FBE_EXPERIMENTAL_CLAUDE;
+    t.after(() => {
+      if (original === undefined) delete process.env.FBE_EXPERIMENTAL_CLAUDE;
+      else process.env.FBE_EXPERIMENTAL_CLAUDE = original;
+    });
+    delete process.env.FBE_EXPERIMENTAL_CLAUDE;
     const registry = createDefaultRegistry();
     assert.deepEqual(registry.listAdapters().map(x => x.id), ['antigravity', 'grok', 'codex']);
     assert.deepEqual(registry.listPlanned(), []);
@@ -236,7 +288,7 @@ esac
     t.after(() => rm(root, { recursive: true, force: true }));
     const binaryPath = join(root, 'grok');
     const registry = createDefaultRegistry({ binaryPath: join(root, 'agy') }, { binaryPath },
-      { binaryPath: join(root, 'codex') });
+      { binaryPath: join(root, 'codex') }, { binaryPath: join(root, 'claude') });
     const grok = registry.get('grok');
     assert.equal((await grok.checkAvailability()).status, 'missing_binary');
     await writeFile(binaryPath, `#!/bin/sh

@@ -18,8 +18,9 @@ import {
   type UnrecognizedDenialCheck,
   type UnrecognizedEditShape,
 } from './diagnostics.js';
+import { isClaudeSettingsPath } from './protected-paths.js';
 
-const sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
+const sensitive= /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
 const controls = /[\p{Cc}\p{Cf}]/u;
 const sensitiveFile = /(?:\.(?:git|ssh|env)\b|api[\s_-]?key|private[\s_-]?key|(?:^|[\W_])(?:sudo|authorization|credentials?|secrets?|tokens?|passwords?)(?:[\W_]|$)|^(?:\.npmrc|\.netrc|id_(?:rsa|ed25519))$|\.(?:pem|p12|pfx|key)$)/i;
 
@@ -53,6 +54,10 @@ function safePath(cwd: string, path: string, rootRead = false): boolean {
   } catch {
     return false;
   }
+}
+
+function safeWrite(cwd: string, path: string): boolean {
+  return safePath(cwd, path) && !isClaudeSettingsPath(cwd, path);
 }
 
 function words(command: string): string[] | undefined {
@@ -146,9 +151,9 @@ function safeCommand(cwd: string, command: string): boolean {
   if (args && routineCommand(cwd, args)) return true;
   if (sensitive.test(command) || command.length > 512 || command.includes('..')) return false;
   const write = /^(?:echo|printf) [\w .%'"\\-]+(?: *> *>? *([\w./-]+))?$/.exec(command);
-  if (write) return !write[1] || safePath(cwd, write[1]);
+  if (write) return !write[1] || safeWrite(cwd, write[1]);
   const touch = /^touch ([\w./-]+)$/.exec(command);
-  if (touch) return !touch[1]!.startsWith('-') && safePath(cwd, touch[1]!);
+  if (touch) return !touch[1]!.startsWith('-') && safeWrite(cwd, touch[1]!);
   return false;
 }
 
@@ -162,7 +167,8 @@ function ineligibleCheck(request: HarnessPermissionRequest): IneligibleDenialChe
   if (!Array.isArray(paths) || paths.length > 16) return 'ineligible_path_count';
   if (!isValidLabel(request.conversationId) || !isValidLabel(request.toolCallId)) return 'ineligible_identifier';
   if (!isValidLabel(request.title)) return 'ineligible_title';
-  if (!paths.every((path) => typeof path === 'string' && safePath(cwd, path, kind === 'read'))) {
+  if (!paths.every((path) => typeof path === 'string' &&
+      (kind === 'edit' ? safeWrite(cwd, path) : safePath(cwd, path, kind === 'read')))) {
     return 'ineligible_path_safety';
   }
   if (kind === 'execute') {

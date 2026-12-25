@@ -19,7 +19,8 @@
     "typecheck": "tsc --noEmit",
     "build:tsc": "tsc -p tsconfig.build.json",
     "build:bundles": "node scripts/build-bundles.mjs",
-    "build": "pnpm run build:tsc && pnpm run build:bundles",
+    "check:dist": "node scripts/check-dist.mjs",
+    "build": "pnpm run build:tsc && pnpm run build:bundles && pnpm run check:dist",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:e2e": "E2E_TELEMETRY_DISABLED=1 e2e run"
   },

@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { isSafeEffort, isSafeModelId } from '../adapters/types.js';
 
-export const providerId = z.enum(['antigravity', 'grok', 'codex']);
+export const providerId = z.enum(['antigravity', 'grok', 'codex', 'claude']);
 export const effortId = z.string().refine(isSafeEffort, 'Unsupported effort.');
 const modelId = z.string().refine(isSafeModelId, 'Invalid model ID.');
 export const bindingId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 export const routeSchema = z.object({
   provider: providerId,
-  agentLabel: z.enum(['[Antigravity]', '[Grok]', '[Codex]']),
+  agentLabel: z.enum(['[Antigravity]', '[Grok]', '[Codex]', '[Claude]']),
   model: modelId.optional(),
   effort: effortId.optional(),
 }).strict().refine(route => route.agentLabel.slice(1, -1).toLowerCase() === route.provider &&

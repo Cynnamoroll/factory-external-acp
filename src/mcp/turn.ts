@@ -93,7 +93,8 @@ export class Turn<T> {
 
   constructor(private readonly options: TurnOptions) {
     this.options = { ...options };
-    this.canDecide = options.interactive === true && (options.provider === 'antigravity' || options.provider === 'grok');
+    this.canDecide = options.interactive === true &&
+      (options.provider === 'antigravity' || options.provider === 'grok' || options.provider === 'claude');
     this.conversationId = options.conversationId;
     this.renew();
   }

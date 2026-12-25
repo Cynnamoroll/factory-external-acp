@@ -4063,13 +4063,13 @@ function isSafeEffort(value) {
 }
 
 // src/routing/schema.ts
-var providerId = external_exports.enum(["antigravity", "grok", "codex"]);
+var providerId = external_exports.enum(["antigravity", "grok", "codex", "claude"]);
 var effortId = external_exports.string().refine(isSafeEffort, "Unsupported effort.");
 var modelId = external_exports.string().refine(isSafeModelId, "Invalid model ID.");
 var bindingId = external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 var routeSchema = external_exports.object({
   provider: providerId,
-  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Codex]"]),
+  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Codex]", "[Claude]"]),
   model: modelId.optional(),
   effort: effortId.optional()
 }).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model), "Inconsistent route.");

@@ -257,7 +257,7 @@ export async function runCli(
 
   try {
     if (command === 'doctor') {
-      const providers = await inspectProviders(registry, deps.probe);
+      const providers = await inspectProviders(registry, deps.probe, undefined, undefined, deps.signal);
       const gitPath = findBinaryOnPath('git');
       const droidPath = findBinaryOnPath('droid');
       const activeSpaceId = await discoverActiveSpaceId(undefined, spaceOptions);
@@ -293,7 +293,11 @@ export async function runCli(
             ? `${p.version ?? 'available'} (${p.resolvedPath ?? p.binary})`
             : `${p.status}${p.reason ? ` — ${p.reason}` : ''}`;
           const installed = p.installation.installed === null ? 'unknown' : p.installation.installed ? 'yes' : 'no';
-          const route = p.acpBridge ? 'ACP via local App Server bridge' : 'ACP';
+          const route = p.acpBridge === 'local-agent-sdk'
+            ? 'ACP via local Agent SDK bridge'
+            : p.acpBridge
+              ? 'ACP via local App Server bridge'
+              : 'ACP';
           io.stdout(`  - ${p.provider} ${p.agentLabel} (${p.displayName}): installed=${installed} (${p.installation.source}), ${route}=${detail}\n`);
           if (p.permissionNotice) io.stdout(`    ${p.permissionNotice}\n`);
         }
@@ -302,7 +306,8 @@ export async function runCli(
     }
 
     if (command === 'models') {
-      const { adapter, models } = await listProviderModels(registry, getLastFlag(parsed, '--provider'), deps.probe);
+      const { adapter, models } = await listProviderModels(registry, getLastFlag(parsed, '--provider'), deps.probe,
+        deps.signal);
       if (asJson) {
         io.stdout(
           `${JSON.stringify({ provider: adapter.id, agentLabel: adapter.agentLabel, count: models.length, models }, null, 2)}\n`,
@@ -372,7 +377,7 @@ export async function runCli(
         workstreamTaskId: taskId,
         createWorkstreamTask: createTask,
         workstreamTaskTitle: taskTitle,
-      }, registry, runStore, spaceOptions, deps.probe);
+      }, registry, runStore, spaceOptions, deps.probe, false, deps.signal);
       const notice = approvalRestrictions(target.provider)?.permissionNotice ??
         'Vendor rules may allow edits or commands without prompting. Additional permission requests are denied here. Use Factory for interactive decisions.';
       io.stderr(`${agentLabel} ${notice}\n`);

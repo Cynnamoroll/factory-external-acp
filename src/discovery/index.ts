@@ -13,7 +13,10 @@ export interface Installation {
 
 export const DEFAULT_PROVIDER = 'antigravity';
 export const NONE_AVAILABLE = 'No supported ACP harnesses are available.';
+const SEARCH_INCOMPLETE = 'The check for available ACP harnesses did not finish in time.';
 export class UnavailableProvider extends Error {}
+
+const DISCOVERY_TIMEOUT_MS = 15_000;
 
 export type InstallationProbe = (binary: string, cwd: string) => Promise<Installation>;
 type OmarchyCheck = (binary: string, directory?: string) => Promise<boolean | null>;
@@ -83,7 +86,7 @@ export async function detectInstallation(
   check: OmarchyCheck = checkOmarchy,
 ): Promise<Installation> {
   const name = basename(binary);
-  if (name !== 'agy' && name !== 'grok' && name !== 'codex') return { installed: null, source: 'path' };
+  if (name !== 'agy' && name !== 'grok' && name !== 'codex' && name !== 'claude') return { installed: null, source: 'path' };
   let file = locate(binary, cwd, path);
   // Reordering a user installation must not conceal an existing shadow or promote a new one.
   if (binary === 'grok' && file !== null) {
@@ -103,27 +106,33 @@ export async function detectInstallation(
 export function matchesRelease(provider: string, info: Pick<HarnessAvailability, 'version' | 'acpBridge'>): boolean {
   if (!Object.hasOwn(SUPPORTED_VERSIONS, provider)) return false;
   // Retain the exported name for callers; eligibility is no longer release-pinned.
-  return isCliVersion(info.version) &&
-    info.acpBridge === (provider === 'codex' ? 'local-app-server' : undefined);
+  const expectedBridge = provider === 'codex'
+    ? 'local-app-server'
+    : provider === 'claude'
+      ? 'local-agent-sdk'
+      : undefined;
+  return isCliVersion(info.version) && info.acpBridge === expectedBridge;
 }
 
 export function approvalRestrictions(provider: string) {
-  if (provider !== 'codex') return;
-  return {
-    approvalPolicy: 'no-escalation' as const,
-    permissionNotice: 'workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed.',
-  };
+  if (provider === 'codex') {
+    return {
+      approvalPolicy: 'no-escalation' as const,
+      permissionNotice: 'workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed.',
+    };
+  }
 }
 
 async function inspectProvider(
   adapter: HarnessAdapter,
   probe: InstallationProbe = detectInstallation,
   cwd = process.cwd(),
+  signal?: AbortSignal,
 ) {
   try {
     const installation = await probe(adapter.binary, cwd);
-    if (!installation.installed) return;
-    const info = await adapter.checkAvailability({ cwd });
+    if (!installation.installed || signal?.aborted) return;
+    const info = await adapter.checkAvailability({ cwd, signal });
     if (!info.available || info.status !== 'available' || info.protocol !== 'acp') return;
     if (info.provider !== adapter.id || info.binary !== adapter.binary || !matchesRelease(adapter.id, info)) return;
     return { adapter, info, installation };
@@ -134,10 +143,10 @@ async function inspectProvider(
 }
 
 export async function inspectProviders(
-  registry: HarnessRegistry, probe?: InstallationProbe, cwd = process.cwd(), exclude?: string,
+  registry: HarnessRegistry, probe?: InstallationProbe, cwd = process.cwd(), exclude?: string, signal?: AbortSignal,
 ) {
   const adapters = registry.listAdapters().filter(a => a.id !== exclude);
-  const results = await Promise.all(adapters.map(({ id }) => inspectProvider(registry.get(id), probe, cwd)));
+  const results = await Promise.all(adapters.map(({ id }) => inspectProvider(registry.get(id), probe, cwd, signal)));
   return results.filter(result => result !== undefined).map(({ adapter, info, installation }) => ({
     ...info, installation, provider: adapter.id, displayName: adapter.displayName,
     agentLabel: adapter.agentLabel, protocol: adapter.protocol, launch: adapter.launch,
@@ -147,24 +156,33 @@ export async function inspectProviders(
 
 async function resolveProvider(
   registry: HarnessRegistry, provider = DEFAULT_PROVIDER, probe?: InstallationProbe, cwd = process.cwd(),
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
+  // One deadline covers the requested provider and the search for alternatives.
+  const deadline = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
+  const limit = signal ? AbortSignal.any([deadline, signal]) : deadline;
   const adapter = registry.has(provider) ? registry.get(provider) : undefined;
-  const verified = adapter && await inspectProvider(adapter, probe, cwd);
+  const verified = adapter && await inspectProvider(adapter, probe, cwd, limit);
+  signal?.throwIfAborted();
   if (verified) return verified;
-  const available = await inspectProviders(registry, probe, cwd, adapter?.id);
+  const available = await inspectProviders(registry, probe, cwd, adapter?.id, limit);
+  signal?.throwIfAborted();
   const names = available.map(info => info.agentLabel);
-  throw new UnavailableProvider(names.length ? `Available ACP harnesses: ${names.join(', ')}.` : NONE_AVAILABLE);
+  if (names.length) throw new UnavailableProvider(`Available ACP harnesses: ${names.join(', ')}.`);
+  // Running out of time does not prove that no alternative is available.
+  throw new UnavailableProvider(deadline.aborted ? SEARCH_INCOMPLETE : NONE_AVAILABLE);
 }
 
 export async function selectProvider(
-  registry: HarnessRegistry, provider?: string, probe?: InstallationProbe, cwd?: string,
+  registry: HarnessRegistry, provider?: string, probe?: InstallationProbe, cwd?: string, signal?: AbortSignal,
 ) {
-  return (await resolveProvider(registry, provider, probe, cwd)).adapter;
+  return (await resolveProvider(registry, provider, probe, cwd, signal)).adapter;
 }
 
 export async function listProviderModels(
-  registry: HarnessRegistry, provider?: string, probe?: InstallationProbe,
+  registry: HarnessRegistry, provider?: string, probe?: InstallationProbe, signal?: AbortSignal,
 ) {
-  const { adapter, info } = await resolveProvider(registry, provider, probe);
-  return { adapter, models: await adapter.listModels(info) };
+  const { adapter, info } = await resolveProvider(registry, provider, probe, undefined, signal);
+  return { adapter, models: await adapter.listModels(info, signal) };
 }

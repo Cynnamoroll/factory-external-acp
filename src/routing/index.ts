@@ -108,7 +108,7 @@ export class Router {
     return (this.options.env ?? process.env).FBE_ROUTE_DATA;
   }
 
-  async route(request: RouteRequest) {
+  async route(request: RouteRequest, signal?: AbortSignal) {
     const { action, workstreamSpaceId: space, orchestratorSessionId: owner, workstreamTaskId: taskId,
       model, provider, effort } = request;
     if ((action !== 'resolve' && taskId) || (action === 'set' && !model) || (effort && !model) ||
@@ -120,6 +120,7 @@ export class Router {
     }
     const store = new RouteStore(this.data ?? '', owner, space);
     if (action === 'clear') {
+      signal?.throwIfAborted();
       await store.clear();
       return { status: 'cleared', route: null };
     }
@@ -128,12 +129,14 @@ export class Router {
     if (inherited && !current) return { status: 'unset', route: null };
     if (action === 'show') return { status: 'selected', route: current?.route };
     if (taskId) await verifyTask(this.options, space, taskId);
-    const choices = await resolveModels(this.registry, inherited ? current!.route : request, this.probe);
+    const choices = await resolveModels(this.registry, inherited ? current!.route : request, this.probe, signal);
     if (choices.length !== 1) return { status: 'ambiguous', choices, route: null };
     const route = choices[0]!;
     if (inherited && (route.model !== current!.route.model || route.effort !== current!.route.effort)) {
       throw new RouteError('The saved selection is no longer advertised. Resolve a new model.');
     }
+    // The catalog can still resolve if the caller cancels during its cleanup.
+    signal?.throwIfAborted();
     if (action === 'set') await store.set(route);
     const handoff = taskId && {
       orchestratorSessionId: owner,
@@ -144,7 +147,7 @@ export class Router {
 
   async validate(args: NewTurn, previous?: {
     spaceId?: string; taskId?: string; agentSessionId?: string;
-  }): Promise<WrapperScope | undefined> {
+  }, signal?: AbortSignal): Promise<WrapperScope | undefined> {
     const { handoff, agentSessionId: wrapper } = args;
     const taskId = args.workstreamTaskId ?? previous?.taskId;
     const space = args.workstreamSpaceId ?? previous?.spaceId;
@@ -185,8 +188,9 @@ export class Router {
       if (handoff.orchestratorSessionId !== owner) {
         throw new RouteError('The conversation owner must belong to the selected Workstream orchestrator.');
       }
+      signal?.throwIfAborted();
       const route = await store.claim(taskId, handoff.routeId, args);
-      const choices = await resolveModels(this.registry, route, this.probe);
+      const choices = await resolveModels(this.registry, route, this.probe, signal);
       if (choices.length !== 1 || choices[0]?.model !== route.model || choices[0]?.effort !== route.effort) {
         throw new RouteError('The selected model or effort is no longer advertised.');
       }

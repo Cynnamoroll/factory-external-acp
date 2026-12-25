@@ -48,9 +48,9 @@ export class ThreadSwitches {
     await verifyWrapper(this.options, scope);
   }
 
-  private async choices(provider: string, model: string, effort?: string) {
+  private async choices(provider: string, model: string, effort?: string, signal?: AbortSignal) {
     const query = provider === 'grok' && /^\d+\.\d+$/.test(model) ? `grok-${model}` : model;
-    const routes = await resolveModels(this.registry, { provider, model: query, effort }, this.probe);
+    const routes = await resolveModels(this.registry, { provider, model: query, effort }, this.probe, signal);
     return routes.map(route => ({ model: route.model!, effort: route.effort }));
   }
 
@@ -75,7 +75,7 @@ export class ThreadSwitches {
         input.model ?? current.pending?.model ?? current.confirmed?.model;
       if (!model) throw new RouteError('No confirmed model is available. Specify an advertised model.');
       const effort = recovery ? current.confirmed?.effort : input.effort;
-      const choices = await this.choices(current.provider, model, effort);
+      const choices = await this.choices(current.provider, model, effort, signal);
       if (choices.length !== 1) return { status: 'ambiguous', choices };
       pending = choices[0]!;
       if (!input.model && (pending.model !== model || pending.effort !== effort)) {

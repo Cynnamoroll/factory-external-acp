@@ -2,6 +2,7 @@ import { basename, isAbsolute } from 'node:path';
 import { TurnEvents } from '../acp/events.js';
 import { detectInstallation, inspectProviders, matchesRelease, type InstallationProbe } from '../discovery/index.js';
 import { AntigravityAdapter, type AntigravityAdapterOptions } from './antigravity.js';
+import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude.js';
 import { CodexAdapter, type CodexAdapterOptions } from './codex.js';
 import { GrokAdapter, type GrokAdapterOptions } from './grok.js';
 import { grokPath } from './grok-path.js';
@@ -15,6 +16,7 @@ import {
   type PlannedProviderInfo,
 } from './types.js';
 
+export { ClaudeAdapter, type ClaudeAdapterOptions } from './claude.js';
 export { CodexAdapter, type CodexAdapterOptions } from './codex.js';
 export { GrokAdapter, type GrokAdapterOptions, parseGrokModelsOutput } from './grok.js';
 export { SUPPORTED_VERSIONS } from './versions.js';
@@ -25,6 +27,7 @@ const approved = new Map<string, HarnessAdapter>([
   ['antigravity', new AntigravityAdapter()],
   ['grok', new GrokAdapter()],
   ['codex', new CodexAdapter()],
+  ['claude', new ClaudeAdapter()],
 ]);
 
 export class InvalidAgentLabelError extends Error {
@@ -183,12 +186,17 @@ export class HarnessRegistry {
   }
 }
 
+/** The experimental Claude adapter is off unless FBE_EXPERIMENTAL_CLAUDE=1 or its options are passed. */
 export function createDefaultRegistry(
   antigravityOptions?: AntigravityAdapterOptions,
   grokOptions?: GrokAdapterOptions,
   codexOptions?: CodexAdapterOptions,
+  claudeOptions?: ClaudeAdapterOptions,
 ): HarnessRegistry {
   return new HarnessRegistry([
-    new AntigravityAdapter(antigravityOptions), new GrokAdapter(grokOptions), new CodexAdapter(codexOptions),
+    new AntigravityAdapter(antigravityOptions),
+    new GrokAdapter(grokOptions),
+    new CodexAdapter(codexOptions),
+    ...(claudeOptions || process.env.FBE_EXPERIMENTAL_CLAUDE === '1' ? [new ClaudeAdapter(claudeOptions)] : []),
   ]);
 }

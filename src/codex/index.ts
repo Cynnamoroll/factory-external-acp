@@ -30,22 +30,29 @@ export function codexEnv(cwd: string, extra?: NodeJS.ProcessEnv): NodeJS.Process
   return { HOME, PATH: extra?.PATH ?? PATH, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, PWD: cwd };
 }
 
-export async function listCodexModels(binary: string, path?: string): Promise<HarnessModelInfo[]> {
+export async function listCodexModels(binary: string, path?: string, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
+  signal?.throwIfAborted();
   const child = spawn(binary, ['app-server', '--stdio'], { cwd: '/', env: codexEnv('/', { PATH: path }) });
   const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
   child.stderr.resume();
-  const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  const stop = () => { child.kill('SIGKILL'); };
+  const timer = setTimeout(stop, 10_000);
+  signal?.addEventListener('abort', stop, { once: true });
+  let models: HarnessModelInfo[];
   try {
     const server = new AppServer(child);
     await server.initialize();
-    return (await catalog(server)).map(entry => entry.info);
+    models = (await catalog(server)).map(entry => entry.info);
   } catch {
     throw new Error('Unable to list Codex models through App Server.');
   } finally {
     child.stdin.end();
     await closed;
     clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
   }
+  signal?.throwIfAborted();
+  return models;
 }
 
 function commandText(value: unknown) {
