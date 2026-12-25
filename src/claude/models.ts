@@ -1,6 +1,6 @@
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk/core';
 import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
-import { isSafeEffort, isSafeModelId, type HarnessModelInfo } from '../adapters/types.js';
+import { isClaudeEffort, isSafeModelId, type HarnessModelInfo } from '../adapters/types.js';
 
 export function catalog(models: ModelInfo[]) {
   const rows = new Map<string, { info: HarnessModelInfo; wire: string }>();
@@ -9,9 +9,11 @@ export function catalog(models: ModelInfo[]) {
     const wire = m.resolvedModel ?? m.value;
     if (!isSafeModelId(wire) || rows.has(m.value)) throw new Error('Ambiguous SDK catalog.');
     const label = typeof m.displayName === 'string' && m.displayName.trim() ? m.displayName.trim() : m.value;
-    const info: HarnessModelInfo = { provider: 'claude', id: m.value, displayName: label };
+    const info: HarnessModelInfo = {
+      provider: 'claude', id: m.value, displayName: label, ...(wire !== m.value && { resolvedModel: wire }),
+    };
     if (m.supportsEffort && Array.isArray(m.supportedEffortLevels)) {
-      const levels = [...new Set(m.supportedEffortLevels.filter(isSafeEffort))];
+      const levels = [...new Set(m.supportedEffortLevels.filter(isClaudeEffort))];
       if (levels.length) info.supportedEfforts = levels;
     }
     rows.set(m.value, { wire, info });
@@ -27,8 +29,9 @@ export function confirmedModel(
   requestedEffort: string | undefined,
   invalidParams: (message: string) => Error,
 ) {
-  const matches = [...rows.values()].filter(row => row.wire === wire &&
-    (!requested || row.info.id === requested || row.wire === requested));
+  const active = [...rows.values()].filter(row => row.wire === wire);
+  const exact = active.filter(row => row.info.id === requested);
+  const matches = exact.length ? exact : active.filter(row => !requested || row.wire === requested);
   if (matches.length !== 1) throw invalidParams('Unverified Claude model.');
   const match = matches[0]!;
   const value = requested === match.wire ? match.wire : match.info.id;

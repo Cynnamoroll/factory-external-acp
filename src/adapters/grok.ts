@@ -45,13 +45,13 @@ export class GrokAdapter implements HarnessAdapter {
     return checkCliAvailability(this, options);
   }
 
-  async listModels(availability?: HarnessAvailability): Promise<HarnessModelInfo[]> {
+  async listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
     const { binary, path } = await modelLauncher(this, availability);
     try {
       const { HOME, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env;
       const { stdout, stderr } = await exec(binary, ['--no-auto-update', 'models'], {
         cwd: '/', env: { HOME, PATH: path, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS },
-        timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
+        signal, timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
       });
       const models = parseGrokModelsOutput(`${stdout}\n${stderr}`);
       if (models.length) return models;

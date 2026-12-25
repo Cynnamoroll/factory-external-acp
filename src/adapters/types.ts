@@ -22,6 +22,10 @@ export function isSafeEffort(value: unknown): value is string {
   return typeof value === 'string' && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
 }
 
+export function isClaudeEffort(value: unknown): value is 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
+  return typeof value === 'string' && /^(?:low|medium|high|xhigh|max)$/.test(value);
+}
+
 export function normalizeModelSelection(provider: string, model?: string, effort?: string): { model?: string; effort?: string } {
   if (model !== undefined && !isSafeModelId(model)) throw new Error('Invalid model ID.');
   if (effort !== undefined && !isSafeEffort(effort)) throw new Error('Invalid effort.');
@@ -99,6 +103,8 @@ export interface HarnessModelInfo {
   id: string;
   displayName: string;
   provider: string;
+  /** Verified wire ID behind an advertised alias. */
+  resolvedModel?: string;
   supportedEfforts?: string[];
   defaultEffort?: string;
   isDefault?: boolean;
@@ -322,7 +328,7 @@ export interface HarnessAdapter {
   readonly protocol: 'acp';
   readonly launch: HarnessLaunch;
   checkAvailability(options?: HarnessProbeOptions): Promise<HarnessAvailability>;
-  listModels(availability?: HarnessAvailability): Promise<HarnessModelInfo[]>;
+  listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]>;
 }
 
 export interface PlannedProviderInfo {

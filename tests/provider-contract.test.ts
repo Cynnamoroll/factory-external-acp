@@ -210,7 +210,7 @@ esac
 
   it('registers the two native ACP harnesses and the local Codex bridge', () => {
     const registry = createDefaultRegistry();
-    assert.deepEqual(registry.listAdapters().map(x => x.id), ['antigravity', 'grok', 'codex', 'claude']);
+    assert.deepEqual(registry.listAdapters().map(x => x.id), ['antigravity', 'grok', 'codex']);
     assert.deepEqual(registry.listPlanned(), []);
     const grok = registry.get('GROK');
     assert.equal(grok.displayName, 'Grok Build CLI');

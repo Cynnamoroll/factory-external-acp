@@ -1,5 +1,6 @@
 import type { HarnessAdapter, HarnessAvailability, HarnessModelInfo, HarnessProbeOptions } from './types.js';
 import { checkCliAvailability, modelLauncher } from './versions.js';
+import { vettedEnv } from './worker-env.js';
 
 export interface ClaudeAdapterOptions {
   binaryPath?: string;
@@ -27,9 +28,9 @@ export class ClaudeAdapter implements HarnessAdapter {
     return checkCliAvailability(this, options);
   }
 
-  async listModels(availability?: HarnessAvailability): Promise<HarnessModelInfo[]> {
+  async listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
     const { binary, path } = await modelLauncher(this, availability);
     const { listClaudeModels } = await import('../claude/index.js');
-    return listClaudeModels(binary, path);
+    return listClaudeModels(binary, vettedEnv(this.id, '/', { PATH: path }), signal);
   }
 }

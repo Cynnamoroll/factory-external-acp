@@ -5,7 +5,7 @@ import { ClaudeAdapter } from '../adapters/claude.js';
 import { CodexAdapter } from '../adapters/codex.js';
 import { GrokAdapter } from '../adapters/grok.js';
 import type { HarnessAdapter, HarnessRunOptions } from '../adapters/types.js';
-import { isSafeEffort, isSafeModelId, normalizeModelSelection } from '../adapters/types.js';
+import { isClaudeEffort, isSafeEffort, isSafeModelId, normalizeModelSelection } from '../adapters/types.js';
 
 export class TurnError extends Error {}
 
@@ -50,7 +50,7 @@ export function launchArgs(adapter: HarnessAdapter, options: HarnessRunOptions):
       throw new TurnError('Claude Code requires its fixed acceptEdits ACP-reviewed policy. Mode, sandbox and directory overrides are unsupported.');
     }
     if (options.effort !== undefined && !options.model) throw new TurnError('Claude effort requires an explicit model.');
-    if (options.effort !== undefined && !/^(?:low|medium|high|xhigh|max)$/.test(options.effort)) {
+    if (options.effort !== undefined && !isClaudeEffort(options.effort)) {
       throw new TurnError('Unsupported Claude effort level.');
     }
     if (options.conversationId !== undefined &&

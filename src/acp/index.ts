@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -7,6 +8,7 @@ import {
   type NewSessionRequest, type ResumeSessionRequest,
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult } from '../adapters/types.js';
+import { vettedEnv } from '../adapters/worker-env.js';
 import { codexEnv, connectCodex } from '../codex/index.js';
 import type { PermissionDenialDetail, PermissionDenialReason } from './diagnostics.js';
 import { TurnEvents } from './events.js';
@@ -19,12 +21,7 @@ export { isEligiblePermission } from './permissions.js';
 function workerEnv(provider: string, { cwd, extraEnv }: HarnessRunOptions): NodeJS.ProcessEnv {
   if (provider === 'codex') return codexEnv(cwd, extraEnv);
   if (provider === 'antigravity') return { ...process.env, ...extraEnv, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
-  // Use the user's launcher and guarded PATH without inheriting API-key overrides.
-  const env: NodeJS.ProcessEnv = { PWD: cwd };
-  for (const key of ['HOME', 'PATH', 'USER', 'SHELL', 'LANG', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
-    env[key] = extraEnv && Object.hasOwn(extraEnv, key) ? extraEnv[key] : process.env[key];
-  }
-  return env;
+  return vettedEnv(provider, cwd, extraEnv);
 }
 
 function reapTools(pid: number): boolean {
@@ -158,7 +155,7 @@ async function execute(
       }
       if (live) events.update(params.update);
     })
-    .onRequest('session/request_permission', async ({ params }) => {
+    .onRequest('session/request_permission', async ({ params, signal: withdrawn }) => {
       if (!live || params.sessionId !== result.conversationId || signal.aborted) {
         return { outcome: { outcome: 'cancelled' } };
       }
@@ -169,7 +166,7 @@ async function execute(
       let blockedLabel: string | undefined;
       let reason: PermissionDenialReason | undefined;
       let detail: PermissionDenialDetail | undefined;
-      const reply = await decidePermission(params, options, decisions.signal, seen, label => {
+      const reply = await decidePermission(params, options, AbortSignal.any([decisions.signal, withdrawn]), seen, label => {
         blockedLabel = label;
       }, adapter.id, (code, check, denialDetail) => {
         reason ??= code;
@@ -189,7 +186,7 @@ async function execute(
     if (!env.PATH) throw new TurnError('Claude requires the guarded worker PATH.');
     const { connectClaude } = await import('../claude/index.js');
     signal.throwIfAborted();
-    const sdk = connectClaude(app, adapter.binary, options.cwd, env.PATH, signal,
+    const sdk = connectClaude(app, adapter.binary, options.cwd, env, signal,
       options.conversationId, options.model, options.effort, onDrift, reapTools,
       { AgentApp, invalidParams: message => RequestError.invalidParams(undefined, message) });
     try {
@@ -349,7 +346,9 @@ export async function runAcpTurn(
       throw new TurnError('Invalid ACP timeoutSeconds.');
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1000);
-    await execute(adapter, { ...options, cwd: resolve(options.cwd) }, events,
+    // Claude reports its real working directory, which must match exactly.
+    const cwd = adapter.id === 'claude' ? await realpath(options.cwd) : resolve(options.cwd);
+    await execute(adapter, { ...options, cwd }, events,
       AbortSignal.any([signal, drift.signal]), grace, () => drift.abort());
   } catch (error) {
     result.status = 'error';

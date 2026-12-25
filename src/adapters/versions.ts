@@ -16,7 +16,7 @@ export const SUPPORTED_VERSIONS = Object.freeze({
 type Provider = keyof typeof SUPPORTED_VERSIONS;
 const exec = promisify(execFile);
 
-// Applies to each probe. Large CLIs can take seconds to load from a cold page cache,
+// Shared by the version and help probes. Large CLIs can take seconds to load from a cold page cache,
 // and discovery starts them all at once. A timeout silently hides an installed provider.
 const PROBE_TIMEOUT_MS = 10_000;
 
@@ -103,15 +103,19 @@ export async function checkCliAvailability(
   const env: NodeJS.ProcessEnv = { PATH: path, HOME, USER, SHELL, LANG };
   if (id === 'antigravity') env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
   if (id === 'claude') env.DISABLE_AUTOUPDATER = '1';
-  const probe = { cwd: '/', env, signal: options.signal, timeout: PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 128 * 1024 } as const;
+  const deadline = Date.now() + PROBE_TIMEOUT_MS;
+  const probe = (args: string[]) => exec(resolvedPath, args, {
+    cwd: '/', env, signal: options.signal, timeout: Math.max(1, deadline - Date.now()),
+    killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
+  });
   let version: string | undefined;
   try {
     const versionArgs = id === 'grok' ? ['--no-auto-update', '--version'] : ['--version'];
-    const info = await exec(resolvedPath, versionArgs, probe);
+    const info = await probe(versionArgs);
     version = detectedVersion(id, info.stdout.trim());
     if (version) {
       const helpArgs = id === 'codex' ? ['app-server', '--help'] : id === 'claude' ? ['--help'] : [...launch.args, '--help'];
-      const help = await exec(resolvedPath, helpArgs, probe);
+      const help = await probe(helpArgs);
       if (supportsLaunch(id, help.stdout, help.stderr)) {
         const available: HarnessAvailability = {
           ...base, available: true, status: 'available', version,

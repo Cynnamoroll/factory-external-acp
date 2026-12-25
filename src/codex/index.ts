@@ -30,11 +30,14 @@ export function codexEnv(cwd: string, extra?: NodeJS.ProcessEnv): NodeJS.Process
   return { HOME, PATH: extra?.PATH ?? PATH, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, PWD: cwd };
 }
 
-export async function listCodexModels(binary: string, path?: string): Promise<HarnessModelInfo[]> {
+export async function listCodexModels(binary: string, path?: string, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
+  signal?.throwIfAborted();
   const child = spawn(binary, ['app-server', '--stdio'], { cwd: '/', env: codexEnv('/', { PATH: path }) });
   const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
   child.stderr.resume();
-  const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  const stop = () => { child.kill('SIGKILL'); };
+  const timer = setTimeout(stop, 10_000);
+  signal?.addEventListener('abort', stop, { once: true });
   try {
     const server = new AppServer(child);
     await server.initialize();
@@ -45,6 +48,7 @@ export async function listCodexModels(binary: string, path?: string): Promise<Ha
     child.stdin.end();
     await closed;
     clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
   }
 }
 

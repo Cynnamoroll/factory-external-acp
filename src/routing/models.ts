@@ -23,7 +23,8 @@ function reservedVariant(model: string, effort?: string, provider?: string) {
 function match(row: HarnessModelInfo, query: string, effort?: string) {
   const agy = row.provider === 'antigravity';
   const { model = row.id, effort: variant } = normalizeModelSelection(row.provider, row.id);
-  const exact = query === row.id || query === model;
+  const resolved = query === row.resolvedModel;
+  const exact = resolved || query === row.id || query === model;
   const input = normalize(query);
   const names = new Set([normalize(row.id), normalize(row.displayName), normalize(model)]);
   const base = normalize(model);
@@ -39,7 +40,7 @@ function match(row: HarnessModelInfo, query: string, effort?: string) {
   const requested = effort ?? (embedded ? variant : undefined);
   const supported = !requested || (agy ? requested === variant :
     (row.provider === 'codex' || row.provider === 'claude') && row.supportedEfforts?.includes(requested));
-  return { rank: exact ? 3 : full ? 2 : 1, model, effort: requested, supported };
+  return { rank: exact ? 3 : full ? 2 : 1, model: resolved ? query : model, effort: requested, supported, resolved };
 }
 
 export function matchModels(catalogs: Array<{ provider: string; agentLabel: string; models: HarnessModelInfo[] }>,
@@ -58,6 +59,8 @@ export function matchModels(catalogs: Array<{ provider: string; agentLabel: stri
       if (names.has(row.id) && (row.provider === 'codex' || names.get(row.id) !== name)) conflicts.add(row.id);
       names.set(row.id, name);
     }
+    // An advertised ID wins. Otherwise a wire ID must belong to exactly one alias.
+    const shared = !names.has(model) && catalog.models.filter(row => row.resolvedModel === model).length > 1;
     for (const row of catalog.models) {
       if (row.provider !== catalog.provider || !isSafeModelId(row.id)) continue;
       const candidate = match(row, model, effort);
@@ -68,7 +71,7 @@ export function matchModels(catalogs: Array<{ provider: string; agentLabel: stri
         choices.clear();
       }
       if (!candidate.supported) continue;
-      if (conflicts.has(row.id)) conflicting = true;
+      if (conflicts.has(row.id) || (candidate.resolved && shared)) conflicting = true;
       const route = routeSchema.parse({
         provider: catalog.provider, agentLabel: catalog.agentLabel, model: candidate.model, effort: candidate.effort,
       });
@@ -82,19 +85,19 @@ export function matchModels(catalogs: Array<{ provider: string; agentLabel: stri
 }
 
 export async function resolveModels(
-  registry: HarnessRegistry, request: Request, probe?: InstallationProbe,
+  registry: HarnessRegistry, request: Request, probe?: InstallationProbe, signal?: AbortSignal,
 ): Promise<Route[]> {
   const { model, effort, provider } = request;
   if (!model) {
     if (!provider || effort) throw new RouteError('Specify a model for the requested effort.');
-    const adapter = await selectProvider(registry, provider, probe);
+    const adapter = await selectProvider(registry, provider, probe, undefined, signal);
     return [routeSchema.parse({ provider: adapter.id, agentLabel: adapter.agentLabel })];
   }
   const variant = reservedVariant(model, effort, provider);
   const scoped = variant ? 'antigravity' : provider;
   // SDK catalog lookup opens a CLI session. Do not start it for unrelated model searches.
   const providers = scoped ? [scoped] : registry.listAdapters().map(a => a.id).filter(id => id !== 'claude');
-  const results = await Promise.allSettled(providers.map(id => listProviderModels(registry, id, probe)));
+  const results = await Promise.allSettled(providers.map(id => listProviderModels(registry, id, probe, signal)));
   const catalogs = [];
   let unavailable: UnavailableProvider | undefined;
   for (const result of results) {

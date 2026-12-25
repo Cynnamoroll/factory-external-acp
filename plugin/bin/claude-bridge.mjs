@@ -11378,7 +11378,7 @@ function isRef(value) {
 function cloneIssues(issues) {
   return issues.map((iss) => iss.path ? { ...iss, path: iss.path.slice() } : { ...iss });
 }
-function isRecursive(inst, stack, resolve2) {
+function isRecursive(inst, stack, resolve3) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -11388,7 +11388,7 @@ function isRecursive(inst, stack, resolve2) {
   let result = NONE;
   const check = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve2);
+      const answer = isRecursive(child, stack, resolve3);
       if (answer > result)
         result = answer;
     }
@@ -11399,7 +11399,7 @@ function isRecursive(inst, stack, resolve2) {
       const desc = Object.getOwnPropertyDescriptor(sh2, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve3) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -11463,7 +11463,7 @@ function isRecursive(inst, stack, resolve2) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve3 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -17555,7 +17555,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve2.call(this, root, ref);
+      let _sch = resolve3.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a5 = root.localRefs) === null || _a5 === void 0 ? void 0 : _a5[ref];
         const { schemaId } = this.opts;
@@ -17582,7 +17582,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve2(root, ref) {
+    function resolve3(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -18446,7 +18446,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve2(baseURI, relativeURI, options) {
+    function resolve3(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -18837,7 +18837,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve2,
+      resolve: resolve3,
       resolveComponent,
       equal,
       serialize,
@@ -27253,12 +27253,27 @@ function ll2(r, a2) {
 }
 i();
 
+// src/acp/protected-paths.ts
+import { lstatSync as lstatSync2, realpathSync as realpathSync2 } from "node:fs";
+import { basename, dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+var claudeSettings = /[\\/]\.claude[\\/]settings(?:\.local)?\.json$/i;
+function isClaudeSettingsPath(cwd, path) {
+  const target = resolve2(cwd, path);
+  if (claudeSettings.test(target)) return true;
+  const entry = lstatSync2(target, { throwIfNoEntry: false });
+  try {
+    return claudeSettings.test(entry ? realpathSync2(target) : join2(realpathSync2(dirname2(target)), basename(target)));
+  } catch {
+    return !!entry;
+  }
+}
+
 // src/adapters/types.ts
 function isSafeModelId(value) {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value);
 }
-function isSafeEffort(value) {
-  return typeof value === "string" && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
+function isClaudeEffort(value) {
+  return typeof value === "string" && /^(?:low|medium|high|xhigh|max)$/.test(value);
 }
 
 // src/claude/models.ts
@@ -27269,9 +27284,14 @@ function catalog(models) {
     const wire = m.resolvedModel ?? m.value;
     if (!isSafeModelId(wire) || rows.has(m.value)) throw new Error("Ambiguous SDK catalog.");
     const label = typeof m.displayName === "string" && m.displayName.trim() ? m.displayName.trim() : m.value;
-    const info = { provider: "claude", id: m.value, displayName: label };
+    const info = {
+      provider: "claude",
+      id: m.value,
+      displayName: label,
+      ...wire !== m.value && { resolvedModel: wire }
+    };
     if (m.supportsEffort && Array.isArray(m.supportedEffortLevels)) {
-      const levels = [...new Set(m.supportedEffortLevels.filter(isSafeEffort))];
+      const levels = [...new Set(m.supportedEffortLevels.filter(isClaudeEffort))];
       if (levels.length) info.supportedEfforts = levels;
     }
     rows.set(m.value, { wire, info });
@@ -27280,7 +27300,9 @@ function catalog(models) {
   return rows;
 }
 function confirmedModel(rows, wire, requested, requestedEffort, invalidParams) {
-  const matches = [...rows.values()].filter((row) => row.wire === wire && (!requested || row.info.id === requested || row.wire === requested));
+  const active = [...rows.values()].filter((row) => row.wire === wire);
+  const exact = active.filter((row) => row.info.id === requested);
+  const matches = exact.length ? exact : active.filter((row) => !requested || row.wire === requested);
   if (matches.length !== 1) throw invalidParams("Unverified Claude model.");
   const match = matches[0];
   const value = requested === match.wire ? match.wire : match.info.id;
@@ -27312,8 +27334,6 @@ function confirmedModel(rows, wire, requested, requestedEffort, invalidParams) {
 var allowed = ["Read", "Edit", "Write", "Glob", "Grep"];
 var fileTools = /* @__PURE__ */ new Set(["Read", "Edit", "Write"]);
 var searchTools = /* @__PURE__ */ new Set(["Glob", "Grep"]);
-var effortLevels = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh", "max"]);
-var isClaudeEffort = (value) => effortLevels.has(value);
 var kind = (name) => fileTools.has(name) ? name === "Read" ? "read" : "edit" : searchTools.has(name) ? "read" : "other";
 function permissionToolCall(name, input, cwd, toolCallId) {
   const base = { toolCallId, kind: kind(name), title: "Workspace tool", status: "pending" };
@@ -27327,17 +27347,20 @@ function permissionToolCall(name, input, cwd, toolCallId) {
   }
   return { ...base, rawInput: {} };
 }
-function worker(binary, cwd, path, signal, request) {
+async function appliedEffort(sdk) {
+  const { applied } = await sdk.getSettings();
+  return applied?.effort;
+}
+function worker(binary, cwd, env, signal, request) {
   signal.throwIfAborted();
-  if (!isAbsolute2(binary) || !path) throw new Error("Missing verified launcher.");
-  const { HOME, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, CLAUDE_CONFIG_DIR } = process.env;
+  if (!isAbsolute2(binary) || !env.PATH) throw new Error("Missing verified launcher.");
   let submit;
   let finish;
-  const input = new Promise((resolve2) => {
-    submit = resolve2;
+  const input = new Promise((resolve3) => {
+    submit = resolve3;
   });
-  const done = new Promise((resolve2) => {
-    finish = resolve2;
+  const done = new Promise((resolve3) => {
+    finish = resolve3;
   });
   const controller = new AbortController();
   let child;
@@ -27357,18 +27380,7 @@ function worker(binary, cwd, path, signal, request) {
     cwd,
     pathToClaudeCodeExecutable: binary,
     abortController: controller,
-    env: {
-      HOME,
-      USER,
-      SHELL,
-      LANG,
-      XDG_RUNTIME_DIR,
-      DBUS_SESSION_BUS_ADDRESS,
-      CLAUDE_CONFIG_DIR,
-      PATH: path,
-      PWD: cwd,
-      DISABLE_AUTOUPDATER: "1"
-    },
+    env: { ...env, PWD: cwd, DISABLE_AUTOUPDATER: "1" },
     ...request ? request.resume ? { resume: request.id } : { sessionId: request.id } : { persistSession: false },
     model: request?.model,
     effort: request?.effort,
@@ -27412,6 +27424,11 @@ function worker(binary, cwd, path, signal, request) {
             setImmediate(request.drift);
             return { decision: "block", reason: "Effort mismatch." };
           }
+          const target = event.tool_input?.file_path;
+          if (kind(event.tool_name) === "edit" && typeof target === "string" && isClaudeSettingsPath(cwd, target)) {
+            denied.set(id ?? event.tool_use_id, event.tool_name);
+            return { decision: "block", reason: "Claude settings are protected." };
+          }
           return {};
         }
         if (id) denied.set(id, "other");
@@ -27429,7 +27446,7 @@ function worker(binary, cwd, path, signal, request) {
     },
     spawnClaudeCodeProcess(options) {
       signal.throwIfAborted();
-      if (child || options.command !== binary || options.cwd !== cwd || options.env.PATH !== path) {
+      if (child || options.command !== binary || options.cwd !== cwd || options.env.PATH !== env.PATH) {
         throw new Error("Unexpected SDK launch.");
       }
       child = spawn(binary, options.args, { cwd, env: options.env, detached: !!request });
@@ -27474,7 +27491,7 @@ function worker(binary, cwd, path, signal, request) {
         sdk.close();
         return reaped && !malformed ? proc?.exitCode : null;
       }
-      const ended = new Promise((resolve2) => proc.once("close", () => resolve2()));
+      const ended = new Promise((resolve3) => proc.once("close", () => resolve3()));
       const timer = setTimeout(() => {
         if (proc.pid && proc.exitCode === null && !proc.signalCode) {
           proc.kill("SIGKILL");
@@ -27490,8 +27507,9 @@ function worker(binary, cwd, path, signal, request) {
     }
   };
 }
-async function listClaudeModels(binary, path) {
-  const w3 = worker(binary, "/", path, AbortSignal.timeout(1e4));
+async function listClaudeModels(binary, env, signal) {
+  const timeout = AbortSignal.timeout(1e4);
+  const w3 = worker(binary, "/", env, signal ? AbortSignal.any([timeout, signal]) : timeout);
   try {
     const rows = catalog(await w3.sdk.supportedModels());
     w3.verify();
@@ -27596,9 +27614,9 @@ async function stream(w3, client, sessionId, cwd, model, effort, promptId, drift
           _meta: { "factory/denied": true }
         });
       }
-      if (w3.denied.size) return { stopReason: "refusal" };
       if (effort && !w3.effortVerified()) mismatch();
-      if (msg.subtype !== "success" || msg.is_error !== false) throw new Error("Claude turn failed.");
+      if (msg.stop_reason === "refusal") return { stopReason: "refusal" };
+      if (!w3.denied.size && (msg.subtype !== "success" || msg.is_error !== false)) throw new Error("Claude turn failed.");
       const u3 = msg.usage;
       const inputTokens = u3.input_tokens + (u3.cache_read_input_tokens ?? 0) + (u3.cache_creation_input_tokens ?? 0);
       return { stopReason: "end_turn", usage: {
@@ -27611,7 +27629,7 @@ async function stream(w3, client, sessionId, cwd, model, effort, promptId, drift
   }
   throw new Error("Missing Claude result.");
 }
-function connectClaude(app, binary, cwd, path, signal, resume, requested, requestedEffort, drift, reapTools, acp) {
+function connectClaude(app, binary, cwd, env, signal, resume, requested, requestedEffort, drift, reapTools, acp) {
   if (requestedEffort !== void 0 && !isClaudeEffort(requestedEffort)) {
     throw new Error("Unsupported Claude effort.");
   }
@@ -27625,7 +27643,7 @@ function connectClaude(app, binary, cwd, path, signal, resume, requested, reques
       stopWaitingOnCancel: true
     });
   };
-  const w3 = worker(binary, cwd, path, signal, { id, resume: !!resume, model: requested, effort, drift, reapTools, review });
+  const w3 = worker(binary, cwd, env, signal, { id, resume: !!resume, model: requested, effort, drift, reapTools, review });
   let model;
   let sent = false;
   async function open2(dir, previous) {
@@ -27638,6 +27656,7 @@ function connectClaude(app, binary, cwd, path, signal, resume, requested, reques
     const mode = await w3.sdk.setPermissionMode("acceptEdits");
     if (mode?.mode !== "acceptEdits") throw new Error("Unverified SDK permission mode.");
     model = (await w3.sdk.getContextUsage({ detail: "summary" })).model;
+    if (effort && await appliedEffort(w3.sdk) !== effort) throw acp.invalidParams("Unverified Claude effort.");
     w3.verify();
     return { configOptions: confirmedModel(rows, model, requested, effort, acp.invalidParams) };
   }

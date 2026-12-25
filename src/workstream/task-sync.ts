@@ -93,8 +93,6 @@ const PROVIDER_AGENT_LABELS: Record<string, string> = {
 const PROVIDER_CODES: Record<string, string> = {
   antigravity: 'AGY',
   grok: 'GROK',
-  codex: 'CODEX',
-  claude: 'CLAUDE',
 };
 
 function getDisplayName(provider: string, override?: string): string {

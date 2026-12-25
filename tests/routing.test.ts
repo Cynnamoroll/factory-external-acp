@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createDefaultRegistry } from '../src/adapters/registry.js';
+import { ClaudeAdapter, createDefaultRegistry } from '../src/adapters/registry.js';
 import type { HarnessModelInfo, HarnessRunOptions } from '../src/adapters/types.js';
 import { createHarnessMcpServer } from '../src/mcp/server.js';
 import { Turn } from '../src/mcp/turn.js';
@@ -666,6 +667,38 @@ it('resolves only the linked Grok or Codex model and never invents effort', asyn
     assert.equal(calls[1]!.onPermission, undefined);
     assert.deepEqual([...new Set(queries)], [provider]);
   }
+});
+
+it('switches only effort on a conversation confirmed with a wire model ID', async t => {
+  const model = 'claude-test-1';
+  const row: HarnessModelInfo = {
+    provider: 'claude', id: 'test', displayName: 'Test 1', resolvedModel: model, supportedEfforts: ['low', 'high'],
+  };
+  const claude = { provider: 'claude', agentLabel: '[Claude]' } as const;
+  const { request, selection, follow, call, registry, available } = await fixture(t);
+  const adapter = new ClaudeAdapter();
+  ready(adapter);
+  adapter.listModels = async () => [row];
+  registry.register(adapter);
+  available.add('claude');
+  // Claude conversations require a UUID.
+  const conversationId = randomUUID();
+  const run = registry.run.bind(registry);
+  registry.run = (provider, options, onEvent) =>
+    run(provider, { ...options, conversationId: options.conversationId ?? conversationId }, onEvent);
+  const args = { ...request, provider: 'claude', model, effort: 'low' };
+  const first = await call('harness_run', args);
+  assert.equal(first.status, 'success', first.error);
+  const queued = await selection('set', { expectedRevision: (await selection()).revision, effort: 'high' });
+  assert.deepEqual(queued.pending, { model, effort: 'high' });
+  const result = await follow({ ...args, model: undefined, effort: undefined, conversationId });
+  assert.equal(result.status, 'success', result.error);
+  assert.deepEqual([result.model, result.effort], [model, 'high']);
+
+  const match = (models: HarnessModelInfo[], query: string) => matchModels([{ ...claude, models }], query).map(r => r.model);
+  assert.deepEqual(match([row], 'test'), ['test']);
+  assert.deepEqual(match([row, { ...row, id: model, resolvedModel: undefined }], model), [model]);
+  assert.throws(() => match([row, { ...row, id: 'other' }], model), /conflicting/);
 });
 
 it('authenticates each exact owner operation once and scopes permission mode independently from the model', async t => {

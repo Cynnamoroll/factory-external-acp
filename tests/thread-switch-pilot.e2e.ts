@@ -225,7 +225,7 @@ async function guardedTurn(provider: Provider, options: HarnessRunOptions & Sett
   }
 }
 
-for (const provider of Object.keys(pairs) as Provider[]) {
+for (const provider of (Object.keys(pairs) as Provider[]).filter(id => registry.has(id))) {
   test(`${registry.get(provider).agentLabel} populated ACP thread: change model, then reuse confirmed settings`,
     { timeout: 240_000 }, async () => {
       const cwd = await mkdtemp(join(tmpdir(), 'fbe-switch-'));

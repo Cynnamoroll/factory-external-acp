@@ -242,7 +242,7 @@ export function createHarnessMcpServer(
     let scope: WrapperScope | undefined;
     if (!args.conversationId) {
       try {
-        scope = await router.validate(args);
+        scope = await router.validate(args, undefined, signal);
       } catch (error) {
         return jsonContent({ status: 'error', error: routingError(error) }, true);
       }
@@ -250,10 +250,10 @@ export function createHarnessMcpServer(
     try {
       const ingress = args.conversationId ? await switches.ingress(args) : undefined;
       const { target, sync, agentLabel, previousBinding } =
-        await prepareDelegation(args, registry, runStore, spaceOptions, probe, ingress?.verified === true);
+        await prepareDelegation(args, registry, runStore, spaceOptions, probe, ingress?.verified === true, signal);
       let policy;
       try {
-        if (previousBinding) scope = await router.validate(args, previousBinding);
+        if (previousBinding) scope = await router.validate(args, previousBinding, signal);
         if (scope) target.agentSessionId = scope.agentSessionId;
         policy = await approvals.forTurn(scope, target.provider, args.interactive);
       } catch (error) {
@@ -369,8 +369,8 @@ export function createHarnessMcpServer(
         openWorldHint: false,
       },
     },
-    async () => {
-      const providers = await inspectProviders(registry, probe);
+    async (_args, extra) => {
+      const providers = await inspectProviders(registry, probe, undefined, undefined, extra.signal);
       return jsonContent({
         serverSha256: SERVER_SHA256,
         defaultProvider: providers.some(p => p.provider === DEFAULT_PROVIDER) ? DEFAULT_PROVIDER : null,
@@ -401,9 +401,9 @@ export function createHarnessMcpServer(
         openWorldHint: false,
       },
     },
-    async ({ provider, query }) => {
+    async ({ provider, query }, extra) => {
       try {
-        const { adapter, models } = await listProviderModels(registry, provider, probe);
+        const { adapter, models } = await listProviderModels(registry, provider, probe, extra.signal);
         const needle = query?.toLowerCase();
         const filtered = needle
           ? models.filter(m => m.id.toLowerCase().includes(needle) || m.displayName.toLowerCase().includes(needle))
@@ -427,9 +427,9 @@ export function createHarnessMcpServer(
     title: 'Manage Workstream Model Routing',
     description: 'Orchestrator only: set, show, clear, or resolve Workstream model preferences and one-use handoffs.',
     inputSchema: routeRequest,
-  }, async args => {
+  }, async (args, extra) => {
     try {
-      return jsonContent(await router.route(args));
+      return jsonContent(await router.route(args, extra.signal));
     } catch (error) {
       return jsonContent({ status: 'error', error: routingError(error), route: null }, true);
     }

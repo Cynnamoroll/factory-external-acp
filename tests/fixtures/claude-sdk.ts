@@ -3,28 +3,67 @@ import { writeFile } from 'node:fs/promises';
 const flags = ['restricted', 'safe-mode', 'no-chrome', 'disable-slash-commands', 'permission-mode', 'resume',
   'session-id', 'model', 'effort', 'strict-mcp-config', 'tools', 'setting-sources', 'include-partial-messages'];
 
+// The log holds only fixed labels. Prompt text and HOME go to `<log>.prompt` and `<log>.home`.
 export async function installPeer(binaryPath: string, log: string, scenario: string) {
   await writeFile(log, '');
   await writeFile(binaryPath, `#!${process.execPath}
 const fs = require('node:fs'), args = process.argv.slice(2), scenario = ${JSON.stringify(scenario)};
-const record = value => fs.appendFileSync(${JSON.stringify(log)}, value+'\\n');
+const log = ${JSON.stringify(log)};
+const record = value => fs.appendFileSync(log, value+'\\n');
 if (args[0] === '--version') { console.log('2.1.355 (Claude Code)'); process.exit(0); }
 if (args[0] === '--help') { console.log(${JSON.stringify('Usage: claude\n'+flags.map(x=>'  --'+x).join('\n'))}); process.exit(0); }
 const option = key => args.find(x=>x.startsWith(key+'='))?.slice(key.length+1) ?? (args.includes(key)?args[args.indexOf(key)+1]:undefined);
 const session_id = option('--session-id') ?? option('--resume');
 record(option('--resume') ? 'resume' : 'new');
+fs.writeFileSync(log+'.home', process.env.HOME ?? '');
 if (!args.includes('--restricted') || !args.includes('--strict-mcp-config') || !args.includes('--safe-mode') ||
     process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.DISABLE_AUTOUPDATER!=='1') process.exit(13);
 const send = x => console.log(JSON.stringify(x));
-const model = 'claude-test-1';
+const model = ['test','claude-test-1'].includes(option('--model')) ? 'claude-test-1' : 'claude-default-1';
 let callback;
 let stopCallback;
+let promptId;
+let asked;
+const denials = scenario==='denied' ? [{tool_name:'Write',tool_use_id:'w',tool_input:{}}] : [];
 const requestedEffort = option('--effort');
 if (requestedEffort) record('effort:' + requestedEffort);
-const finish = uuid => send({type:'result',subtype:'success',session_id,is_error:false,result:'OK',
-    user_message_uuid:scenario==='stale'?'old':uuid,
+const finish = () => send({type:'result',subtype:'success',session_id,is_error:false,result:'OK',
+    stop_reason:scenario==='refusal'?'refusal':'end_turn',
+    user_message_uuid:scenario==='stale'?'old':promptId,
     usage:{input_tokens:3,output_tokens:2,cache_read_input_tokens:5},
-    permission_denials:scenario==='denied'?[{tool_name:'Write',tool_use_id:'w',tool_input:{}}]:[]});
+    permission_denials:denials});
+const end = () => {
+  if(!stopCallback || scenario==='effort-missing-stop')return finish();
+  const level=scenario.endsWith('downgrade')?'medium':requestedEffort;
+  send({type:'control_request',request_id:'stop',request:{subtype:'hook_callback',callback_id:stopCallback,
+    input:{hook_event_name:'Stop',stop_hook_active:false,session_id,cwd:process.cwd(),effort:{level}}}});
+};
+const ask = (tool_name,input,tool_use_id='w') => {
+  asked={tool_name,tool_use_id,tool_input:input};
+  send({type:'control_request',request_id:tool_use_id,request:{subtype:'can_use_tool',tool_name,input,tool_use_id}});
+};
+const hook = (tool_name,tool_input,level) => {
+  asked={tool_name,tool_use_id:'w',tool_input};
+  send({type:'control_request',request_id:'w',request:{subtype:'hook_callback',callback_id:callback,tool_use_id:'w',
+    input:{hook_event_name:'PreToolUse',session_id,cwd:process.cwd(),tool_name,tool_input,tool_use_id:'w',effort:{level}}}});
+};
+const file = name => ({file_path:process.cwd()+'/'+name});
+const actions = {
+  hook:()=>hook('Bash',{}),
+  settings:()=>hook('Write',file('.claude/settings.local.json')),
+  'effort-pre-downgrade':()=>hook('Read',{},'medium'),
+  permission:()=>ask('Write',{}),
+  'permission-allow':()=>ask('Write',file('ok.txt')),
+  'permission-deny':()=>ask('Write',file('ok.txt')),
+  'permission-deny-downgrade':()=>ask('Write',file('ok.txt')),
+  'permission-search':()=>ask('Grep',{pattern:'x'}),
+  'permission-ineligible':()=>ask('Bash',{command:'ls'}),
+  'permission-settings':()=>ask('Edit',file('.claude/settings.json')),
+  'permission-withdraw':()=>{
+    ask('Write',file('first.txt'),'withdrawn');
+    setTimeout(()=>send({type:'control_cancel_request',request_id:'withdrawn'}),300);
+  },
+};
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const msg=JSON.parse(line);
   if(msg.type==='control_request'){
@@ -35,41 +74,34 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     }
     record(k);
     const levels=scenario==='effort-unsupported'?['low']:['low','medium','high','xhigh','max'];
-    const response=k==='initialize'?{models:[{value:'test',displayName:'Test 1',resolvedModel:model,supportsEffort:true,supportedEffortLevels:levels}],commands:[],agents:[],
+    const response=k==='initialize'?{models:[{value:'test',displayName:'Test 1',resolvedModel:'claude-test-1',supportsEffort:true,supportedEffortLevels:levels}],commands:[],agents:[],
       hooks_applied:scenario!=='hooks',hook_on_failure_supported:true}:
       k==='set_permission_mode'?{mode:scenario==='missing'?undefined:'acceptEdits'}:
-      k==='get_context_usage'?{model:scenario==='wrong'?'other':model}:{};
+      k==='get_context_usage'?{model:scenario==='wrong'?'other':model}:
+      k==='get_settings'&&scenario!=='effort-unreported'?{applied:{model,effort:scenario==='effort-capped'?'medium':requestedEffort??null}}:{};
     send({type:'control_response',response:{subtype:'success',request_id:msg.request_id,response}});
     return;
   }
   if(msg.type==='control_response'){
+    const id=msg.response.request_id;
     const data=msg.response.response;
-    record(data?.decision??data?.behavior??'ok');
+    const answer=data?.decision??data?.behavior??'ok';
+    record(answer);
     if(data?.updatedPermissions)record('updatedPermissions');
-    finish(msg.response.request_id);
-    return;
+    if(id==='stop')return finish();
+    if(answer==='deny'||answer==='block')denials.push(asked);
+    if(id==='withdrawn')return ask('Write',file('second.txt'));
+    return end();
   }
   if(msg.type!=='user')return;
   record('prompt');
+  promptId=msg.uuid;
+  fs.writeFileSync(log+'.prompt',JSON.stringify(msg.message.content));
   if(scenario==='wait')return;
   if(!session_id || session_id!==msg.session_id)process.exit(11);
   if(scenario==='mixed')send({type:'command_lifecycle',session_id});
   send({type:'system',subtype:'init',session_id,cwd:process.cwd(),model,permissionMode:scenario==='drift'?'plan':'acceptEdits'});
-  if(['hook','permission','permission-allow','permission-deny','permission-search','permission-ineligible','effort-pre-downgrade'].includes(scenario)){
-    const input=scenario==='effort-pre-downgrade'
-      ?{hook_event_name:'PreToolUse',session_id,cwd:process.cwd(),tool_name:'Read',tool_input:{},effort:{level:'medium'}}
-      :{hook_event_name:'PreToolUse',session_id,cwd:process.cwd(),tool_name:'Bash',tool_input:{}};
-    const canUse = scenario==='permission'
-      ?{subtype:'can_use_tool',tool_name:'Write',input:{},tool_use_id:'w'}
-      :scenario==='permission-search'
-        ?{subtype:'can_use_tool',tool_name:'Grep',input:{pattern:'x'},tool_use_id:'w'}
-        :scenario==='permission-ineligible'
-          ?{subtype:'can_use_tool',tool_name:'Bash',input:{command:'ls'},tool_use_id:'w'}
-          :{subtype:'can_use_tool',tool_name:'Write',input:{file_path:process.cwd()+'/ok.txt'},tool_use_id:'w'};
-    send({type:'control_request',request_id:msg.uuid,request:scenario.startsWith('permission')?canUse:
-      {subtype:'hook_callback',callback_id:callback,input,tool_use_id:'w'}});
-    return;
-  }
+  if(actions[scenario])return actions[scenario]();
   if(scenario==='edit'&&!option('--resume')){
     send({type:'assistant',session_id,message:{model,content:[{type:'tool_use',name:'Write',id:'w'}]}});
     fs.writeFileSync('sample.txt','fixture');
@@ -93,13 +125,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   if(scenario==='broken')console.log('invalid JSON');
   if(scenario==='os')send({type:'user',session_id,message:{content:[{type:'tool_result',is_error:true,tool_use_id:'r',content:'EACCES: permission denied'}]}});
   send({type:'assistant',uuid:'b',session_id:scenario==='foreign'?'other':session_id,message:{model,id:'m',content:[{type:'text',text:'OK'}]}});
-  if(stopCallback && scenario!=='effort-missing-stop'){
-    const level=scenario==='effort-downgrade'?'medium':requestedEffort;
-    send({type:'control_request',request_id:msg.uuid,request:{subtype:'hook_callback',callback_id:stopCallback,
-      input:{hook_event_name:'Stop',stop_hook_active:false,session_id,cwd:process.cwd(),effort:{level}}}});
-    return;
-  }
-  finish(msg.uuid);
+  end();
 });
 `, { mode: 0o755 });
 }

@@ -47,12 +47,12 @@ export class AntigravityAdapter implements HarnessAdapter {
     return checkCliAvailability(this, options);
   }
 
-  async listModels(availability?: HarnessAvailability): Promise<HarnessModelInfo[]> {
+  async listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
     const { binary, path } = await modelLauncher(this, availability);
     try {
       const { stdout } = await discover(binary, ['models'], {
         cwd: '/', env: { ...process.env, PATH: path, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
-        timeout: 30_000, killSignal: 'SIGKILL',
+        signal, timeout: 30_000, killSignal: 'SIGKILL',
       });
       return parseAgyModelsOutput(stdout);
     } catch (err) {

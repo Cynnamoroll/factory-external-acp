@@ -186,6 +186,7 @@ export class HarnessRegistry {
   }
 }
 
+/** The experimental Claude adapter is off unless FBE_EXPERIMENTAL_CLAUDE=1 or its options are passed. */
 export function createDefaultRegistry(
   antigravityOptions?: AntigravityAdapterOptions,
   grokOptions?: GrokAdapterOptions,
@@ -196,6 +197,6 @@ export function createDefaultRegistry(
     new AntigravityAdapter(antigravityOptions),
     new GrokAdapter(grokOptions),
     new CodexAdapter(codexOptions),
-    new ClaudeAdapter(claudeOptions),
+    ...(claudeOptions || process.env.FBE_EXPERIMENTAL_CLAUDE === '1' ? [new ClaudeAdapter(claudeOptions)] : []),
   ]);
 }

@@ -5,11 +5,13 @@ Experimental SDK bridge: @anthropic-ai/claude-agent-sdk 0.3.355
 © Anthropic PBC. All rights reserved. Use is subject to the Legal Agreements
 outlined here: https://code.claude.com/docs/en/legal-and-compliance.
 
-The CLI and MCP server include code from @agentclientprotocol/sdk and zod.
-The MCP server additionally includes @modelcontextprotocol/sdk, ajv,
+The CLI and MCP server include code from @agentclientprotocol/sdk and
+zod 3.25.76. The MCP server and the experimental SDK bridge
+(claude-bridge.mjs) both include @modelcontextprotocol/sdk, ajv,
 ajv-formats, fast-deep-equal, fast-uri, json-schema-traverse and
-zod-to-json-schema. Generated bundles may also contain esbuild runtime
-helpers. The commit guard has no package inputs.
+zod-to-json-schema. The SDK bridge includes zod 4.6.7. Generated bundles
+may also contain esbuild runtime helpers. The commit guard has no package
+inputs.
 
 These are modified, bundled forms of the upstream modules: esbuild combines
 modules, transforms imports and exports, and removes unused code. The
@@ -210,7 +212,7 @@ following license texts and notices apply to their respective components.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-zod 3.25.76 (MIT)
+zod 3.25.76 and zod 4.6.7 (MIT, identical license text)
 ------------------------------------------------------------------------
 
 MIT License

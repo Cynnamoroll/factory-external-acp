@@ -2,8 +2,9 @@
 
 **Experimental branch:** Explicit `claude` requests use a [local Claude Agent SDK bridge](docs/adding-adapters.md#experimental-sdk-bridge).
 This is a proposed exception to upstream's native ACP and provider SDK rules, not an approved release.
-Workspace reads and edits can happen without prompting. Permission requests are denied.
-Use a trusted disposable workspace. Effort levels require an explicit model and are checked against the catalog and runtime hooks.
+It is off by default. Export `FBE_EXPERIMENTAL_CLAUDE=1` in the environment that starts the CLI or MCP server to opt in.
+Workspace reads and edits can happen without prompting. Other eligible file requests get a one-use [permission review](#permission-review); everything else is denied, including writes to Claude settings files.
+Use a trusted disposable workspace. Effort levels require an explicit model. The applied level is confirmed before work and checked again by runtime hooks.
 
 Delegate coding tasks from Factory Droid to Antigravity, Grok Build or Codex through their official CLIs. The Workstream orchestrator owns each conversation directly; follow progress in its chat and **Tasks**.
 

@@ -7,13 +7,13 @@ import type {
   RequestPermissionRequest, RequestPermissionResponse, SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable';
 import { query, type EffortLevel, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk/core';
+import { isClaudeSettingsPath } from '../acp/protected-paths.js';
+import { isClaudeEffort } from '../adapters/types.js';
 import { catalog, confirmedModel } from './models.js';
 
 const allowed = ['Read', 'Edit', 'Write', 'Glob', 'Grep'];
 const fileTools = new Set(['Read', 'Edit', 'Write']);
 const searchTools = new Set(['Glob', 'Grep']);
-const effortLevels = new Set<string>(['low', 'medium', 'high', 'xhigh', 'max']);
-const isClaudeEffort = (value: string): value is EffortLevel => effortLevels.has(value);
 const kind = (name: string): 'read' | 'edit' | 'other' => fileTools.has(name)
   ? (name === 'Read' ? 'read' : 'edit')
   : searchTools.has(name) ? 'read' : 'other';
@@ -33,13 +33,18 @@ function permissionToolCall(name: string, input: Record<string, unknown>, cwd: s
   return { ...base, rawInput: {} };
 }
 
-function worker(binary: string, cwd: string, path: string, signal: AbortSignal, request?: {
+// The SDK ships getSettings() but omits it from its public types. A missing or changed reply fails closed.
+async function appliedEffort(sdk: object): Promise<unknown> {
+  const { applied } = await (sdk as { getSettings(): Promise<{ applied?: { effort?: unknown } }> }).getSettings();
+  return applied?.effort;
+}
+
+function worker(binary: string, cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal, request?: {
   id: string; resume: boolean; model?: string; effort?: EffortLevel; drift: () => void; reapTools: (pid: number) => boolean;
   review: (params: RequestPermissionRequest, signal: AbortSignal) => Promise<RequestPermissionResponse>;
 }) {
   signal.throwIfAborted();
-  if (!isAbsolute(binary) || !path) throw new Error('Missing verified launcher.');
-  const { HOME, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, CLAUDE_CONFIG_DIR } = process.env;
+  if (!isAbsolute(binary) || !env.PATH) throw new Error('Missing verified launcher.');
   let submit!: (message?: SDKUserMessage) => void;
   let finish!: () => void;
   const input = new Promise<SDKUserMessage | undefined>(resolve => { submit = resolve; });
@@ -60,8 +65,7 @@ function worker(binary: string, cwd: string, path: string, signal: AbortSignal, 
   }
   const sdk = query({ prompt: messages(), options: {
     cwd, pathToClaudeCodeExecutable: binary, abortController: controller,
-    env: { HOME, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, CLAUDE_CONFIG_DIR,
-      PATH: path, PWD: cwd, DISABLE_AUTOUPDATER: '1' },
+    env: { ...env, PWD: cwd, DISABLE_AUTOUPDATER: '1' },
     ...(request ? request.resume ? { resume: request.id } : { sessionId: request.id } : { persistSession: false }),
     model: request?.model, effort: request?.effort, permissionMode: 'acceptEdits', tools: request ? [...allowed] : [],
     settingSources: [], strictMcpConfig: true, mcpServers: {}, includePartialMessages: true,
@@ -101,6 +105,11 @@ function worker(binary: string, cwd: string, path: string, signal: AbortSignal, 
             setImmediate(request.drift);
             return { decision: 'block', reason: 'Effort mismatch.' };
           }
+          const target = (event.tool_input as { file_path?: unknown } | undefined)?.file_path;
+          if (kind(event.tool_name) === 'edit' && typeof target === 'string' && isClaudeSettingsPath(cwd, target)) {
+            denied.set(id ?? event.tool_use_id, event.tool_name);
+            return { decision: 'block', reason: 'Claude settings are protected.' };
+          }
           return {};
         }
         if (id) denied.set(id, 'other');
@@ -119,7 +128,7 @@ function worker(binary: string, cwd: string, path: string, signal: AbortSignal, 
     },
     spawnClaudeCodeProcess(options) {
       signal.throwIfAborted();
-      if (child || options.command !== binary || options.cwd !== cwd || options.env.PATH !== path) {
+      if (child || options.command !== binary || options.cwd !== cwd || options.env.PATH !== env.PATH) {
         throw new Error('Unexpected SDK launch.');
       }
       child = spawn(binary, options.args, { cwd, env: options.env, detached: !!request });
@@ -163,6 +172,7 @@ function worker(binary: string, cwd: string, path: string, signal: AbortSignal, 
         return reaped && !malformed ? proc?.exitCode : null;
       }
       const ended = new Promise<void>(resolve => proc.once('close', () => resolve()));
+      // Fixed, not killGraceMs: a shorter adapter grace could kill a healthy exit and fail a finished turn.
       const timer = setTimeout(() => {
         if (proc.pid && proc.exitCode === null && !proc.signalCode) {
           proc.kill('SIGKILL');
@@ -174,8 +184,9 @@ function worker(binary: string, cwd: string, path: string, signal: AbortSignal, 
   };
 }
 
-export async function listClaudeModels(binary: string, path: string) {
-  const w = worker(binary, '/', path, AbortSignal.timeout(10000));
+export async function listClaudeModels(binary: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(10_000);
+  const w = worker(binary, '/', env, signal ? AbortSignal.any([timeout, signal]) : timeout);
   try {
     const rows = catalog(await w.sdk.supportedModels());
     w.verify();
@@ -273,9 +284,10 @@ async function stream(w: ReturnType<typeof worker>, client: AgentContext, sessio
         await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: kind(name), status: 'failed',
           _meta: { 'factory/denied': true } });
       }
-      if (w.denied.size) return { stopReason: 'refusal' };
       if (effort && !w.effortVerified()) mismatch();
-      if (msg.subtype !== 'success' || msg.is_error !== false) throw new Error('Claude turn failed.');
+      if (msg.stop_reason === 'refusal') return { stopReason: 'refusal' };
+      // Local denials are already reported per action. They are not a provider refusal.
+      if (!w.denied.size && (msg.subtype !== 'success' || msg.is_error !== false)) throw new Error('Claude turn failed.');
       const u = msg.usage;
       const inputTokens = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
       return { stopReason: 'end_turn', usage: { inputTokens, outputTokens: u.output_tokens,
@@ -285,7 +297,7 @@ async function stream(w: ReturnType<typeof worker>, client: AgentContext, sessio
   throw new Error('Missing Claude result.');
 }
 
-export function connectClaude(app: ClientApp, binary: string, cwd: string, path: string,
+export function connectClaude(app: ClientApp, binary: string, cwd: string, env: NodeJS.ProcessEnv,
   signal: AbortSignal, resume: string | undefined, requested: string | undefined, requestedEffort: string | undefined,
   drift: () => void, reapTools: (pid: number) => boolean,
   acp: { AgentApp: typeof AgentAppType; invalidParams: (message: string) => Error }) {
@@ -302,7 +314,7 @@ export function connectClaude(app: ClientApp, binary: string, cwd: string, path:
       stopWaitingOnCancel: true,
     });
   };
-  const w = worker(binary, cwd, path, signal, { id, resume: !!resume, model: requested, effort, drift, reapTools, review });
+  const w = worker(binary, cwd, env, signal, { id, resume: !!resume, model: requested, effort, drift, reapTools, review });
   let model: string | undefined;
   let sent = false;
   async function open(dir: string, previous?: string) {
@@ -315,6 +327,8 @@ export function connectClaude(app: ClientApp, binary: string, cwd: string, path:
     const mode = await w.sdk.setPermissionMode('acceptEdits');
     if (mode?.mode !== 'acceptEdits') throw new Error('Unverified SDK permission mode.');
     model = (await w.sdk.getContextUsage({ detail: 'summary' })).model;
+    // Confirm what the CLI will send, not what was requested. The hooks only detect later drift.
+    if (effort && await appliedEffort(w.sdk) !== effort) throw acp.invalidParams('Unverified Claude effort.');
     w.verify();
     return { configOptions: confirmedModel(rows, model, requested, effort, acp.invalidParams) };
   }

@@ -49,6 +49,18 @@ it('allows a directory root only for reads, never edits or mixed execution', asy
   assert.equal(isEligiblePermission({ ...base, paths: ['keep.txt'] }), false);
 });
 
+it('never offers writes to Claude settings, but still allows reading them', async t => {
+  const { base } = await fixture(t);
+  for (const path of ['.claude/settings.json', '.claude/settings.local.json']) {
+    assert.equal(isEligiblePermission({ ...base, kind: 'edit', command: undefined, paths: [path] }), false, path);
+    assert.ok(isEligiblePermission({ ...base, kind: 'read', command: undefined, paths: [path] }), path);
+    for (const command of [`touch ${path}`, `echo ok > ${path}`, `printf ok >> ${path}`]) {
+      assert.equal(isEligiblePermission({ ...base, command }), false, command);
+    }
+  }
+  assert.ok(isEligiblePermission({ ...base, kind: 'edit', command: undefined, paths: ['.claude/notes.md'] }));
+});
+
 it('recognizes bounded nonrecursive listing and common selected test forms', async t => {
   const { base } = await fixture(t);
   for (const command of [
