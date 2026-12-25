@@ -38,10 +38,11 @@ export async function listCodexModels(binary: string, path?: string, signal?: Ab
   const stop = () => { child.kill('SIGKILL'); };
   const timer = setTimeout(stop, 10_000);
   signal?.addEventListener('abort', stop, { once: true });
+  let models: HarnessModelInfo[];
   try {
     const server = new AppServer(child);
     await server.initialize();
-    return (await catalog(server)).map(entry => entry.info);
+    models = (await catalog(server)).map(entry => entry.info);
   } catch {
     throw new Error('Unable to list Codex models through App Server.');
   } finally {
@@ -50,6 +51,8 @@ export async function listCodexModels(binary: string, path?: string, signal?: Ab
     clearTimeout(timer);
     signal?.removeEventListener('abort', stop);
   }
+  signal?.throwIfAborted();
+  return models;
 }
 
 function commandText(value: unknown) {

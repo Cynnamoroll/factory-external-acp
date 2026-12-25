@@ -120,6 +120,7 @@ export class Router {
     }
     const store = new RouteStore(this.data ?? '', owner, space);
     if (action === 'clear') {
+      signal?.throwIfAborted();
       await store.clear();
       return { status: 'cleared', route: null };
     }
@@ -134,6 +135,8 @@ export class Router {
     if (inherited && (route.model !== current!.route.model || route.effort !== current!.route.effort)) {
       throw new RouteError('The saved selection is no longer advertised. Resolve a new model.');
     }
+    // The catalog can still resolve if the caller cancels during its cleanup.
+    signal?.throwIfAborted();
     if (action === 'set') await store.set(route);
     const handoff = taskId && {
       orchestratorSessionId: owner,
@@ -185,6 +188,7 @@ export class Router {
       if (handoff.orchestratorSessionId !== owner) {
         throw new RouteError('The conversation owner must belong to the selected Workstream orchestrator.');
       }
+      signal?.throwIfAborted();
       const route = await store.claim(taskId, handoff.routeId, args);
       const choices = await resolveModels(this.registry, route, this.probe, signal);
       if (choices.length !== 1 || choices[0]?.model !== route.model || choices[0]?.effort !== route.effort) {

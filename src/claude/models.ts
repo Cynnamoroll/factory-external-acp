@@ -29,9 +29,10 @@ export function confirmedModel(
   requestedEffort: string | undefined,
   invalidParams: (message: string) => Error,
 ) {
-  const active = [...rows.values()].filter(row => row.wire === wire);
-  const exact = active.filter(row => row.info.id === requested);
-  const matches = exact.length ? exact : active.filter(row => !requested || row.wire === requested);
+  // An advertised ID wins, even if it is also the wire ID behind another alias.
+  const exact = requested ? rows.get(requested) : undefined;
+  const candidates = exact ? [exact] : [...rows.values()].filter(row => !requested || row.wire === requested);
+  const matches = candidates.filter(row => row.wire === wire);
   if (matches.length !== 1) throw invalidParams('Unverified Claude model.');
   const match = matches[0]!;
   const value = requested === match.wire ? match.wire : match.info.id;

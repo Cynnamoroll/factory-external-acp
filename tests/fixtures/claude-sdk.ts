@@ -4,6 +4,7 @@ const flags = ['restricted', 'safe-mode', 'no-chrome', 'disable-slash-commands',
   'session-id', 'model', 'effort', 'strict-mcp-config', 'tools', 'setting-sources', 'include-partial-messages'];
 
 // The log holds only fixed labels. Prompt text and HOME go to `<log>.prompt` and `<log>.home`.
+// `permission-withdraw` cancels its first request once the test creates `<log>.withdraw`.
 export async function installPeer(binaryPath: string, log: string, scenario: string) {
   await writeFile(log, '');
   await writeFile(binaryPath, `#!${process.execPath}
@@ -24,16 +25,18 @@ let callback;
 let stopCallback;
 let promptId;
 let asked;
-const denials = scenario==='denied' ? [{tool_name:'Write',tool_use_id:'w',tool_input:{}}] : [];
+const failed = scenario.endsWith('-error');
+const denials = scenario.startsWith('denied') ? [{tool_name:'Write',tool_use_id:'w',tool_input:{}}] : [];
 const requestedEffort = option('--effort');
 if (requestedEffort) record('effort:' + requestedEffort);
-const finish = () => send({type:'result',subtype:'success',session_id,is_error:false,result:'OK',
+const finish = () => send({type:'result',session_id,is_error:failed,
+    ...(failed?{subtype:'error_during_execution',errors:['fixture']}:{subtype:'success',result:'OK'}),
     stop_reason:scenario==='refusal'?'refusal':'end_turn',
     user_message_uuid:scenario==='stale'?'old':promptId,
     usage:{input_tokens:3,output_tokens:2,cache_read_input_tokens:5},
     permission_denials:denials});
 const end = () => {
-  if(!stopCallback || scenario==='effort-missing-stop')return finish();
+  if(!stopCallback || failed || scenario==='effort-missing-stop')return finish();
   const level=scenario.endsWith('downgrade')?'medium':requestedEffort;
   send({type:'control_request',request_id:'stop',request:{subtype:'hook_callback',callback_id:stopCallback,
     input:{hook_event_name:'Stop',stop_hook_active:false,session_id,cwd:process.cwd(),effort:{level}}}});
@@ -48,20 +51,30 @@ const hook = (tool_name,tool_input,level) => {
     input:{hook_event_name:'PreToolUse',session_id,cwd:process.cwd(),tool_name,tool_input,tool_use_id:'w',effort:{level}}}});
 };
 const file = name => ({file_path:process.cwd()+'/'+name});
+const reply = () => {
+  send({type:'assistant',uuid:'b',session_id:scenario==='foreign'?'other':session_id,message:{model,id:'m',content:[{type:'text',text:'OK'}]}});
+  end();
+};
 const actions = {
   hook:()=>hook('Bash',{}),
   settings:()=>hook('Write',file('.claude/settings.local.json')),
+  'settings-link':()=>hook('Write',file('alias/../settings.json')),
   'effort-pre-downgrade':()=>hook('Read',{},'medium'),
   permission:()=>ask('Write',{}),
   'permission-allow':()=>ask('Write',file('ok.txt')),
   'permission-deny':()=>ask('Write',file('ok.txt')),
   'permission-deny-downgrade':()=>ask('Write',file('ok.txt')),
+  'permission-deny-error':()=>ask('Write',file('ok.txt')),
   'permission-search':()=>ask('Grep',{pattern:'x'}),
   'permission-ineligible':()=>ask('Bash',{command:'ls'}),
   'permission-settings':()=>ask('Edit',file('.claude/settings.json')),
   'permission-withdraw':()=>{
     ask('Write',file('first.txt'),'withdrawn');
-    setTimeout(()=>send({type:'control_cancel_request',request_id:'withdrawn'}),300);
+    const poll=setInterval(()=>{
+      if(!fs.existsSync(log+'.withdraw'))return;
+      clearInterval(poll);
+      send({type:'control_cancel_request',request_id:'withdrawn'});
+    },10);
   },
 };
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -91,6 +104,12 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     if(id==='stop')return finish();
     if(answer==='deny'||answer==='block')denials.push(asked);
     if(id==='withdrawn')return ask('Write',file('second.txt'));
+    if(scenario==='edit'&&answer==='ok'){
+      fs.writeFileSync('sample.txt','fixture');
+      record('edited');
+      send({type:'user',session_id,message:{content:[{type:'tool_result',tool_use_id:'w',is_error:false}]}});
+      return reply();
+    }
     return end();
   }
   if(msg.type!=='user')return;
@@ -104,8 +123,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   if(actions[scenario])return actions[scenario]();
   if(scenario==='edit'&&!option('--resume')){
     send({type:'assistant',session_id,message:{model,content:[{type:'tool_use',name:'Write',id:'w'}]}});
-    fs.writeFileSync('sample.txt','fixture');
-    send({type:'user',session_id,message:{content:[{type:'tool_result',tool_use_id:'w',is_error:false}]}});
+    return hook('Write',file('sample.txt'),requestedEffort);
   }
   if(['stream','stop','mixed'].includes(scenario)){
     const event=event=>send({type:'stream_event',session_id,event});
@@ -124,8 +142,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   }
   if(scenario==='broken')console.log('invalid JSON');
   if(scenario==='os')send({type:'user',session_id,message:{content:[{type:'tool_result',is_error:true,tool_use_id:'r',content:'EACCES: permission denied'}]}});
-  send({type:'assistant',uuid:'b',session_id:scenario==='foreign'?'other':session_id,message:{model,id:'m',content:[{type:'text',text:'OK'}]}});
-  end();
+  reply();
 });
 `, { mode: 0o755 });
 }

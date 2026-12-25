@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { HarnessAdapter, HarnessAvailability, HarnessModelInfo, HarnessProbeOptions } from './types.js';
 import { checkCliAvailability, modelLauncher } from './versions.js';
+import { vettedEnv } from './worker-env.js';
 
 const exec = promisify(execFile);
 
@@ -46,11 +47,10 @@ export class GrokAdapter implements HarnessAdapter {
   }
 
   async listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
-    const { binary, path } = await modelLauncher(this, availability);
+    const { binary, path } = await modelLauncher(this, availability, signal);
     try {
-      const { HOME, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env;
       const { stdout, stderr } = await exec(binary, ['--no-auto-update', 'models'], {
-        cwd: '/', env: { HOME, PATH: path, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS },
+        cwd: '/', env: vettedEnv(this.id, '/', { PATH: path }),
         signal, timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
       });
       const models = parseGrokModelsOutput(`${stdout}\n${stderr}`);

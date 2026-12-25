@@ -23,8 +23,9 @@ function reservedVariant(model: string, effort?: string, provider?: string) {
 function match(row: HarnessModelInfo, query: string, effort?: string) {
   const agy = row.provider === 'antigravity';
   const { model = row.id, effort: variant } = normalizeModelSelection(row.provider, row.id);
-  const resolved = query === row.resolvedModel;
-  const exact = resolved || query === row.id || query === model;
+  const advertised = query === row.id || query === model;
+  const resolved = !advertised && query === row.resolvedModel;
+  const exact = advertised || resolved;
   const input = normalize(query);
   const names = new Set([normalize(row.id), normalize(row.displayName), normalize(model)]);
   const base = normalize(model);
@@ -40,7 +41,7 @@ function match(row: HarnessModelInfo, query: string, effort?: string) {
   const requested = effort ?? (embedded ? variant : undefined);
   const supported = !requested || (agy ? requested === variant :
     (row.provider === 'codex' || row.provider === 'claude') && row.supportedEfforts?.includes(requested));
-  return { rank: exact ? 3 : full ? 2 : 1, model: resolved ? query : model, effort: requested, supported, resolved };
+  return { rank: advertised ? 4 : resolved ? 3 : full ? 2 : 1, model: resolved ? query : model, effort: requested, supported, resolved };
 }
 
 export function matchModels(catalogs: Array<{ provider: string; agentLabel: string; models: HarnessModelInfo[] }>,

@@ -7,6 +7,8 @@
 **Proposed branch exception, not upstream policy:** the [experimental SDK bridge](adding-adapters.md#experimental-sdk-bridge)
 is for explicit, personal local use with an existing authorized Claude Code installation.
 It is disabled unless `FBE_EXPERIMENTAL_CLAUDE=1` is set, pending maintainer approval.
+The same approval must cover its `getSettings()` control request, which the SDK ships but omits from its public types.
+The reply contains the CLI's merged settings; the bridge reads only the [applied effort](adding-adapters.md#experimental-sdk-bridge) to confirm it before a prompt.
 Review [Anthropic's applicable agreements and authentication rules](https://code.claude.com/docs/en/legal-and-compliance)
 before live use or distribution. The plugin neither implements login nor reads tokens or supplies API keys.
 The SDK and CLI can send workspace material to the provider. Use only trusted workspaces.

@@ -8,7 +8,7 @@ import type {
 } from '@agentclientprotocol/sdk/unstable';
 import { query, type EffortLevel, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk/core';
 import { isClaudeSettingsPath } from '../acp/protected-paths.js';
-import { isClaudeEffort } from '../adapters/types.js';
+import { isClaudeEffort, type HarnessModelInfo } from '../adapters/types.js';
 import { catalog, confirmedModel } from './models.js';
 
 const allowed = ['Read', 'Edit', 'Write', 'Glob', 'Grep'];
@@ -33,7 +33,8 @@ function permissionToolCall(name: string, input: Record<string, unknown>, cwd: s
   return { ...base, rawInput: {} };
 }
 
-// The SDK ships getSettings() but omits it from its public types. A missing or changed reply fails closed.
+// The SDK ships getSettings() but omits it from its public types, which only report effort after a prompt.
+// Part of the proposed exception in docs/adding-adapters.md. A missing or changed reply fails closed.
 async function appliedEffort(sdk: object): Promise<unknown> {
   const { applied } = await (sdk as { getSettings(): Promise<{ applied?: { effort?: unknown } }> }).getSettings();
   return applied?.effort;
@@ -187,15 +188,18 @@ function worker(binary: string, cwd: string, env: NodeJS.ProcessEnv, signal: Abo
 export async function listClaudeModels(binary: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(10_000);
   const w = worker(binary, '/', env, signal ? AbortSignal.any([timeout, signal]) : timeout);
+  let models: HarnessModelInfo[];
   try {
     const rows = catalog(await w.sdk.supportedModels());
     w.verify();
-    return [...rows.values()].map(row => row.info);
+    models = [...rows.values()].map(row => row.info);
   } catch {
     throw new Error('Unable to verify the Claude SDK catalog.');
   } finally {
     await w.close();
   }
+  signal?.throwIfAborted();
+  return models;
 }
 
 async function stream(w: ReturnType<typeof worker>, client: AgentContext, sessionId: string, cwd: string,
@@ -284,10 +288,11 @@ async function stream(w: ReturnType<typeof worker>, client: AgentContext, sessio
         await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: kind(name), status: 'failed',
           _meta: { 'factory/denied': true } });
       }
+      const refused = msg.stop_reason === 'refusal';
+      // A failed turn may never reach the Stop hook. Report the failure, not drift or an earlier local denial.
+      if (!refused && (msg.subtype !== 'success' || msg.is_error !== false)) throw new Error('Claude turn failed.');
       if (effort && !w.effortVerified()) mismatch();
-      if (msg.stop_reason === 'refusal') return { stopReason: 'refusal' };
-      // Local denials are already reported per action. They are not a provider refusal.
-      if (!w.denied.size && (msg.subtype !== 'success' || msg.is_error !== false)) throw new Error('Claude turn failed.');
+      if (refused) return { stopReason: 'refusal' };
       const u = msg.usage;
       const inputTokens = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
       return { stopReason: 'end_turn', usage: { inputTokens, outputTokens: u.output_tokens,

@@ -14,6 +14,7 @@ import type { HarnessModelInfo, HarnessRunOptions } from '../src/adapters/types.
 import { createHarnessMcpServer } from '../src/mcp/server.js';
 import { Turn } from '../src/mcp/turn.js';
 import { publicRecord } from '../src/mcp/delegation.js';
+import { Router } from '../src/routing/index.js';
 import { matchModels } from '../src/routing/models.js';
 import { readSessionRoute, RouteStore } from '../src/routing/store.js';
 import { RunStore } from '../src/runner/index.js';
@@ -699,6 +700,48 @@ it('switches only effort on a conversation confirmed with a wire model ID', asyn
   assert.deepEqual(match([row], 'test'), ['test']);
   assert.deepEqual(match([row, { ...row, id: model, resolvedModel: undefined }], model), [model]);
   assert.throws(() => match([row, { ...row, id: 'other' }], model), /conflicting/);
+});
+
+it('prefers an advertised model ID and its efforts over another alias that resolves to it', () => {
+  const row = (id: string, resolvedModel: string, effort: string): HarnessModelInfo =>
+    ({ provider: 'claude', id, displayName: id, resolvedModel, supportedEfforts: [effort] });
+  const claude = { provider: 'claude', agentLabel: '[Claude]' } as const;
+  const rows = [row('model-x', 'model-y', 'low'), row('another-alias', 'model-x', 'high')];
+  for (const models of [rows, rows.toReversed()]) {
+    const match = (model: string, effort?: string) => matchModels([{ ...claude, models }], model, effort);
+    assert.throws(() => match('model-x', 'high'), /effort/);
+    assert.deepEqual(match('model-x', 'low'), [{ ...claude, model: 'model-x', effort: 'low' }]);
+    assert.deepEqual(match('model-y', 'low'), [{ ...claude, model: 'model-y', effort: 'low' }]);
+    assert.deepEqual(match('another-alias', 'high'), [{ ...claude, model: 'another-alias', effort: 'high' }]);
+  }
+});
+
+it('keeps the saved preference when a set or clear is cancelled during catalog or owner checks', async t => {
+  const { registry, route, env, membership } = await fixture(t);
+  assert.deepEqual((await route('set', { model: grok.model })).route, grok);
+  let onStatus = () => {};
+  const router = new Router(registry, async () => ({ installed: true, source: 'path' }), {
+    env,
+    execCommand: async () => {
+      onStatus();
+      return { exitCode: 0, stdout: JSON.stringify({ sessionId: owner, spaces: [membership] }), stderr: '' };
+    },
+  });
+  const setting = new AbortController();
+  const adapter = registry.get(neon.provider);
+  const list = adapter.listModels.bind(adapter);
+  t.mock.method(adapter, 'listModels', async (...args: Parameters<typeof list>) => {
+    const models = await list(...args);
+    setting.abort();
+    return models;
+  }, { times: 1 });
+  await assert.rejects(router.route({ action: 'set', ...scope, model: 'neon high' }, setting.signal), { name: 'AbortError' });
+  assert.equal(setting.signal.aborted, true);
+  assert.deepEqual((await route('show')).route, grok);
+  const clearing = new AbortController();
+  onStatus = () => clearing.abort();
+  await assert.rejects(router.route({ action: 'clear', ...scope }, clearing.signal), { name: 'AbortError' });
+  assert.deepEqual((await route('show')).route, grok);
 });
 
 it('authenticates each exact owner operation once and scopes permission mode independently from the model', async t => {

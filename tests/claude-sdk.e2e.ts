@@ -49,6 +49,7 @@ test('SDK via bundled MCP and CLI: catalog, edit, same-session continuation and 
       assert.equal(first.toolCalls[0].status, 'done');
       assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'fixture');
       assert.ok(first.gitAudit.changedFiles.includes('sample.txt'));
+      assert.match(await readFile(log, 'utf8'), /\nok\nedited\n/);
       const second = await turn('harness_continue', { conversationId: first.conversationId });
       assert.equal(second.status, 'success');
       assert.equal(second.conversationId, first.conversationId);
@@ -100,6 +101,7 @@ test('SDK bridge withdraws one review, accepts the next and reports each denial 
       let reply = await turn('harness_run', { model: 'test', interactive: true });
       const { runId } = reply;
       assert.deepEqual(reply.permission?.paths, [join(cwd, 'first.txt')], reply.error);
+      await writeFile(`${log}.withdraw`, '');
       while (reply.status === 'running' || reply.permission?.paths[0] === join(cwd, 'first.txt')) {
         reply = await call('harness_wait', { runId, waitSeconds: 1 });
       }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -8,6 +8,7 @@ import { launchArgs } from '../src/acp/settings.js';
 import { ClaudeAdapter } from '../src/adapters/claude.js';
 import { createDefaultRegistry } from '../src/adapters/registry.js';
 import { isClaudeSettingsPath } from '../src/acp/protected-paths.js';
+import { catalog, confirmedModel } from '../src/claude/models.js';
 import { installPeer } from './fixtures/claude-sdk.js';
 
 async function fixture(t: TestContext, scenario: string) {
@@ -67,6 +68,24 @@ test('verified SDK session accepts the resolved model ID unambiguously', async t
   const result = await runAcpTurn(adapter, { ...options, model: 'claude-test-1' });
   assert.equal(result.status, 'success', result.error);
   assert.equal(result.model, 'claude-test-1');
+});
+
+test('SDK confirms an advertised model ID before another alias that resolves to it', () => {
+  const rows = catalog([
+    { value: 'model-x', displayName: 'X', description: '', resolvedModel: 'model-y',
+      supportsEffort: true, supportedEffortLevels: ['low'] },
+    { value: 'another-alias', displayName: 'Alias', description: '', resolvedModel: 'model-x',
+      supportsEffort: true, supportedEffortLevels: ['high'] },
+  ]);
+  const confirm = (wire: string, requested?: string, effort?: string) =>
+    confirmedModel(rows, wire, requested, effort, message => new Error(message))
+      .map(option => 'currentValue' in option && option.currentValue);
+  assert.deepEqual(confirm('model-y', 'model-x', 'low'), ['model-x', 'low']);
+  assert.throws(() => confirm('model-y', 'model-x', 'high'), /effort/);
+  assert.throws(() => confirm('model-x', 'model-x'), /model/);
+  assert.deepEqual(confirm('model-x', 'another-alias', 'high'), ['another-alias', 'high']);
+  assert.deepEqual(confirm('model-y', 'model-y', 'low'), ['model-y', 'low']);
+  assert.deepEqual(confirm('model-x'), ['another-alias']);
 });
 
 test('SDK rejects a default model that the catalog does not advertise', async t => {
@@ -229,24 +248,63 @@ test('Claude settings writes are blocked before review, directly and through lin
   }
   const { options: { cwd } } = await fixture(t, 'ok');
   await mkdir(join(cwd, '.claude'));
+  await mkdir(join(cwd, 'real/.claude/child'), { recursive: true });
   await symlink('.claude', join(cwd, 'alias'));
+  await symlink('real/.claude/child', join(cwd, 'child'));
   await symlink('.claude/settings.json', join(cwd, 'dangling'));
   for (const path of ['.claude/settings.json', '.claude/x/../settings.local.json', '.CLAUDE/Settings.json',
-    'nested/.claude/settings.json', 'alias/settings.json', 'dangling']) {
+    'nested/.claude/settings.json', 'alias/settings.json', 'dangling',
+    'child/../settings.json', join(cwd, 'new') + '/../child/./../settings.local.json']) {
     assert.equal(isClaudeSettingsPath(cwd, path), true, path);
   }
-  for (const path of ['settings.json', '.claude/notes.md', '.claude/settings.json.md', 'new/settings.json']) {
+  for (const path of ['settings.json', '.claude/notes.md', '.claude/settings.json.md', 'new/settings.json',
+    'child/../notes.md', 'child/../../settings.json']) {
     assert.equal(isClaudeSettingsPath(cwd, path), false, path);
   }
 });
 
+test('PreToolUse blocks a settings write through a link and its parent', async t => {
+  const { adapter, options, calls } = await fixture(t, 'settings-link');
+  await mkdir(join(options.cwd, 'real/.claude/child'), { recursive: true });
+  await symlink('real/.claude/child', join(options.cwd, 'alias'));
+  const result = await runAcpTurn(adapter, options);
+  assert.equal(result.status, 'denied', result.error);
+  assert.deepEqual(result.deniedActions, [{ action: 'edit', reason: 'request_ineligible' }]);
+  assert.match(await calls(), /\nblock\n/);
+});
+
+test('PreToolUse lets an ordinary workspace edit run without review', async t => {
+  const { adapter, options, calls } = await fixture(t, 'edit');
+  const result = await runAcpTurn(adapter, { ...options, onPermission: async () => assert.fail('No review expected') });
+  assert.equal(result.status, 'success', result.error);
+  assert.deepEqual(result.toolCalls.map(call => call.status), ['done']);
+  assert.deepEqual(result.deniedActions, []);
+  assert.equal(await readFile(join(options.cwd, 'sample.txt'), 'utf8'), 'fixture');
+  assert.match(await calls(), /\nok\nedited\n/);
+});
+
+test('a denied action never hides a terminal SDK error', async t => {
+  for (const [scenario, effort, reason] of [
+    ['denied-error', undefined, 'request_ineligible'],
+    ['denied-error', 'high', 'request_ineligible'],
+    ['permission-deny-error', undefined, 'review_not_approved'],
+  ] as const) {
+    const { adapter, options } = await fixture(t, scenario);
+    const result = await runAcpTurn(adapter, { ...options, effort, onPermission: async () => 'deny' });
+    assert.equal(result.status, 'error', scenario);
+    assert.match(result.error ?? '', /request failed/, scenario);
+    assert.deepEqual(result.deniedActions.map(action => action.reason), [reason], scenario);
+    assert.equal(result.signals?.includes('provider_refused') ?? false, false, scenario);
+  }
+});
+
 test('SDK withdraws one review and still reviews the next request', async t => {
-  const { adapter, options, calls } = await fixture(t, 'permission-withdraw');
+  const { adapter, options, log, calls } = await fixture(t, 'permission-withdraw');
   const seen: Array<{ paths: string[]; signal: AbortSignal }> = [];
   let abortedAtSecond: [boolean, boolean] | undefined;
   const result = await runAcpTurn(adapter, { ...options, onPermission: (request, signal) => {
     seen.push({ paths: request.paths, signal });
-    if (seen.length === 1) return new Promise(() => {});
+    if (seen.length === 1) return writeFile(`${log}.withdraw`, '').then(() => new Promise<never>(() => {}));
     abortedAtSecond = [seen[0]!.signal.aborted, signal.aborted];
     return Promise.resolve('allow_once');
   } });

@@ -24,8 +24,10 @@ const PROBE_TIMEOUT_MS = 10_000;
 // a caller-supplied resolvedPath as proof that this adapter verified it.
 const verifiedRoutes = new WeakMap<HarnessAvailability, { adapter: HarnessAdapter; binary: string; path: string }>();
 
-export async function modelLauncher(adapter: HarnessAdapter, availability?: HarnessAvailability) {
-  const info = availability ?? await adapter.checkAvailability();
+export async function modelLauncher(adapter: HarnessAdapter, availability?: HarnessAvailability, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const info = availability ?? await adapter.checkAvailability({ signal });
+  signal?.throwIfAborted();
   const route = verifiedRoutes.get(info);
   if (!route || route.adapter !== adapter || !info.available || info.status !== 'available' ||
       info.resolvedPath !== route.binary || info.binary !== adapter.binary || info.provider !== adapter.id) {

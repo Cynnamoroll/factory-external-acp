@@ -14,7 +14,7 @@ Disable Antigravity updates with `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the child
 
 Check installation quietly with Omarchy's local `--installed` check or safe executable discovery elsewhere. Check version and relevant command help only for installed providers. Do not call a model during discovery. `listAdapters()` describes implementation support; `listAllProviders()` offers only the installed, ACP-capable subset.
 
-Use natural language or `/harness`, `/harness-models` and `/harness-stop` with one generic worker. For a missing, unknown, incompatible or unverified harness, return only the available names or “No supported ACP harnesses are available.” Never prompt to install, start a login, invoke the missing provider or silently choose another one.
+Use natural language or `/harness`, `/harness-models` and `/harness-stop` with one generic worker. For a missing, unknown, incompatible or unverified harness, return only the available names or “No supported ACP harnesses are available.” If the search runs out of time without finding any, report that it did not finish instead. Never prompt to install, start a login, invoke the missing provider or silently choose another one.
 
 ## Experimental SDK bridge
 
@@ -34,9 +34,14 @@ A withdrawn request cancels its review without affecting later ones. Writes to `
 The worker gets only the vetted environment: allowed overrides and removals apply, API-key variables are never forwarded.
 Effort (`low`, `medium`, `high`, `xhigh`, `max`) requires an explicit model and must appear in that model's advertised `supportedEfforts` before input.
 The bridge passes `--effort` via the SDK and, before any prompt, requires `get_settings` to report the same `applied.effort`. A different or missing value stops the turn with no prompt sent.
-The SDK implements `getSettings()` but omits it from its public types, so recheck it on every SDK upgrade.
+
+**Also pending maintainer approval, as part of this exception:** reading effective effort uses the SDK's `getSettings()` method, which sends the `get_settings` control request.
+The method exists at runtime but is missing from the public `Query` type, so it is not a documented public API. The reply also contains the CLI's merged settings. The bridge reads only `applied.effort` and does not log or forward the rest.
+The public types report effective effort only after a prompt, in hook events and sometimes `system/init`, too late to stop an unconfirmed turn. A missing method or changed reply also stops the turn before any prompt.
+Recheck this on every SDK upgrade and switch to a public equivalent if one appears. If this request is not approved, reject effort selection rather than sending an unconfirmed prompt.
+
 Hooks then detect drift: `PreToolUse` blocks the tool and stops the turn on a mismatched `event.effort.level`,
-and `Stop` must match before any `result` is accepted, including after a denial. `system/init` is checked when it reports effort.
+and `Stop` must match before any `result` is accepted, including after a denial. A terminal SDK error always fails the turn, even after a denial or without `Stop`. `system/init` is checked when it reports effort.
 Metadata frames (`command_lifecycle`, `rate_limit_event`) are ignored before `system/init` only after checking `session_id`;
 child (`parent_tool_use_id`), replay (`isReplay`) and `<synthetic>` frames are filtered out, and streamed text blocks are reconciled with snapshots.
 The session ID is supplied on start or resume and checked on returned events, not independently

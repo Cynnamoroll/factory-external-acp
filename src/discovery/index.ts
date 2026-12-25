@@ -13,6 +13,7 @@ export interface Installation {
 
 export const DEFAULT_PROVIDER = 'antigravity';
 export const NONE_AVAILABLE = 'No supported ACP harnesses are available.';
+const SEARCH_INCOMPLETE = 'The check for available ACP harnesses did not finish in time.';
 export class UnavailableProvider extends Error {}
 
 const DISCOVERY_TIMEOUT_MS = 15_000;
@@ -168,7 +169,9 @@ async function resolveProvider(
   const available = await inspectProviders(registry, probe, cwd, adapter?.id, limit);
   signal?.throwIfAborted();
   const names = available.map(info => info.agentLabel);
-  throw new UnavailableProvider(names.length ? `Available ACP harnesses: ${names.join(', ')}.` : NONE_AVAILABLE);
+  if (names.length) throw new UnavailableProvider(`Available ACP harnesses: ${names.join(', ')}.`);
+  // Running out of time does not prove that no alternative is available.
+  throw new UnavailableProvider(deadline.aborted ? SEARCH_INCOMPLETE : NONE_AVAILABLE);
 }
 
 export async function selectProvider(

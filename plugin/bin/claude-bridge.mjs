@@ -9196,17 +9196,17 @@ var init_parse = __esm({
       return result.issues.length === 0;
     };
     _encode = (_Err) => {
-      const parse3 = _parse(_Err);
+      const parse4 = _parse(_Err);
       const fn3 = (schema, value, _ctx, _params) => {
         const ctx = _ctx ? { ..._ctx, direction: "backward" } : { direction: "backward" };
-        return parse3(schema, value, ctx, finalizeParams(fn3, _params));
+        return parse4(schema, value, ctx, finalizeParams(fn3, _params));
       };
       return fn3;
     };
     _decode = (_Err) => {
-      const parse3 = _parse(_Err);
+      const parse4 = _parse(_Err);
       const fn3 = (schema, value, _ctx, _params) => {
-        return parse3(schema, value, _ctx, finalizeParams(fn3, _params));
+        return parse4(schema, value, _ctx, finalizeParams(fn3, _params));
       };
       return fn3;
     };
@@ -9820,7 +9820,7 @@ function capSize(inst, size) {
   if (!caps.length)
     return;
   const cap = Math.min(...caps.map((c4) => c4[0]));
-  const parse3 = inst._zod.parse;
+  const parse4 = inst._zod.parse;
   inst._zod.parse = (payload, ctx) => {
     const n2 = size(payload.value);
     if (n2 > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
@@ -9834,7 +9834,7 @@ function capSize(inst, size) {
         }
       }
     }
-    return parse3(payload, ctx);
+    return parse4(payload, ctx);
   };
 }
 function handleArrayResult(result, final, index) {
@@ -18442,7 +18442,7 @@ var require_fast_uri = __commonJS({
         normalizeString(uri, options);
       } else if (typeof uri === "object") {
         uri = /** @type {T} */
-        parse3(serialize(uri, options), options);
+        parse4(serialize(uri, options), options);
       }
       return uri;
     }
@@ -18485,8 +18485,8 @@ var require_fast_uri = __commonJS({
     function resolveComponent(base, relative, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
-        base = parse3(serialize(base, options), options);
-        relative = parse3(serialize(relative, options), options);
+        base = parse4(serialize(base, options), options);
+        relative = parse4(serialize(relative, options), options);
       }
       options = options || {};
       if (!options.tolerant && relative.scheme) {
@@ -18804,7 +18804,7 @@ var require_fast_uri = __commonJS({
       }
       return { parsed, malformedAuthorityOrPort, malformedPercentEncoding, malformedSchemeSpecific, malformedHost, malformedScheme };
     }
-    function parse3(uri, opts) {
+    function parse4(uri, opts) {
       return parseWithStatus(uri, opts).parsed;
     }
     function normalizeString(uri, opts) {
@@ -18841,7 +18841,7 @@ var require_fast_uri = __commonJS({
       resolveComponent,
       equal,
       serialize,
-      parse: parse3
+      parse: parse4
     };
     module.exports = fastUri;
     module.exports.default = fastUri;
@@ -22639,7 +22639,7 @@ var init_core_54h8s0tr = __esm({
 // src/claude/index.ts
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { isAbsolute as isAbsolute2 } from "node:path";
+import { isAbsolute as isAbsolute3 } from "node:path";
 import { createInterface } from "node:readline";
 
 // node_modules/.pnpm/@anthropic-ai+claude-agent-sdk@0.3.355_@anthropic-ai+sdk@1.24.0_zod@4.6.7__@modelcontex_5ebd43bb0e8fd79bfb2f556e0f8fc539/node_modules/@anthropic-ai/claude-agent-sdk/core.mjs
@@ -27255,16 +27255,30 @@ i();
 
 // src/acp/protected-paths.ts
 import { lstatSync as lstatSync2, realpathSync as realpathSync2 } from "node:fs";
-import { basename, dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join2, parse as parse3, resolve as resolve2, sep as sep2 } from "node:path";
 var claudeSettings = /[\\/]\.claude[\\/]settings(?:\.local)?\.json$/i;
+function physicalPath(path) {
+  const { root } = parse3(path);
+  let current = root;
+  for (const part of path.slice(root.length).split(sep2)) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      current = dirname2(current);
+      continue;
+    }
+    const next = join2(current, part);
+    current = lstatSync2(next, { throwIfNoEntry: false }) ? realpathSync2(next) : next;
+  }
+  return current;
+}
 function isClaudeSettingsPath(cwd, path) {
   const target = resolve2(cwd, path);
   if (claudeSettings.test(target)) return true;
-  const entry = lstatSync2(target, { throwIfNoEntry: false });
   try {
-    return claudeSettings.test(entry ? realpathSync2(target) : join2(realpathSync2(dirname2(target)), basename(target)));
+    const raw = isAbsolute2(path) ? path : `${resolve2(cwd)}${sep2}${path}`;
+    return [target, raw].some((candidate) => claudeSettings.test(physicalPath(candidate)));
   } catch {
-    return !!entry;
+    return true;
   }
 }
 
@@ -27300,9 +27314,9 @@ function catalog(models) {
   return rows;
 }
 function confirmedModel(rows, wire, requested, requestedEffort, invalidParams) {
-  const active = [...rows.values()].filter((row) => row.wire === wire);
-  const exact = active.filter((row) => row.info.id === requested);
-  const matches = exact.length ? exact : active.filter((row) => !requested || row.wire === requested);
+  const exact = requested ? rows.get(requested) : void 0;
+  const candidates = exact ? [exact] : [...rows.values()].filter((row) => !requested || row.wire === requested);
+  const matches = candidates.filter((row) => row.wire === wire);
   if (matches.length !== 1) throw invalidParams("Unverified Claude model.");
   const match = matches[0];
   const value = requested === match.wire ? match.wire : match.info.id;
@@ -27353,7 +27367,7 @@ async function appliedEffort(sdk) {
 }
 function worker(binary, cwd, env, signal, request) {
   signal.throwIfAborted();
-  if (!isAbsolute2(binary) || !env.PATH) throw new Error("Missing verified launcher.");
+  if (!isAbsolute3(binary) || !env.PATH) throw new Error("Missing verified launcher.");
   let submit;
   let finish;
   const input = new Promise((resolve3) => {
@@ -27510,15 +27524,18 @@ function worker(binary, cwd, env, signal, request) {
 async function listClaudeModels(binary, env, signal) {
   const timeout = AbortSignal.timeout(1e4);
   const w3 = worker(binary, "/", env, signal ? AbortSignal.any([timeout, signal]) : timeout);
+  let models;
   try {
     const rows = catalog(await w3.sdk.supportedModels());
     w3.verify();
-    return [...rows.values()].map((row) => row.info);
+    models = [...rows.values()].map((row) => row.info);
   } catch {
     throw new Error("Unable to verify the Claude SDK catalog.");
   } finally {
     await w3.close();
   }
+  signal?.throwIfAborted();
+  return models;
 }
 async function stream(w3, client, sessionId, cwd, model, effort, promptId, drift) {
   const update = (update2) => client.notify("session/update", { sessionId, update: update2 });
@@ -27614,9 +27631,10 @@ async function stream(w3, client, sessionId, cwd, model, effort, promptId, drift
           _meta: { "factory/denied": true }
         });
       }
+      const refused = msg.stop_reason === "refusal";
+      if (!refused && (msg.subtype !== "success" || msg.is_error !== false)) throw new Error("Claude turn failed.");
       if (effort && !w3.effortVerified()) mismatch();
-      if (msg.stop_reason === "refusal") return { stopReason: "refusal" };
-      if (!w3.denied.size && (msg.subtype !== "success" || msg.is_error !== false)) throw new Error("Claude turn failed.");
+      if (refused) return { stopReason: "refusal" };
       const u3 = msg.usage;
       const inputTokens = u3.input_tokens + (u3.cache_read_input_tokens ?? 0) + (u3.cache_creation_input_tokens ?? 0);
       return { stopReason: "end_turn", usage: {

@@ -218,6 +218,26 @@ esac
     assert.equal(existsSync(join(bin, 'grok.log')), false);
   });
 
+  it('does not report an unfinished search for alternatives as a verified absence', async t => {
+    const installed: InstallationProbe = async () => ({ installed: true, source: 'path' });
+    const agy = new AntigravityAdapter();
+    const grok = new GrokAdapter();
+    const registry = new HarnessRegistry([agy, grok]);
+    agy.checkAvailability = async () => { throw new Error('unusable'); };
+    grok.checkAvailability = async () => { throw new Error('unusable'); };
+    await assert.rejects(selectProvider(registry, 'antigravity', installed),
+      { message: 'No supported ACP harnesses are available.' });
+    const deadline = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+    grok.checkAvailability = async options => {
+      deadline.abort();
+      options?.signal?.throwIfAborted();
+      return assert.fail('The search deadline must reach each probe');
+    };
+    await assert.rejects(selectProvider(registry, 'antigravity', installed),
+      { message: 'The check for available ACP harnesses did not finish in time.' });
+  });
+
   it('reports actual native versions, not historical baselines, with standard ACP help', async t => {
     const root = await workspace(t);
     const bin = await isolatedBinaries(root);

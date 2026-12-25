@@ -29,7 +29,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   }
 
   async listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
-    const { binary, path } = await modelLauncher(this, availability);
+    const { binary, path } = await modelLauncher(this, availability, signal);
     const { listClaudeModels } = await import('../claude/index.js');
     return listClaudeModels(binary, vettedEnv(this.id, '/', { PATH: path }), signal);
   }

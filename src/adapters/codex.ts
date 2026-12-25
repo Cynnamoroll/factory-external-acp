@@ -29,7 +29,7 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   async listModels(availability?: HarnessAvailability, signal?: AbortSignal): Promise<HarnessModelInfo[]> {
-    const { binary, path } = await modelLauncher(this, availability);
+    const { binary, path } = await modelLauncher(this, availability, signal);
     const { listCodexModels } = await import('../codex/index.js');
     return listCodexModels(binary, path, signal);
   }
