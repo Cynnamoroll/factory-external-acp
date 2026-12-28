@@ -18,7 +18,7 @@ import { withGitGuard, type BlockedGitAttempt, type GitGuardOptions } from '../g
 import { readSwitchPending } from '../routing/switch-store.js';
 import { resolveTurnSkills, type ResolvedTurnSkills } from '../skills/index.js';
 import { snapshotChanges, summarizeChanges } from './changes.js';
-import { gitChange, summarizeAudit, summarizeEvent, summarizeTool } from './progress.js';
+import { gitChange, redactSecrets, summarizeAudit, summarizeEvent, summarizeTool } from './progress.js';
 import { RunStore, type RunRecord, type StoredRunStatus, type SwitchHooks } from './run-store.js';
 import { selectionSchema } from './selection.js';
 import {
@@ -208,12 +208,6 @@ export async function executeHarnessRun(
   }
 
   const { conversationId } = request;
-  const resolvedSkills = await resolveTurnSkills({
-    cwd,
-    requestedSkills: request.skills,
-    isContinuation: conversationId !== undefined,
-    factoryHome: deps.factoryHome,
-  });
   const release = conversationId
     ? await runStore.claimConversation(provider, conversationId)
     : undefined;
@@ -222,6 +216,13 @@ export async function executeHarnessRun(
       ? await prepareContinuation(runStore, { ...request, provider, cwd, conversationId }, deps.switches)
       : undefined;
     const prior = continuation?.previous;
+    const resolvedSkills = await resolveTurnSkills({
+      cwd,
+      requestedSkills: request.skills,
+      isContinuation: conversationId !== undefined,
+      reinjectDefaults: prior !== undefined && prior.status !== 'success',
+      factoryHome: deps.factoryHome,
+    });
     const selection = continuation?.settings ?? normalizeModelSelection(provider, request.model, request.effort);
     return await runTurn({
       ...request, provider, cwd, ...selection,
@@ -423,7 +424,15 @@ async function runTurn(
       } finally {
         blocked = await guard.readBlockedAttempts();
       }
-    }, deps.gitGuardOptions);
+    }, {
+      ...deps.gitGuardOptions,
+      protectedRepoRoot: deps.gitGuardOptions?.protectedRepoRoot !== undefined
+        ? deps.gitGuardOptions.protectedRepoRoot
+        : before.repoRoot,
+      protectedGitCommonDir: deps.gitGuardOptions?.protectedGitCommonDir !== undefined
+        ? deps.gitGuardOptions.protectedGitCommonDir
+        : before.gitCommonDir,
+    });
     associate(adapterResult.conversationId);
     if (mismatchedSession || adapterResult.provider !== provider) {
       throw new Error('The provider returned a different conversation. The original link was preserved.');
@@ -487,7 +496,13 @@ async function runTurn(
     ]),
     runSignals: runSignalsOf([...signals, ...(adapterResult.signals ?? [])]),
     warnings: [...warnings],
-    error: error && status !== 'policy_violation' ? `Turn ended: ${status}. Review the agent for details.` : error,
+    error: !error
+      ? undefined
+      : status === 'policy_violation'
+        ? error
+        : failure && error !== 'The provider returned a different conversation. The original link was preserved.'
+          ? `Turn ended: ${status}. Review the agent for details.`
+          : redactSecrets(error).slice(0, 500),
     authRequired: adapterResult.authRequired,
     policyViolation: gitAudit.policyViolation,
   };

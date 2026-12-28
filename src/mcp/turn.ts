@@ -134,6 +134,7 @@ export class Turn<T> {
         this.progress = 'Checking Git state and recording the result';
         break;
     }
+    if (!this.result && !this.controller.signal.aborted) this.renew();
   };
 
   readonly onPermission: HarnessPermissionHandler = async (request, signal) => {

@@ -169,7 +169,7 @@ describe('Grok execute permissions', () => {
   it('rejects altered working directories, ambiguous commands and unsafe command text', async () => {
     for (const rawInput of [
       { command, cwd: '/' }, { command, Cwd: '..' }, { command, CommandLine: command },
-      { command: [command] }, { command: 'git status' }, { command: `${command}\n` },
+      { command: [command] }, { command: 'git commit -m nope' }, { command: 'git push' }, { command: `${command}\n` },
       { command: `${command} && pwd` }, { command: 'node --test ../outside' },
     ]) {
       const { params, raw, tool, meta } = unified();

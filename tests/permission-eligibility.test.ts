@@ -107,7 +107,7 @@ it('rejects unsafe options, implicit expansions, arbitrary shells and escapes', 
     'node --test "**/*.js"', 'pnpm test -t --require', 'pnpm test --testNamePattern ../../outside',
     'ls .git-credentials', 'ls my-secret.json',
     'pnpm --dir /tmp test', 'npm test -- --outputFile .env', 'pnpm test --watch',
-    'pnpm exec node --test', 'git status', 'gh issue list', 'sudo ls', 'sh -c pwd',
+    'pnpm exec node --test', 'git commit -m x', 'git push', 'git add keep.txt', 'git branch evil', 'git tag v1', 'git -c core.pager=sh log', 'git -C /tmp status', 'gh issue list', 'sudo ls', 'sh -c pwd',
     'touch --reference=.env', 'touch --help', 'echo secret > .env', 'echo ok > .git/HEAD',
     'pnpm test $(pwd)', "pnpm test 'a'\\''b.test.ts'",
   ]) assert.equal(isEligiblePermission({ ...base, command }), false, command);
@@ -402,4 +402,85 @@ it('preserves the Grok strict foreground envelope and private exact replay IDs',
     assert.deepEqual(denied, ['request_unrecognized']);
   }
   assert.equal(reviewed, 1);
+});
+
+it('allows read-only git inspection, expanded local check runners, and ordinary source files with auth/token names', async t => {
+  const { base, cwd } = await fixture(t);
+  await mkdir(join(cwd, 'src/lexer'), { recursive: true });
+  await writeFile(join(cwd, 'src/lexer/token.rs'), 'pub struct Token;');
+  await writeFile(join(cwd, 'src/auth_password.ts'), 'export const check = true;');
+  await writeFile(join(cwd, 'scripts.sh'), '#!/bin/sh\necho ok\n');
+
+  for (const path of ['src/lexer/token.rs', 'src/auth_password.ts', 'tests/secret-parser.test.ts']) {
+    assert.ok(isEligiblePermission({ ...base, kind: 'read', command: undefined, paths: [path] }), `read ${path}`);
+    assert.ok(isEligiblePermission({ ...base, kind: 'edit', command: undefined, paths: [path] }), `edit ${path}`);
+  }
+  for (const path of ['secrets/prod.json', 'credentials/gcp.json', 'tokens/oauth.yaml', 'api_key.sh', 'credentials.md']) {
+    assert.equal(isEligiblePermission({ ...base, kind: 'read', command: undefined, paths: [path] }), false, `deny read ${path}`);
+    assert.equal(isEligiblePermission({ ...base, kind: 'edit', command: undefined, paths: [path] }), false, `deny edit ${path}`);
+  }
+
+  for (const command of [
+    'git status',
+    'git status --short',
+    'git diff',
+    'git diff --stat origin/main...HEAD',
+    'git log -n 5 --oneline',
+    'git show HEAD:src/lexer/token.rs',
+    'git rev-parse --abbrev-ref HEAD',
+    'git branch --show-current',
+    'git branch --list',
+    'git tag --list',
+    'cargo test',
+    'cargo check --workspace --all-targets',
+    'cargo clippy --all-targets -- -D warnings',
+    'cargo fmt --check',
+    'cargo fmt -- --check',
+    'cmake --build build -j 4',
+    'ctest --test-dir build --output-on-failure',
+    'pytest -q tests',
+    'python3 -m pytest -q tests',
+    'go test ./...',
+    'go vet ./...',
+    'bun test',
+    'vitest run tests/guard.test.ts',
+    'jest tests/guard.test.ts',
+    'tsc --noEmit',
+    'bash -n scripts.sh',
+    'shellcheck scripts.sh',
+    'ruff check src',
+    'ruff format --check src',
+    'eslint src',
+    'make test',
+    'make check',
+  ]) {
+    assert.ok(isEligiblePermission({ ...base, command }), command);
+  }
+
+  for (const command of [
+    'git show HEAD:.env',
+    'git show HEAD:/etc/passwd',
+    'git show :0:.env',
+    'git -p status',
+    'git blame --contents=/etc/passwd keep.txt',
+    'git diff -O/etc/passwd',
+    'git diff -- .env',
+    'git diff --output=out.patch',
+    'git checkout -- keep.txt',
+    'git restore keep.txt',
+    'git clean -fd',
+    'cargo fmt',
+    'cargo test && git push',
+    'cmake -S . -B build',
+    'cmake --build build --target install',
+    'shellcheck -x scripts.sh',
+    'bash scripts.sh',
+    'tsc',
+    'ruff format src',
+    'make install',
+    'python3 -c "print(1)"',
+    'ls secrets/sub',
+  ]) {
+    assert.equal(isEligiblePermission({ ...base, command }), false, command);
+  }
 });

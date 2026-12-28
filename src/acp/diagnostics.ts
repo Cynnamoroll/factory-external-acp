@@ -242,3 +242,20 @@ export function permissionDiagnosticsOf(values: unknown): PermissionDiagnostic[]
 export function runSignalsOf(values: unknown): RunSignal[] | undefined {
   return codes(values, (value): value is RunSignal => runSignal.safeParse(value).success);
 }
+
+const SAFE_CHECK_LABEL_RE =
+  /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|build|lint|typecheck|check)|(?:pnpm|yarn|npm) exec (?:vitest|jest|tsc|eslint|tsx)|npx (?:vitest|jest|tsc|eslint|tsx)|node --test|cargo (?:test|check|build|clippy|fmt)|cmake|ctest|pytest|python3? -m pytest|go (?:test|vet)|vitest|jest|tsc|bash -n|shellcheck|ruff(?: check)?|eslint|make (?:test|check))(?=\s|$)/;
+
+export function safeCheckLabel(command: string): string | undefined {
+  const trimmed = command.trim();
+  if (!trimmed || /[\x00-\x08\x0b-\x1f\x7f]/.test(trimmed)) return undefined;
+  return SAFE_CHECK_LABEL_RE.exec(trimmed)?.[0];
+}
+
+export function classifyToolKind(text: string): 'read' | 'edit' | 'execute' | undefined {
+  const normalized = text.replaceAll('_', ' ').trim();
+  if (/^(?:read|view|list|search|find|grep|glob|inspect|cat|ls)\b/i.test(normalized)) return 'read';
+  if (/^(?:edit|write|replace|patch|create|delete|move|update|apply|str replace)\b/i.test(normalized)) return 'edit';
+  if (/^(?:execute|exec|bash|command|run|shell|terminal)\b/i.test(normalized)) return 'execute';
+  return undefined;
+}

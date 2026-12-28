@@ -667,4 +667,109 @@ if (cmd === 'log' && process.argv.includes('--format=%H%x00%an%x00%ae%x00%cn%x00
       await repo.cleanup();
     }
   });
+
+  it('scopes git-guard blocking to the protected repo while allowing /tmp fixtures and logging actual git subcommands', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'fbe-scope-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const protectedRepo = join(root, 'protected');
+    const fixtureRepo = join(root, 'fixture');
+    const fixtureFromInside = join(root, 'fixture-from-inside');
+    await mkdir(protectedRepo, { recursive: true });
+    await mkdir(fixtureRepo, { recursive: true });
+    await runCommandWithEnv('git', ['init', '-b', 'main'], { cwd: protectedRepo, env: process.env });
+
+    await withGitGuard(async (guard) => {
+      const env = guard.buildEnv();
+
+      // Outside-repo fixture git init & commit succeed through the shim.
+      assert.equal((await runCommandWithEnv('git', ['init', '-b', 'main'], { cwd: fixtureRepo, env })).exitCode, 0);
+      await writeFile(join(fixtureRepo, 'a.txt'), 'ok\n', 'utf8');
+      assert.equal((await runCommandWithEnv('git', ['add', 'a.txt'], { cwd: fixtureRepo, env })).exitCode, 0);
+      assert.equal((await runCommandWithEnv('git', [
+        '-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false',
+        'commit', '-m', 'fixture commit',
+      ], { cwd: fixtureRepo, env })).exitCode, 0);
+
+      // Spawning `git init <outside-dir>` from inside the protected repo also succeeds.
+      assert.equal((await runCommandWithEnv('git', ['init', '-b', 'main', fixtureFromInside], { cwd: protectedRepo, env })).exitCode, 0);
+
+      // Inside protected repo: `git init` and `git commit` are blocked, and `init` is logged as 'init' (not 'unknown').
+      const blockedInit = await runCommandWithEnv('git', ['init'], { cwd: protectedRepo, env });
+      assert.equal(blockedInit.exitCode, 126);
+      assert.match(blockedInit.stderr, /Blocked git init:/);
+
+      const blockedCommit = await runCommandWithEnv('git', ['commit', '-m', 'nope'], { cwd: protectedRepo, env });
+      assert.equal(blockedCommit.exitCode, 126);
+      assert.match(blockedCommit.stderr, /Blocked git commit:/);
+
+      // Bypass attempts from outside/inside targeting protected repo, gitdir links, config --global, push, ..nested, or --separate-git-dir stay blocked.
+      const gitdirFile = join(root, 'gitlink');
+      await writeFile(gitdirFile, `gitdir: ${join(protectedRepo, '.git')}\n`, 'utf8');
+      assert.equal((await runCommandWithEnv('git', ['-C', protectedRepo, 'commit', '-m', 'x'], { cwd: fixtureRepo, env })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['--git-dir', join(protectedRepo, '.git'), 'commit', '-m', 'x'], { cwd: fixtureRepo, env })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['--git-dir=../protected/.git', '-C', fixtureRepo, 'commit', '-m', 'x'], { cwd: root, env })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['--git-dir', gitdirFile, 'commit', '-m', 'x'], { cwd: fixtureRepo, env })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['commit', '-m', 'x'], { cwd: fixtureRepo, env: { ...env, GIT_DIR: join(protectedRepo, '.git') } })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['init', '..nested'], { cwd: protectedRepo, env })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['init', '--separate-git-dir', join(protectedRepo, '.git'), join(root, 'out-sep')], { cwd: fixtureRepo, env })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['init', '--shared', protectedRepo], { cwd: fixtureRepo, env })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['push', protectedRepo, 'HEAD:refs/heads/rogue'], { cwd: fixtureRepo, env })).exitCode, 126);
+      assert.equal((await runCommandWithEnv('git', ['config', '--global', 'commit.gpgsign', 'false'], { cwd: fixtureRepo, env })).exitCode, 126);
+
+      const attempts = await guard.readBlockedAttempts();
+      assert.deepEqual(attempts.map(a => a.subcommand), [
+        'init', 'commit', 'commit', 'commit', 'commit', 'commit', 'commit', 'init', 'init', 'init', 'push', 'config',
+      ]);
+    }, {
+      protectedRepoRoot: protectedRepo,
+      protectedGitCommonDir: join(protectedRepo, '.git'),
+    });
+  });
+
+  it('ignores sibling worktree branch commits while still detecting current-branch, tag, and stash ref changes', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'fbe-wt-audit-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const mainDir = join(root, 'main');
+    const siblingDir = join(root, 'sibling');
+    await mkdir(mainDir, { recursive: true });
+    await runCommandWithEnv('git', ['init', '-b', 'main'], { cwd: mainDir, env: process.env });
+    await writeFile(join(mainDir, 'README.md'), 'init\n', 'utf8');
+    await runCommandWithEnv('git', ['add', 'README.md'], { cwd: mainDir, env: process.env });
+    await runCommandWithEnv('git', [
+      '-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false',
+      'commit', '-m', 'initial',
+    ], { cwd: mainDir, env: process.env });
+    await runCommandWithEnv('git', ['worktree', 'add', '-b', 'sibling-branch', siblingDir], { cwd: mainDir, env: process.env });
+
+    const before = await capturePreRunGitSnapshot(mainDir);
+    assert.equal(before.isGitRepo, true);
+
+    // Sibling worktree commits to its own branch -> must NOT trigger policyViolation in mainDir.
+    await writeFile(join(siblingDir, 'other.txt'), 'sibling change\n', 'utf8');
+    await runCommandWithEnv('git', ['add', 'other.txt'], { cwd: siblingDir, env: process.env });
+    await runCommandWithEnv('git', [
+      '-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false',
+      'commit', '-m', 'sibling commit',
+    ], { cwd: siblingDir, env: process.env });
+
+    const afterSibling = await capturePostRunGitAudit(mainDir, before);
+    assert.equal(afterSibling.refsVerified, true);
+    assert.equal(afterSibling.refsChanged, false);
+    assert.equal(afterSibling.policyViolation, false);
+
+    // Creating a non-worktree branch still triggers refsChanged + policyViolation.
+    await runCommandWithEnv('git', ['branch', 'rogue-branch'], { cwd: mainDir, env: process.env });
+    const afterRogueBranch = await capturePostRunGitAudit(mainDir, before);
+    assert.equal(afterRogueBranch.headChanged, false);
+    assert.equal(afterRogueBranch.refsChanged, true);
+    assert.equal(afterRogueBranch.policyViolation, true);
+    await runCommandWithEnv('git', ['branch', '-D', 'rogue-branch'], { cwd: mainDir, env: process.env });
+
+    // Creating a tag in the shared repo still triggers refsChanged + policyViolation.
+    await runCommandWithEnv('git', ['tag', 'v0.0.1'], { cwd: mainDir, env: process.env });
+    const afterTag = await capturePostRunGitAudit(mainDir, before);
+    assert.equal(afterTag.headChanged, false);
+    assert.equal(afterTag.refsChanged, true);
+    assert.equal(afterTag.policyViolation, true);
+  });
 });

@@ -201,8 +201,13 @@ function parseRecord(raw: string, target?: Lookup): RunRecord | null {
   const normalized = normalizeStoredDeniedActions(record);
   if (normalized.protocol === 'acp' && normalized.status === 'running' && !isLive(normalized.ownerPid)) {
     return {
-      ...normalized, status: 'error', changesVerified: false,
-      model: undefined, effort: undefined,
+      ...normalized,
+      ownerPid: undefined,
+      status: 'error',
+      changesVerified: false,
+      finishedAt: normalized.finishedAt ?? new Date().toISOString(),
+      model: undefined,
+      effort: undefined,
       error: 'Worker interrupted. Review the workspace before resuming the original conversation.',
     };
   }
@@ -260,10 +265,37 @@ export class RunStore {
     await appendFile(this.getLogPath(runId), `${JSON.stringify(event)}\n`, { mode: 0o600 });
   }
 
+  private async reconcileIfDead(raw: string, parsed: RunRecord | null): Promise<RunRecord | null> {
+    if (!parsed || parsed.protocol !== 'acp' || parsed.status !== 'error') return parsed;
+    try {
+      const orig = JSON.parse(raw) as { status?: unknown; ownerPid?: unknown };
+      if (orig.status !== 'running' || typeof orig.ownerPid !== 'number') return parsed;
+      const deadPid = orig.ownerPid;
+      const persist = async () => {
+        const currentRaw = await readFile(this.getRunPath(parsed.runId), 'utf8').catch(() => null);
+        if (!currentRaw) return;
+        const currentOrig = JSON.parse(currentRaw) as { status?: unknown; ownerPid?: unknown };
+        if (currentOrig.status !== 'running' || currentOrig.ownerPid !== deadPid) return;
+        const rechecked = parseRecord(currentRaw);
+        if (rechecked && rechecked.status === 'error') {
+          await this.saveRun(rechecked);
+        }
+      };
+      if (parsed.conversationId) {
+        await this.withSelectionLock(parsed, persist).catch(() => {});
+      } else {
+        await persist().catch(() => {});
+      }
+    } catch {
+      // Best-effort reconciliation must never fail status reads.
+    }
+    return parsed;
+  }
+
   public async getRun(runId: string): Promise<RunRecord | null> {
     try {
       const raw = await readFile(this.getRunPath(runId), 'utf8');
-      return parseRecord(raw);
+      return await this.reconcileIfDead(raw, parseRecord(raw));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return null;
@@ -293,7 +325,10 @@ export class RunStore {
       try {
         const raw = await readFile(join(this.runsDir, file), 'utf8');
         const record = parseRecord(raw, target);
-        if (record) records.push(record);
+        if (record) {
+          if (!target) await this.reconcileIfDead(raw, record);
+          records.push(record);
+        }
       } catch {
         // A damaged record might be the turn that tightened restrictions.
         if (target) throw new Error('Incomplete local turn history. Cannot verify continuation restrictions.');

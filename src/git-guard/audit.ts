@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { accessSync, constants, realpathSync } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
   findForbiddenAttribution,
@@ -14,9 +14,11 @@ const execFileAsync = promisify(execFile);
 export interface GitPreRunSnapshot {
   isGitRepo: boolean;
   repoRoot: string | null;
+  gitCommonDir?: string | null;
   headBefore: string | null;
   branchBefore: string | null;
   refsBefore?: string | null;
+  siblingWorktreeRefs?: string[];
   dirtyBefore: boolean;
 }
 
@@ -121,9 +123,63 @@ async function getCurrentHead(cwd: string): Promise<string | null> {
   return null;
 }
 
-async function getRefDigest(cwd: string): Promise<string | null> {
+function safeRealpath(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
+async function getSiblingWorktreeBranches(cwd: string, repoRoot: string | null): Promise<string[]> {
+  const res = await runGit(cwd, ['worktree', 'list', '--porcelain']);
+  if (!res.ok || !res.stdout.trim()) return [];
+  const currentRoot = safeRealpath(repoRoot ?? cwd);
+  const excluded = new Set<string>();
+  let blockPath: string | null = null;
+  let blockBranch: string | null = null;
+
+  const flush = () => {
+    if (blockPath && blockBranch && safeRealpath(blockPath) !== currentRoot) {
+      excluded.add(blockBranch);
+    }
+    blockPath = null;
+    blockBranch = null;
+  };
+
+  for (const rawLine of res.stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    if (line.startsWith('worktree ')) {
+      blockPath = line.slice('worktree '.length).trim();
+    } else if (line.startsWith('branch ')) {
+      blockBranch = line.slice('branch '.length).trim();
+    }
+  }
+  flush();
+  return [...excluded];
+}
+
+async function getRefDigest(cwd: string, excludedRefs: readonly string[] = []): Promise<string | null> {
   const refs = await runGit(cwd, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)']);
-  return refs.ok ? createHash('sha256').update(refs.stdout).digest('hex') : null;
+  if (!refs.ok) return null;
+  if (excludedRefs.length === 0) {
+    return createHash('sha256').update(refs.stdout).digest('hex');
+  }
+  const skip = new Set(excludedRefs);
+  const filtered = refs.stdout
+    .split('\n')
+    .filter((line) => {
+      if (!line) return false;
+      const sepIdx = line.indexOf('\0');
+      const refName = sepIdx === -1 ? line : line.slice(0, sepIdx);
+      return !skip.has(refName);
+    })
+    .join('\n');
+  return createHash('sha256').update(filtered ? `${filtered}\n` : '').digest('hex');
 }
 
 function parsePorcelainStatus(output: string): {
@@ -165,9 +221,13 @@ function parsePorcelainStatus(output: string): {
   };
 }
 
-async function collectDiffStat(cwd: string): Promise<string> {
-  const unstaged = await runGit(cwd, ['diff', '--stat']);
-  const staged = await runGit(cwd, ['diff', '--cached', '--stat']);
+export async function collectDiffStat(cwd: string, files?: readonly string[]): Promise<string> {
+  const scoped = files && files.length > 0 ? ['--', ...files.slice(0, 200)] : [];
+  const prefix = scoped.length > 0 ? ['--literal-pathspecs', 'diff'] : ['diff'];
+  const [unstaged, staged] = await Promise.all([
+    runGit(cwd, [...prefix, '--stat', ...scoped]),
+    runGit(cwd, [...prefix, '--cached', '--stat', ...scoped]),
+  ]);
   const parts: string[] = [];
   if (staged.ok && staged.stdout.trim()) {
     parts.push(`[staged]\n${staged.stdout.trim()}`);
@@ -238,20 +298,25 @@ export async function capturePreRunGitSnapshot(
     };
   }
 
-  const [rootRes, headBefore, branchBefore, refsBefore, statusRes] = await Promise.all([
+  const [rootRes, commonRes, headBefore, branchBefore, statusRes] = await Promise.all([
     runGit(cwd, ['rev-parse', '--show-toplevel']),
+    runGit(cwd, ['rev-parse', '--git-common-dir']),
     getCurrentHead(cwd),
     getCurrentBranch(cwd),
-    getRefDigest(cwd),
     runGit(cwd, ['status', '--porcelain']),
   ]);
+  const repoRoot = rootRes.ok ? rootRes.stdout.trim() : null;
+  const siblingWorktreeRefs = await getSiblingWorktreeBranches(cwd, repoRoot);
+  const refsBefore = await getRefDigest(cwd, siblingWorktreeRefs);
 
   return {
     isGitRepo: true,
-    repoRoot: rootRes.ok ? rootRes.stdout.trim() : null,
+    repoRoot,
+    gitCommonDir: commonRes.ok && commonRes.stdout.trim() ? resolve(cwd, commonRes.stdout.trim()) : null,
     headBefore,
     branchBefore,
     refsBefore,
+    siblingWorktreeRefs,
     dirtyBefore: statusRes.ok && statusRes.stdout.trim().length > 0,
   };
 }
@@ -281,13 +346,13 @@ export async function capturePostRunGitAudit(
     };
   }
 
-  const [headAfter, branchAfter, refsAfter, statusRes, diffStat] = await Promise.all([
+  const [headAfter, branchAfter, statusRes, diffStat] = await Promise.all([
     getCurrentHead(cwd),
     getCurrentBranch(cwd),
-    getRefDigest(cwd),
     runGit(cwd, ['status', '--porcelain']),
     collectDiffStat(cwd),
   ]);
+  const refsAfter = await getRefDigest(cwd, before.siblingWorktreeRefs ?? []);
 
   const parsedStatus = parsePorcelainStatus(statusRes.ok ? statusRes.stdout : '');
   const headChanged = before.headBefore !== headAfter;

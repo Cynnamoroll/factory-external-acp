@@ -314,7 +314,7 @@ describe('bundled skills forwarding with simulated ACP peer', () => {
           'run', '--provider', provider, '--cwd', cwd, '--skill', 'specialist-x', '--json', '--', 'CLI_TURN_3',
         ]);
         expect(explicit.status).toBe('success');
-        expect(explicit.record.appliedSkills).toEqual(['specialist-x']);
+        expect(explicit.record.appliedSkills).toEqual(['specialist-x', 'dev-workflow']);
 
         const continued = await runCliJson(workspace, [
           'continue', '-c', first.record.conversationId!, '--provider', provider, '--cwd', cwd, '--json', '--', 'CLI_TURN_4',
@@ -336,11 +336,12 @@ describe('bundled skills forwarding with simulated ACP peer', () => {
         expect(prompts[1]!.text.includes('CLI_TURN_2')).toBe(true);
         expect(prompts[1]!.text.includes('[Factory Skills:')).toBe(false);
 
-        expect(prompts[2]!.text.includes('[Factory Skills: specialist-x]')).toBe(true);
+        expect(prompts[2]!.text.includes('[Factory Skills: specialist-x, dev-workflow]')).toBe(true);
         expect(prompts[2]!.text.includes('## Skill: specialist-x')).toBe(true);
         expect(prompts[2]!.text.includes('PLUGIN_SPECIALIST_X_BODY')).toBe(true);
+        expect(prompts[2]!.text.includes('## Skill: dev-workflow')).toBe(true);
+        expect(prompts[2]!.text.includes('PLUGIN_DEV_WORKFLOW_BODY')).toBe(true);
         expect(prompts[2]!.text.includes('CLI_TURN_3')).toBe(true);
-        expect(prompts[2]!.text.includes('dev-workflow')).toBe(false);
 
         expect(prompts[3]!.text.includes('CLI_TURN_4')).toBe(true);
         expect(prompts[3]!.text.includes('[Factory Skills:')).toBe(false);

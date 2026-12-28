@@ -82,7 +82,7 @@ Interactive owner only: follow `${DROID_PLUGIN_ROOT}/skills/external-harness/con
 
 ## Start or continue
 
-1. Record baseline `HEAD`, status and dirty files (edit-only; no commits/pushes/ref mutations).
+1. Record baseline `HEAD`, status and dirty files (edit-only forbids git commits/pushes/ref mutations; local read-only checks and tests inside `cwd` are allowed).
 2. Call `harness_run` with explicit `provider`, absolute `cwd`, `prompt`, `agentSessionId`, linkage, plus `handoff: {orchestratorSessionId, routeId}`, `model`, `effort` when routed. Use `interactive: false` for Codex/workers; `interactive: true` for interactive Antigravity/Grok and the enabled SDK bridge.
 3. For follow-ups: wait until terminal, recheck `harness_list`, verify `harness_status({runId})` (`conversationId`, `provider`, `cwd`, `spaceId`, `taskId`, `agentSessionId`).
 4. Use `harness_continue` with identical `conversationId`, `provider`, `cwd`, `workstreamSpaceId`, `workstreamTaskId`, `agentSessionId` and new prompt. Set `interactive` again as in step 2; it defaults to `false` on every turn. Do not send `handoff`, `model` or `effort`. Pending switches require fresh owner verification and apply on the same session before sending work (retained on later turns; else keeps last verified settings). Preserve `mode`, `sandbox` (repeat `sandbox: true`) and `addDirs`. Stop on mismatch or reported drift; Preserve prior logs.
@@ -109,4 +109,4 @@ If `permissionExpired: true`, cite `permissionReason`. Distinguish denials, expi
 
 Report empty `gitAudit.blockedGitCommands` as “no attempts logged”, not “no attempts” (Codex sandbox can block temporary guard log); verify guard interception separately from Git audit of `HEAD`, branch, refs and working tree.
 
-After every outcome, inspect `gitAudit`, `changesVerified`, `deniedActions`, compare `HEAD`/diffs and run `harness_audit_git`. Report denials as denied (Grok `cancelled`, Antigravity `end_turn`). Lead verified results with **Ready for review**, changes, checks, commit status and `tasks/<id>/harness-run.md`. Only Droid commits with SSH signing, zero third-party attribution and `Co-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.github.com>`.
+After every outcome, inspect `gitAudit`, `changesVerified`, `deniedActions`, compare `HEAD`/diffs and run `harness_audit_git`. Before committing, Droid must run the repo's local verification checks and built-in `/review` on the working-tree/staged diff (and `git diff <base>...HEAD` before pushing), especially when the worker ran zero shell commands. Report denials as denied (Grok `cancelled`, Antigravity `end_turn`). Lead verified results with **Ready for review**, changes, checks, commit status and `tasks/<id>/harness-run.md`. Only Droid commits with SSH signing, zero third-party attribution and `Co-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.github.com>`.

@@ -49,6 +49,8 @@ describe('guarded ACP turns', () => {
     assert.equal(gitChange({ ...branch, headChanged: false }), 'branch changed (HEAD unchanged)');
     assert.equal(gitChange({ ...branch, headChanged: true }), 'HEAD and branch changed');
     assert.equal(gitChange({ ...branch, branchAfter: 'main', headChanged: true }), 'HEAD changed');
+    assert.equal(gitChange({ ...branch, branchAfter: 'main', headChanged: false, refsChanged: true }), 'refs changed (HEAD unchanged)');
+    assert.equal(gitChange({ ...branch, branchAfter: 'main', headChanged: false, refsChanged: false }), 'HEAD unchanged');
   });
 
   it('records only observed changes, protects existing work and emits ordered private summaries', async (t) => {
@@ -96,6 +98,8 @@ describe('guarded ACP turns', () => {
     const record = await runStore.getRun(result.runId);
     const log = await runStore.readEventLog(result.runId);
     assert.equal(record?.protocol, 'acp');
+    assert.match(result.gitAudit.diffStat, /already dirty\.txt/);
+    assert.doesNotMatch(result.gitAudit.diffStat, /untouched\.txt/);
     assert.deepEqual(log.map((e) => e.type), ['init', 'tool_start', 'tool_end', 'result']);
     assert.doesNotMatch(JSON.stringify({ record, log }), /private/);
     for (const path of [result.logPath, runStore.getRunPath(result.runId)]) {
@@ -187,6 +191,48 @@ describe('guarded ACP turns', () => {
     const disk = await deps.runStore.getRun(result.runId);
     const events = await deps.runStore.readEventLog(result.runId);
     assert.doesNotMatch(JSON.stringify({ disk, events, record: result.record }), /private/);
+  });
+
+  it('persists redacted real adapter errors, aligned check names, and reconciles dead ownerPid on disk', async (t) => {
+    const { request, deps, registry, runStore } = await fixture(t);
+    registry.run = async () => ({
+      ...success,
+      status: 'timeout',
+      error: 'Auth failed with OPENAI_API_KEY=sk-secretvalue123456 {"password": "my-db-password"} Bearer eyJhbGciOiJIUzI1NiJ9',
+      toolCalls: [
+        { name: 'execute', status: 'done', parameters: { command: 'cargo test --workspace' } },
+        { name: 'execute', status: 'done', parameters: { command: 'pytest tests/unit' } },
+        { name: 'execute', status: 'done', parameters: { command: 'go test ./...' } },
+        { name: 'execute', status: 'done', parameters: { command: 'bun test' } },
+        { name: 'execute', status: 'done', parameters: { command: 'tsc --noEmit' } },
+        { name: 'execute', status: 'done', parameters: { command: 'bash -n scripts/run.sh' } },
+        { name: 'execute', status: 'done', parameters: { command: 'shellcheck scripts/run.sh' } },
+      ],
+    });
+    const res = await executeHarnessRun(request, deps);
+    const saved = await runStore.getRun(res.runId);
+    assert.ok(saved?.error);
+    assert.match(saved!.error!, /Auth failed/);
+    assert.doesNotMatch(saved!.error!, /sk-secretvalue123456|my-db-password|eyJhbGciOiJIUzI1NiJ9/);
+    assert.deepEqual(
+      saved?.toolCalls.map(c => c.name),
+      ['cargo test', 'pytest', 'go test', 'bun test', 'tsc', 'bash -n', 'shellcheck'],
+    );
+
+    // Dead ownerPid record is reconciled to status='error' on disk when inspected.
+    await runStore.saveRun({
+      ...saved!,
+      runId: 'dead-owner-reconcile',
+      status: 'running',
+      ownerPid: 0,
+      finishedAt: undefined,
+    });
+    const reconciled = await runStore.getRun('dead-owner-reconcile');
+    assert.equal(reconciled?.status, 'error');
+    const rawOnDisk = JSON.parse(await readFile(runStore.getRunPath('dead-owner-reconcile'), 'utf8')) as RunRecord;
+    assert.equal(rawOnDisk.status, 'error');
+    assert.equal(rawOnDisk.ownerPid, undefined);
+    assert.ok(rawOnDisk.finishedAt);
   });
 });
 

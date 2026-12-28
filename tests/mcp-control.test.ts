@@ -106,4 +106,19 @@ describe('One-turn Factory permissions', () => {
     assert.doesNotMatch(JSON.stringify(turn.snapshot()), /PRIVATE/);
     turn.cancel();
   });
+
+  it('renews the idle timer on live progress events and still cancels after 150s of silence', (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const turn = new Turn(options);
+    const metadata = { timestamp: new Date().toISOString(), provider: options.provider };
+    for (let i = 0; i < 4; i++) {
+      t.mock.timers.tick(60_000);
+      turn.onEvent({ ...metadata, type: 'text_delta', text: 'working' });
+      assert.equal(turn.controller.signal.aborted, false);
+    }
+    t.mock.timers.tick(149_000);
+    assert.equal(turn.controller.signal.aborted, false);
+    t.mock.timers.tick(1_000);
+    assert.equal(turn.controller.signal.aborted, true);
+  });
 });

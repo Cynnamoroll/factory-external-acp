@@ -173,8 +173,9 @@ describe('Generic read-only in-band Factory skill forwarding', () => {
       isContinuation: false,
       factoryHome,
     });
-    assert.deepEqual(explicit.appliedSkills, ['stack-specialist']);
+    assert.deepEqual(explicit.appliedSkills, ['stack-specialist', 'stack-default']);
     assert.ok(explicit.block?.includes('## Skill: stack-specialist\nApply specialist checks.'));
+    assert.ok(explicit.block?.includes('## Skill: stack-default\nApply stack defaults.'));
   });
 
   it('auto-forwards acp-default: true on turn 1 while skipping non-default, disable-model-invocation, and external-harness', async (t) => {
@@ -230,10 +231,10 @@ describe('Generic read-only in-band Factory skill forwarding', () => {
       isContinuation: false,
       factoryHome,
     });
-    assert.deepEqual(explicit.appliedSkills, ['engineering-principles', 'tighten-prose']);
-    assert.ok(explicit.block?.includes('[Factory Skills: engineering-principles, tighten-prose]'));
+    assert.deepEqual(explicit.appliedSkills, ['engineering-principles', 'tighten-prose', 'default-skill']);
+    assert.ok(explicit.block?.includes('[Factory Skills: engineering-principles, tighten-prose, default-skill]'));
     assert.ok(explicit.block?.includes('Keep changes minimal and verifiable.'));
-    assert.ok(!explicit.block?.includes('Default body.'));
+    assert.ok(explicit.block?.includes('Default body.'));
 
     const optOut = await resolveTurnSkills({
       cwd,
@@ -242,6 +243,106 @@ describe('Generic read-only in-band Factory skill forwarding', () => {
       factoryHome,
     });
     assert.deepEqual(optOut, { appliedSkills: [] });
+  });
+
+  it('walks up to git repo root for .factory/.agents/.claude skills and respects settings.json enabledPlugins', async (t) => {
+    const { root, factoryHome } = await createSandbox(t);
+    const repoRoot = join(root, 'repo');
+    const nestedCwd = join(repoRoot, 'packages', 'app');
+    await mkdir(join(repoRoot, '.git'), { recursive: true });
+    await mkdir(nestedCwd, { recursive: true });
+
+    // Precedence at repo root: .factory > .agents > .claude
+    await writeSkill(join(repoRoot, '.claude', 'skills'), 'layered', '---\nname: layered\nacp-default: true\n---\nFrom claude');
+    await writeSkill(join(repoRoot, '.claude', 'skills'), 'claude-only', '---\nname: claude-only\nacp-default: true\n---\nClaude only');
+    await writeSkill(join(repoRoot, '.agents', 'skills'), 'layered', '---\nname: layered\nacp-default: true\n---\nFrom agents');
+    await writeSkill(join(repoRoot, '.agents', 'skills'), 'agents-only', '---\nname: agents-only\nacp-default: true\n---\nAgents only');
+    await writeSkill(join(repoRoot, '.factory', 'skills'), 'layered', '---\nname: layered\nacp-default: true\n---\nFrom factory');
+    await writeSkill(join(nestedCwd, '.agents', 'skills'), 'nested-only', '---\nname: nested-only\nacp-default: true\n---\nNested agents');
+
+    // Outside git repo root must not be picked up
+    await writeSkill(join(root, '.factory', 'skills'), 'outside-repo', '---\nname: outside-repo\nacp-default: true\n---\nOutside');
+
+    // Plugin enabled/disabled filtering via settings.json
+    const enabledPlugin = join(factoryHome, 'plugins', 'cache', 'enabled-plug');
+    const disabledPlugin = join(factoryHome, 'plugins', 'cache', 'disabled-plug');
+    await writeSkill(join(enabledPlugin, 'skills'), 'from-enabled', '---\nname: from-enabled\nacp-default: true\n---\nEnabled plugin');
+    await writeSkill(join(disabledPlugin, 'skills'), 'from-disabled', '---\nname: from-disabled\nacp-default: true\n---\nDisabled plugin');
+    await registerPlugin(factoryHome, 'enabled-plug@mkt', enabledPlugin);
+    await registerPlugin(factoryHome, 'disabled-plug@mkt', disabledPlugin);
+    await writeFile(
+      join(factoryHome, 'settings.json'),
+      JSON.stringify({ enabledPlugins: { 'enabled-plug@mkt': true, 'disabled-plug@mkt': false } }),
+      'utf8',
+    );
+
+    const discovered = await discoverInstalledSkills({ cwd: nestedCwd, factoryHome });
+    assert.equal(discovered.get('layered')?.body, 'From factory');
+    assert.equal(discovered.get('agents-only')?.body, 'Agents only');
+    assert.equal(discovered.get('claude-only')?.body, 'Claude only');
+    assert.equal(discovered.get('nested-only')?.body, 'Nested agents');
+    assert.equal(discovered.get('from-enabled')?.body, 'Enabled plugin');
+    assert.equal(discovered.has('from-disabled'), false);
+    assert.equal(discovered.has('outside-repo'), false);
+
+    // Non-git directory must not walk up into parent directories
+    const nonGitSub = join(root, 'non-git', 'sub');
+    await mkdir(nonGitSub, { recursive: true });
+    const nonGitDiscovered = await discoverInstalledSkills({ cwd: nonGitSub, factoryHome });
+    assert.equal(nonGitDiscovered.has('outside-repo'), false);
+  });
+
+  it('re-injects acp-default skills when continuing a failed or timed-out prior turn unless opted out', async (t) => {
+    const { cwd, factoryHome } = await createSandbox(t);
+    const runStore = new RunStore({ baseDir: join(factoryHome, 'runs') });
+    await writeSkill(join(factoryHome, 'skills'), 'default-a', '---\nname: default-a\nacp-default: true\n---\nDefault A');
+
+    const registry = new HarnessRegistry([new AntigravityAdapter()]);
+    ready(registry.get('antigravity'));
+    const prompts: string[] = [];
+    let turnNum = 0;
+    registry.run = async (provider, options) => {
+      turnNum += 1;
+      prompts.push(options.prompt);
+      const conversationId = options.conversationId ?? 'conv-fail-1';
+      await options.beforePrompt?.({ provider, conversationId });
+      return {
+        provider,
+        conversationId,
+        status: turnNum === 1 ? 'timeout' : 'success',
+        exitCode: turnNum === 1 ? null : 0,
+        durationSeconds: 0.1,
+        response: turnNum === 1 ? '' : 'Recovered',
+        stderr: '',
+        warnings: [],
+        deniedActions: [],
+        toolCalls: [],
+        rawEventsCount: 1,
+      };
+    };
+
+    const first = await executeHarnessRun(
+      { provider: 'antigravity', cwd, prompt: 'First attempt' },
+      { registry, runStore, factoryHome },
+    );
+    assert.equal(first.status, 'timeout');
+
+    // Continuation after timeout re-injects acp-default
+    const retry = await executeHarnessRun(
+      { provider: 'antigravity', cwd, conversationId: first.record.conversationId, prompt: 'Retry work' },
+      { registry, runStore, factoryHome },
+    );
+    assert.equal(retry.status, 'success');
+    assert.deepEqual(retry.record.appliedSkills, ['default-a']);
+    assert.ok(prompts[1]!.includes('[Factory Skills: default-a]'));
+
+    // Next continuation after success does NOT re-inject acp-default
+    const followUp = await executeHarnessRun(
+      { provider: 'antigravity', cwd, conversationId: first.record.conversationId, prompt: 'Next step' },
+      { registry, runStore, factoryHome },
+    );
+    assert.equal('appliedSkills' in followUp.record, false);
+    assert.ok(!prompts[2]!.includes('[Factory Skills:'));
   });
 
   it('does not re-inject acp-default on continuation turns, while honoring explicit specialist skills', async (t) => {
