@@ -212,7 +212,12 @@ it('keeps partial or standalone continuations unproven and expires both new proo
   assert.equal(runHook(dir, 'PreToolUse', { tool_name, tool_input: continuation }, other), '');
   assert.equal(runHook(dir, 'PreToolUse', { tool_name: `${prefixes[0]}harness_switch`, tool_input: selection }), '');
   const now = Date.now();
-  t.mock.method(Date, 'now', () => now + 5001);
+  const validClock = t.mock.method(Date, 'now', () => now + 10_000);
+  assert.equal(await consumeContinuationActor(continuation, dir), true);
+  validClock.mock.restore();
+  assert.equal(runHook(dir, 'PreToolUse', { tool_name, tool_input: continuation }, other), '');
+  const now2 = Date.now();
+  t.mock.method(Date, 'now', () => now2 + 30_001);
   assert.equal(await consumeContinuationActor(continuation, dir), false);
   assert.equal(await consumeSwitchActor(selection, dir), false);
 });
@@ -303,7 +308,7 @@ it('expires unconsumed proofs, removes stale files and keeps independent reviews
   const call = permission(decision);
   assert.equal(runHook(dir, 'PreToolUse', call), '');
   const now = Date.now();
-  const clock = t.mock.method(Date, 'now', () => now + 5001);
+  const clock = t.mock.method(Date, 'now', () => now + 30_001);
   assert.equal(await consumePermissionActor(decision, dir), false);
   clock.mock.restore();
   assert.deepEqual(await readdir(proofs), []);

@@ -18,11 +18,26 @@ import {
   type UnrecognizedDenialCheck,
   type UnrecognizedEditShape,
 } from './diagnostics.js';
+import { parseGitSubcommand } from '../git-guard/policy.js';
 import { isClaudeSettingsPath } from './protected-paths.js';
 
-const sensitive= /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
+const sensitive = /(?:\b(?:git|gh|sudo|token|password|secret|authorization|credentials?)\b|\.env\b|\.ssh\b|\.git\b|api[_-]?key|private[_-]?key|[\p{Cc}\p{Cf}])/iu;
 const controls = /[\p{Cc}\p{Cf}]/u;
-const sensitiveFile = /(?:\.(?:git|ssh|env)\b|api[\s_-]?key|private[\s_-]?key|(?:^|[\W_])(?:sudo|authorization|credentials?|secrets?|tokens?|passwords?)(?:[\W_]|$)|^(?:\.npmrc|\.netrc|id_(?:rsa|ed25519))$|\.(?:pem|p12|pfx|key)$)/i;
+const alwaysSensitiveSegment = /(?:\.(?:git|ssh|env|aws)\b|^(?:\.npmrc|\.netrc|\.pypirc|\.dockerconfigjson|id_(?:rsa|ed25519|ecdsa|dsa)|auth\.v2\.keyring)$|\.(?:pem|p12|pfx|key|jks|keystore|keyring)$|api[\s_-]?key|private[\s_-]?key|(?:^|[\W_])sudo(?:[\W_]|$))/i;
+const sensitiveDataName = /(?:^|[\W_])(?:authorization|credentials?|secrets?|tokens?|passwords?)(?:[\W_]|$)/i;
+const sourceCodeExt = /\.(?:[cm]?[jt]sx?|rs|go|py|rb|java|kt|kts|c|cc|cpp|cxx|h|hh|hpp|cs|php|swift|scala|zig|lua|exs?)$/i;
+
+function isSensitivePath(rawPath: string): boolean {
+  const parts = rawPath.split(/[\\/]/).filter(Boolean);
+  if (parts.some((p) => p === '..' || alwaysSensitiveSegment.test(p))) return true;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    if (sensitiveDataName.test(parts[i]!)) return true;
+  }
+  const base = parts[parts.length - 1];
+  if (!base) return false;
+  if (sourceCodeExt.test(base)) return false;
+  return sensitiveDataName.test(base);
+}
 
 // Retry hints can only contain complete fixed commands, never a path, literal
 // argument, tool title or an abbreviated version of a different command.
@@ -32,8 +47,7 @@ export function isSafeDeniedLabel(value: unknown): value is string {
 }
 
 function workspaceRelative(cwd: string, path: string): string | undefined {
-  if (!path || path.length > 4096 || controls.test(path) ||
-      path.split(/[\\/]/).some(p => p === '..' || sensitiveFile.test(p))) return;
+  if (!path || path.length > 4096 || controls.test(path) || isSensitivePath(path)) return;
   const rel = relative(cwd, resolve(cwd, path));
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return;
   return rel;
@@ -135,13 +149,315 @@ function routineCommand(cwd: string, args: string[]): boolean {
     }
     return count > 0 && count <= 16 && (files || pattern);
   }
+  if (binary === 'git') return readOnlyGitCommand(cwd, tail);
   if (binary === 'node') return tail[0] === '--test' && testArgs(cwd, tail.slice(1), true);
-  if (['npm', 'pnpm', 'yarn'].includes(binary ?? '')) {
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(binary ?? '')) {
     if (tail[0] === 'run') tail.shift();
-    return ['test', 'lint', 'typecheck', 'build'].includes(tail.shift() ?? '') &&
+    return ['test', 'lint', 'typecheck', 'build', 'check'].includes(tail.shift() ?? '') &&
       (!tail.length || testArgs(cwd, tail, false));
   }
+  if (binary === 'cargo') return safeCargoCommand(cwd, tail);
+  if (binary === 'cmake') return safeCmakeBuildCommand(cwd, tail);
+  if (binary === 'ctest') return safeCtestCommand(cwd, tail);
+  if (binary === 'pytest') return safePytestCommand(cwd, tail);
+  if ((binary === 'python' || binary === 'python3') && tail[0] === '-m' && tail[1] === 'pytest') {
+    return safePytestCommand(cwd, tail.slice(2));
+  }
+  if (binary === 'go') return safeGoCommand(cwd, tail);
+  if (binary === 'vitest' || binary === 'jest') {
+    const rest = binary === 'vitest' && tail[0] === 'run' ? tail.slice(1) : tail;
+    return testArgs(cwd, rest, false);
+  }
+  if (binary === 'tsc') return safeTscCommand(cwd, tail);
+  if (binary === 'bash') {
+    return tail[0] === '-n' && tail.length >= 2 && tail.length <= 17 &&
+      tail.slice(1).every(arg => !arg.startsWith('-') && safeFile(cwd, arg));
+  }
+  if (binary === 'shellcheck') return safeShellcheckCommand(cwd, tail);
+  if (binary === 'ruff') return safeRuffCommand(cwd, tail);
+  if (binary === 'eslint') return safeEslintCommand(cwd, tail);
+  if (binary === 'make') return tail.length === 1 && (tail[0] === 'test' || tail[0] === 'check');
   return false;
+}
+
+const READ_ONLY_GIT_SUBCOMMANDS = new Set([
+  'status', 'diff', 'log', 'show', 'blame', 'rev-parse', 'ls-files', 'describe',
+  'shortlog', 'branch', 'tag', 'rev-list', 'merge-base', 'show-ref', 'for-each-ref',
+  'name-rev', 'check-ignore', 'version',
+]);
+
+const GIT_SAFE_BOOL_FLAGS = new Set([
+  '-s', '--short', '-b', '--branch', '--porcelain', '--ignored', '-u', '--untracked-files',
+  '--stat', '--numstat', '--shortstat', '--name-only', '--name-status', '--cached', '--staged',
+  '--summary', '--no-patch', '-p', '--patch', '--word-diff', '--oneline', '--graph', '--decorate',
+  '--all', '-a', '-r', '--remotes', '-v', '-vv', '--verbose', '-q', '--quiet', '--abbrev-commit',
+  '--no-merges', '--first-parent', '--follow', '--reverse', '--show-current', '-l', '--list',
+  '--tags', '--branches', '--abbrev-ref', '--show-toplevel', '--git-common-dir',
+  '--is-inside-work-tree', '--verify', '--count', '--left-right', '--ancestry-path',
+  '--no-color', '--color', '--no-ext-diff', '--no-textconv', '-w', '--ignore-all-space',
+  '--ignore-space-change', '--check', '--others', '--modified', '--deleted', '--exclude-standard',
+  '--full-name', '--always', '--dirty', '--long', '--exact-match', '--no-abbrev',
+]);
+
+const GIT_SAFE_VALUE_FLAGS = new Set([
+  '-n', '--max-count', '--skip', '--since', '--until', '--after', '--before', '--author',
+  '--grep', '--format', '--pretty', '--date', '--contains', '--no-contains', '--merged',
+  '--no-merged', '--points-at', '--sort', '--unified', '-U', '-u', '--untracked-files',
+  '--porcelain', '--color', '--abbrev', '-L', '--match',
+]);
+
+function readOnlyGitCommand(cwd: string, tail: string[]): boolean {
+  if (tail.length === 0) return false;
+  const parsed = parseGitSubcommand(tail);
+  if (parsed.isBlocked || !parsed.subcommand || parsed.configOverrides.length > 0) return false;
+  if (!READ_ONLY_GIT_SUBCOMMANDS.has(parsed.subcommand)) return false;
+  // Disallow global flags that leave cwd, point to another git dir, or run external helpers (-p is --paginate).
+  for (const flag of parsed.globalFlags) {
+    if (flag !== '--no-pager' && flag !== '-P') return false;
+  }
+  const subArgs = tail.slice(parsed.subcommandIndex + 1);
+  let afterDoubleDash = false;
+  for (let i = 0; i < subArgs.length; i += 1) {
+    const arg = subArgs[i]!;
+    if (arg === '--') { afterDoubleDash = true; continue; }
+    if (!afterDoubleDash && arg.startsWith('-')) {
+      if (GIT_SAFE_BOOL_FLAGS.has(arg)) continue;
+      if (/^-(?:[1-9]\d{0,3}|[nU]\d{1,3})$/.test(arg)) continue;
+      if (/^-u(?:no|normal|all)$/.test(arg)) continue;
+      const eq = arg.indexOf('=');
+      if (eq !== -1) {
+        const flag = arg.slice(0, eq);
+        const val = arg.slice(eq + 1);
+        if (!GIT_SAFE_VALUE_FLAGS.has(flag) || !val || val.length > 128 || isSensitivePath(val)) return false;
+        continue;
+      }
+      if (GIT_SAFE_VALUE_FLAGS.has(arg)) {
+        const val = subArgs[++i];
+        if (!val || val.length > 128 || isSensitivePath(val)) return false;
+        continue;
+      }
+      return false;
+    }
+    if (!afterDoubleDash && arg.includes(':')) {
+      const idxSpec = /^:(?:[0-3]:)?(.*)$/.exec(arg);
+      const pathPart = idxSpec ? idxSpec[1]! : arg.slice(arg.indexOf(':') + 1);
+      if (!pathPart || isAbsolute(pathPart) || pathPart.startsWith('\\') ||
+          isSensitivePath(pathPart) || !safePath(cwd, pathPart, true)) {
+        return false;
+      }
+      continue;
+    }
+    if (isSensitivePath(arg)) return false;
+    if (afterDoubleDash || arg.includes('/') || arg.includes('\\') || arg.startsWith('.')) {
+      if (!safePath(cwd, arg, true)) return false;
+    }
+  }
+  return true;
+}
+
+const SAFE_IDENT = /^[\w./:@-]{1,128}$/;
+
+function safeCargoCommand(cwd: string, tail: string[]): boolean {
+  const [sub, ...rest] = tail;
+  if (!sub || !['test', 'check', 'build', 'clippy', 'fmt'].includes(sub)) return false;
+  const noVal = new Set([
+    '--workspace', '--all-targets', '--all-features', '--no-default-features',
+    '--locked', '--offline', '--lib', '--bins', '--tests', '--benches',
+    '--quiet', '-q', '--verbose', '-v', '--release', '--check', '--no-run',
+    '--nocapture', '--no-fail-fast', '--',
+  ]);
+  const withVal = new Set(['-p', '--package', '--bin', '--test', '--example', '--features', '--manifest-path', '-j', '--jobs']);
+  let passthrough = false;
+  let fmtHasCheck = false;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]!;
+    if (arg === '--') { passthrough = true; continue; }
+    if (passthrough) {
+      if (arg === '--check') { fmtHasCheck = true; continue; }
+      if (['--nocapture', '--exact', '--ignored', '--include-ignored', '--list', '-D', 'warnings'].includes(arg)) continue;
+      if (arg === '--test-threads') {
+        const val = rest[++i];
+        if (!val || !/^(?:[1-9]|[1-5]\d|6[0-4])$/.test(val)) return false;
+        continue;
+      }
+      if (!arg.startsWith('-') && /^[\w:.-]{1,128}$/.test(arg)) continue;
+      return false;
+    }
+    if (arg === '--check') { fmtHasCheck = true; continue; }
+    if (noVal.has(arg)) continue;
+    const eq = arg.indexOf('=');
+    const flag = eq === -1 ? arg : arg.slice(0, eq);
+    if (withVal.has(flag)) {
+      const val = eq === -1 ? rest[++i] : arg.slice(eq + 1);
+      if (!val || !SAFE_IDENT.test(val)) return false;
+      if (flag === '--manifest-path' && !safeFile(cwd, val)) return false;
+      continue;
+    }
+    if (arg.startsWith('-')) return false;
+    if (!/^[\w:.-]{1,128}$/.test(arg)) return false;
+  }
+  return sub === 'fmt' ? fmtHasCheck : true;
+}
+
+function safeCmakeBuildCommand(cwd: string, tail: string[]): boolean {
+  if (tail[0] !== '--build' || tail.length < 2) return false;
+  if (!safePath(cwd, tail[1]!, true)) return false;
+  for (let i = 2; i < tail.length; i += 1) {
+    const arg = tail[i]!;
+    if (arg === '--target' || arg === '--config') {
+      const val = tail[++i];
+      if (!val || !/^[\w.-]{1,128}$/.test(val)) return false;
+      if (arg === '--target' && /^(?:install|uninstall|package)(?:\/|$)/i.test(val)) return false;
+      continue;
+    }
+    if (arg === '-j' || arg === '--parallel') {
+      const next = tail[i + 1];
+      if (next && /^(?:[1-9]|[1-5]\d|6[0-4])$/.test(next)) i += 1;
+      continue;
+    }
+    if (/^(?:-j|--parallel=)(?:[1-9]|[1-5]\d|6[0-4])$/.test(arg)) continue;
+    return false;
+  }
+  return true;
+}
+
+function safeCtestCommand(cwd: string, tail: string[]): boolean {
+  for (let i = 0; i < tail.length; i += 1) {
+    const arg = tail[i]!;
+    if (['--output-on-failure', '-V', '--verbose', '-Q', '--quiet', '--rerun-failed'].includes(arg)) continue;
+    if (arg === '--test-dir') {
+      const val = tail[++i];
+      if (!val || !safePath(cwd, val, true)) return false;
+      continue;
+    }
+    if (arg.startsWith('--test-dir=')) {
+      if (!safePath(cwd, arg.slice('--test-dir='.length), true)) return false;
+      continue;
+    }
+    if (arg === '-R' || arg === '-E' || arg === '-C') {
+      const val = tail[++i];
+      if (!val || !/^[\w .:-]{1,128}$/.test(val)) return false;
+      continue;
+    }
+    if (arg === '-j' || arg === '--parallel') {
+      const val = tail[++i];
+      if (!val || !/^(?:[1-9]|[1-5]\d|6[0-4])$/.test(val)) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function safePytestCommand(cwd: string, tail: string[]): boolean {
+  for (let i = 0; i < tail.length; i += 1) {
+    const arg = tail[i]!;
+    if (['-q', '-v', '-vv', '-x', '-s', '--no-header', '--quiet', '--verbose'].includes(arg)) continue;
+    if (/^--tb=(?:short|line|no|auto|native)$/.test(arg)) continue;
+    if (/^--maxfail=(?:[1-9]\d?)$/.test(arg)) continue;
+    if (arg === '-k') {
+      const val = tail[++i];
+      if (!val || !/^[\w .:-]{1,128}$/.test(val)) return false;
+      continue;
+    }
+    if (arg.startsWith('-')) return false;
+    const filePart = arg.split('::', 1)[0]!;
+    if (!filePart || !safePath(cwd, filePart, true)) return false;
+  }
+  return true;
+}
+
+function safeGoCommand(cwd: string, tail: string[]): boolean {
+  const [sub, ...rest] = tail;
+  if (sub !== 'test' && sub !== 'vet') return false;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]!;
+    if (['-v', '-race', '-short', '-failfast'].includes(arg)) continue;
+    if (/^-count=(?:[1-9]|10)$/.test(arg) || /^-timeout=\d{1,3}[sm]$/.test(arg)) continue;
+    if (arg === '-run' || arg === '-timeout' || arg === '-count') {
+      const val = rest[++i];
+      if (!val || !/^[\w./:^$|-]{1,128}$/.test(val)) return false;
+      continue;
+    }
+    if (arg.startsWith('-')) return false;
+    if (arg === './...' || arg === '.') continue;
+    const cleaned = arg.endsWith('/...') ? arg.slice(0, -4) : arg;
+    if (!cleaned || !safePath(cwd, cleaned, true)) return false;
+  }
+  return true;
+}
+
+function safeTscCommand(cwd: string, tail: string[]): boolean {
+  let hasNoEmit = false;
+  for (let i = 0; i < tail.length; i += 1) {
+    const arg = tail[i]!;
+    if (arg === '--noEmit') { hasNoEmit = true; continue; }
+    if (['--pretty', '--skipLibCheck', '--incremental'].includes(arg)) continue;
+    if (arg === '-p' || arg === '--project') {
+      const val = tail[++i];
+      if (!val || !safePath(cwd, val, true)) return false;
+      continue;
+    }
+    return false;
+  }
+  return hasNoEmit;
+}
+
+function safeShellcheckCommand(cwd: string, tail: string[]): boolean {
+  let files = 0;
+  for (let i = 0; i < tail.length; i += 1) {
+    const arg = tail[i]!;
+
+    if (arg === '-s' || arg === '--shell') {
+      const val = tail[++i];
+      if (!val || !['sh', 'bash', 'dash', 'ksh'].includes(val)) return false;
+      continue;
+    }
+    if (arg === '-S' || arg === '--severity') {
+      const val = tail[++i];
+      if (!val || !['error', 'warning', 'info', 'style'].includes(val)) return false;
+      continue;
+    }
+    if (arg === '-f' || arg === '--format') {
+      const val = tail[++i];
+      if (!val || !['tty', 'gcc', 'json', 'quiet'].includes(val)) return false;
+      continue;
+    }
+    if (arg.startsWith('-')) return false;
+    if (!safeFile(cwd, arg)) return false;
+    files += 1;
+  }
+  return files > 0 && files <= 16;
+}
+
+function safeRuffCommand(cwd: string, tail: string[]): boolean {
+  const [sub, ...rest] = tail;
+  if (sub === 'check') {
+    for (const arg of rest) {
+      if (['--no-fix', '--quiet', '-q', '--statistics'].includes(arg)) continue;
+      if (arg.startsWith('-') || !safePath(cwd, arg, true)) return false;
+    }
+    return true;
+  }
+  if (sub === 'format') {
+    let hasCheck = false;
+    for (const arg of rest) {
+      if (arg === '--check' || arg === '--diff') { hasCheck = true; continue; }
+      if (arg.startsWith('-') || !safePath(cwd, arg, true)) return false;
+    }
+    return hasCheck;
+  }
+  return false;
+}
+
+function safeEslintCommand(cwd: string, tail: string[]): boolean {
+  let targets = 0;
+  for (const arg of tail) {
+    if (arg === '--quiet' || /^--max-warnings=(?:\d{1,3})$/.test(arg)) continue;
+    if (arg.startsWith('-') || !safePath(cwd, arg, true)) return false;
+    targets += 1;
+  }
+  return targets > 0 && targets <= 16;
 }
 
 // Only expose single, recognizable commands. A substring denylist cannot

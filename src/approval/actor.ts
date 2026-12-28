@@ -45,7 +45,7 @@ const continuation = z.object({
 const schemas = { harness_permissions: operation, harness_switch: switchRequest, harness_continue: continuation };
 type ActorTool = keyof typeof schemas;
 
-const lifetimeMs = 5_000;
+const lifetimeMs = 30_000;
 const proofFile = /^[0-9a-f]{64}(?:\.[0-9a-f-]{36})?$/;
 
 function digest(tool: ActorTool, request: object): string {

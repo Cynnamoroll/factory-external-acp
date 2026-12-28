@@ -1,8 +1,10 @@
 import type { PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessEvent, HarnessRunResult, HarnessToolCall } from '../adapters/types.js';
 import {
+  classifyToolKind,
   isPermissionDenialReason,
   permissionDenialDetailOf,
+  safeCheckLabel,
   type PermissionDenialDetail,
   type PermissionDenialReason,
   type RunSignal,
@@ -14,13 +16,40 @@ function checkName(rawInput: unknown): string | undefined {
   const raw = rawInput as Record<string, unknown> | undefined;
   const command = raw?.CommandLine ?? raw?.command ?? raw?.command_line;
   if (typeof command !== 'string') return;
-  return /^((?:npm|pnpm|yarn) (?:run )?(?:test|build|lint|typecheck)|node --test)(?: [\w./-]+)*$/.exec(command)?.[1];
+  return safeCheckLabel(command);
+}
+
+function normalizeToolKind(
+  provider: string,
+  u: Extract<SessionUpdate, { sessionUpdate: 'tool_call' | 'tool_call_update' }>,
+): string | undefined {
+  if (u.kind && u.kind !== 'other') return u.kind;
+  if (provider === 'grok') {
+    const xai = u._meta?.['x.ai/tool'] as Record<string, unknown> | undefined;
+    if (xai && typeof xai === 'object') {
+      if (typeof xai.kind === 'string' && xai.kind && xai.kind !== 'other') return xai.kind;
+      if (typeof xai.name === 'string') {
+        const fromName = classifyToolKind(xai.name);
+        if (fromName) return fromName;
+      }
+      if (typeof xai.label === 'string') {
+        const fromLabel = classifyToolKind(xai.label);
+        if (fromLabel) return fromLabel;
+      }
+    }
+    if (typeof u.title === 'string') {
+      const fromTitle = classifyToolKind(u.title);
+      if (fromTitle) return fromTitle;
+    }
+  }
+  return u.kind ?? undefined;
 }
 
 export class TurnEvents {
   private tools = new Map<string, HarnessToolCall>();
   private denied = new Set<string>();
   private readonly signals = new Set<RunSignal>();
+  private lastSettledToolStatus?: 'done' | 'error';
   readonly result: HarnessRunResult;
 
   constructor(provider: string, private readonly onEvent?: (event: HarnessEvent) => void) {
@@ -76,17 +105,24 @@ export class TurnEvents {
       this.signal('provider_refused');
     }
     let tool = this.tools.get(u.toolCallId);
-    const command = (u.kind ?? tool?.name) === 'execute' ? checkName(u.rawInput) : undefined;
+    const resolvedKind = normalizeToolKind(this.result.provider, u);
+    const effectiveKind = resolvedKind && resolvedKind !== 'other'
+      ? resolvedKind
+      : (tool?.name ?? resolvedKind ?? 'tool');
+    const command = effectiveKind === 'execute' ? checkName(u.rawInput) : undefined;
     if (!tool) {
-      tool = { name: u.kind ?? 'tool', status: 'active', stepIndex: this.tools.size };
+      tool = { name: effectiveKind, status: 'active', stepIndex: this.tools.size };
       if (command) tool.parameters = { command };
       this.tools.set(u.toolCallId, tool);
       this.result.toolCalls.push(tool);
       this.emit({ type: 'tool_start', toolName: tool.name, stepIndex: tool.stepIndex, parameters: tool.parameters });
+    } else if ((tool.name === 'other' || tool.name === 'tool') && resolvedKind && resolvedKind !== 'other') {
+      tool.name = resolvedKind;
     }
     if (command) tool.parameters = { command };
     if (tool.status !== 'active' || (u.status !== 'completed' && u.status !== 'failed')) return;
     tool.status = u.status === 'completed' && !this.denied.has(u.toolCallId) ? 'done' : 'error';
+    this.lastSettledToolStatus = tool.status;
     if (tool.status === 'error') tool.error = { message: 'ACP tool failed or was denied.' };
     if (u.status === 'failed' && !this.denied.has(u.toolCallId)) this.signal('tool_failed');
     this.emit({ type: 'tool_end', toolName: tool.name, stepIndex: tool.stepIndex, error: tool.error, parameters: tool.parameters });
@@ -116,7 +152,11 @@ export class TurnEvents {
       if (stopReason === 'refusal') this.signal('provider_refused');
       r.status = progress ? 'partial' : 'denied';
       r.error = 'An action was denied. Review changes and request a scoped follow-up if needed.';
-    } else if (stopReason !== 'end_turn' || r.toolCalls.some(t => t.status !== 'done')) {
+    } else if (
+      stopReason !== 'end_turn' ||
+      r.toolCalls.some(t => t.status === 'active') ||
+      this.lastSettledToolStatus === 'error'
+    ) {
       r.status = progress ? 'partial' : 'error';
       r.error = 'The ACP turn or a tool did not complete. Review partial work.';
     } else {

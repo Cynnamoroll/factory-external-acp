@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { GitPostRunAudit } from '../git-guard/audit.js';
+import { collectDiffStat, type GitPostRunAudit } from '../git-guard/audit.js';
 
 const git = promisify(execFile);
 
@@ -46,6 +46,10 @@ export async function summarizeChanges(
   }
   const paths = new Set([...before.keys(), ...after.keys()]);
   audit.changedFiles = [...paths].filter((path) => before.get(path) !== after.get(path)).sort();
-  if (before.size) audit.diffStat = '';
+  if (before.size) {
+    audit.diffStat = audit.repoRoot && audit.changedFiles.length > 0
+      ? await collectDiffStat(audit.repoRoot, audit.changedFiles)
+      : '';
+  }
   return true;
 }

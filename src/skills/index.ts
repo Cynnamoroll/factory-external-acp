@@ -1,6 +1,6 @@
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 
 export const SKILL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 export const MAX_SKILL_BODY_BYTES = 16_384;
@@ -25,6 +25,7 @@ export interface ResolveTurnSkillsOptions {
   cwd: string;
   requestedSkills?: readonly string[];
   isContinuation: boolean;
+  reinjectDefaults?: boolean;
   factoryHome?: string;
 }
 
@@ -104,29 +105,89 @@ export function parseSkillMarkdown(raw: string, fallbackName: string): {
   return { name, description, acpDefault, disableModelInvocation, body: bodySource.trim() };
 }
 
-function extractInstallPaths(parsed: unknown): string[] {
-  const out: string[] = [];
-  const visit = (node: unknown) => {
+interface PluginInstallEntry {
+  ids: string[];
+  installPath: string;
+}
+
+function extractPluginEntries(parsed: unknown, fallbackId: string): PluginInstallEntry[] {
+  const out: PluginInstallEntry[] = [];
+  const visit = (node: unknown, inheritedIds: string[]) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
-      for (const item of node) visit(item);
+      for (const item of node) visit(item, inheritedIds);
       return;
     }
     const obj = node as Record<string, unknown>;
+    const ids = [...inheritedIds];
+    if (typeof obj.pluginId === 'string' && obj.pluginId.trim()) ids.push(obj.pluginId.trim());
+    if (typeof obj.name === 'string' && obj.name.trim()) ids.push(obj.name.trim());
     if (typeof obj.installPath === 'string') {
-      out.push(obj.installPath);
+      out.push({ ids, installPath: obj.installPath });
       return;
     }
     if (obj.entry && typeof obj.entry === 'object') {
-      visit(obj.entry);
+      visit(obj.entry, ids);
     }
     if (obj.plugins && typeof obj.plugins === 'object' && !Array.isArray(obj.plugins)) {
       const record = obj.plugins as Record<string, unknown>;
-      for (const key of Object.keys(record).sort()) visit(record[key]);
+      for (const key of Object.keys(record).sort()) {
+        visit(record[key], [...ids, key]);
+      }
     }
   };
-  visit(parsed);
+  visit(parsed, fallbackId ? [fallbackId] : []);
   return out;
+}
+
+async function readEnabledPlugins(factoryHome: string): Promise<Record<string, boolean> | null> {
+  const homeReal = await safeRealpath(factoryHome);
+  if (!homeReal) return null;
+  const settingsReal = await safeRealpath(join(homeReal, 'settings.json'));
+  if (!settingsReal || !isContained(homeReal, settingsReal)) return null;
+  try {
+    const parsed = JSON.parse(await readFile(settingsReal, 'utf8')) as Record<string, unknown>;
+    const raw = parsed?.enabledPlugins;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value === 'boolean') out[key] = value;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function isPluginDisabled(ids: readonly string[], enabledPlugins: Record<string, boolean> | null): boolean {
+  if (!enabledPlugins) return false;
+  return ids.some((id) => enabledPlugins[id] === false);
+}
+
+const PROJECT_SKILL_SUBDIRS = [
+  ['.factory', 'skills'],
+  ['.agents', 'skills'],
+  ['.claude', 'skills'],
+] as const;
+
+async function collectProjectRoots(cwd: string): Promise<string[]> {
+  const start = await safeRealpath(cwd);
+  if (!start) return [];
+  const chain: string[] = [];
+  let current = start;
+  for (let depth = 0; depth < 32; depth += 1) {
+    chain.push(current);
+    try {
+      await lstat(join(current, '.git'));
+      return chain;
+    } catch {
+      // keep walking up until git root
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return [start];
 }
 
 async function scanSkillsDir(
@@ -208,6 +269,8 @@ async function collectPluginSkillDirs(factoryHome: string): Promise<string[]> {
   const installedDir = await safeRealpath(join(pluginsRoot, 'installed_plugins'));
   if (!installedDir || !isContained(pluginsRoot, installedDir)) return [];
 
+  const enabledPlugins = await readEnabledPlugins(factoryHome);
+
   let files: string[];
   try {
     files = (await readdir(installedDir))
@@ -230,7 +293,9 @@ async function collectPluginSkillDirs(factoryHome: string): Promise<string[]> {
       continue;
     }
 
-    for (const installPath of extractInstallPaths(parsed)) {
+    const fallbackId = file.slice(0, -'.json'.length);
+    for (const { ids, installPath } of extractPluginEntries(parsed, fallbackId)) {
+      if (isPluginDisabled(ids, enabledPlugins)) continue;
       if (!isAbsolute(installPath)) continue;
       const installReal = await safeRealpath(installPath);
       if (!installReal || !isContained(pluginsRoot, installReal) || seen.has(installReal)) continue;
@@ -247,7 +312,11 @@ export async function discoverInstalledSkills(options: {
 }): Promise<Map<string, DiscoveredSkill>> {
   const discovered = new Map<string, DiscoveredSkill>();
   if (isAbsolute(options.cwd)) {
-    await scanSkillsDir(join(options.cwd, '.factory', 'skills'), 'project', discovered);
+    for (const root of await collectProjectRoots(options.cwd)) {
+      for (const segments of PROJECT_SKILL_SUBDIRS) {
+        await scanSkillsDir(join(root, ...segments), 'project', discovered);
+      }
+    }
   }
   const factoryHome = resolveFactoryHome(options.factoryHome);
   if (factoryHome) {
@@ -271,10 +340,29 @@ export function formatSkillsBlock(
   return `${header}\n\n${sections.join('\n\n')}`;
 }
 
+function appendDefaultSkills(
+  discovered: Map<string, DiscoveredSkill>,
+  selected: DiscoveredSkill[],
+  totalBytes: number,
+): void {
+  const chosen = new Set(selected.map((s) => s.name));
+  const candidates = [...discovered.values()]
+    .filter((s) => s.acpDefault && !s.disableModelInvocation && !s.oversized && !chosen.has(s.name))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const skill of candidates) {
+    if (selected.length >= MAX_SKILLS_PER_TURN) break;
+    if (totalBytes + skill.bodyBytes > MAX_TOTAL_SKILL_BYTES) continue;
+    selected.push(skill);
+    totalBytes += skill.bodyBytes;
+  }
+}
+
 export async function resolveTurnSkills(
   options: ResolveTurnSkillsOptions,
 ): Promise<ResolvedTurnSkills> {
-  const { cwd, requestedSkills, isContinuation, factoryHome } = options;
+  const { cwd, requestedSkills, isContinuation, reinjectDefaults = false, factoryHome } = options;
+  const includeDefaults = !isContinuation || reinjectDefaults;
 
   if (requestedSkills !== undefined) {
     if (requestedSkills.length === 0) return { appliedSkills: [] };
@@ -321,29 +409,23 @@ export async function resolveTurnSkills(
       selected.push(skill);
     }
 
+    if (includeDefaults) {
+      appendDefaultSkills(discovered, selected, totalBytes);
+    }
+
     return {
       appliedSkills: selected.map((s) => s.name),
       block: formatSkillsBlock(selected),
     };
   }
 
-  if (isContinuation) {
+  if (!includeDefaults) {
     return { appliedSkills: [] };
   }
 
   const discovered = await discoverInstalledSkills({ cwd, factoryHome });
-  const candidates = [...discovered.values()]
-    .filter((s) => s.acpDefault && !s.disableModelInvocation && !s.oversized)
-    .sort((a, b) => a.name.localeCompare(b.name));
-
   const selected: DiscoveredSkill[] = [];
-  let totalBytes = 0;
-  for (const skill of candidates) {
-    if (selected.length >= MAX_SKILLS_PER_TURN) break;
-    if (totalBytes + skill.bodyBytes > MAX_TOTAL_SKILL_BYTES) continue;
-    selected.push(skill);
-    totalBytes += skill.bodyBytes;
-  }
+  appendDefaultSkills(discovered, selected, 0);
 
   return {
     appliedSkills: selected.map((s) => s.name),

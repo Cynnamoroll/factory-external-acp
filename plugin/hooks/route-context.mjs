@@ -4124,7 +4124,7 @@ var continuation = external_exports.object({
   agentSessionId: bindingId
 }).strip();
 var schemas = { harness_permissions: operation, harness_switch: switchRequest, harness_continue: continuation };
-var lifetimeMs = 5e3;
+var lifetimeMs = 3e4;
 var proofFile = /^[0-9a-f]{64}(?:\.[0-9a-f-]{36})?$/;
 function digest(tool, request) {
   return createHash("sha256").update(`${tool}\0`).update(JSON.stringify(request)).digest("hex");

@@ -1,22 +1,38 @@
+import { classifyToolKind, safeCheckLabel } from '../acp/diagnostics.js';
 import type { HarnessEvent, HarnessToolCall } from '../adapters/types.js';
 import type { GitPostRunAudit } from '../git-guard/audit.js';
 
-export function gitChange(audit: Pick<GitPostRunAudit, 'headChanged' | 'branchBefore' | 'branchAfter'>): string {
+export function gitChange(
+  audit: Pick<GitPostRunAudit, 'headChanged' | 'branchBefore' | 'branchAfter' | 'refsChanged'>,
+): string {
   if (audit.branchBefore !== audit.branchAfter) {
     return audit.headChanged ? 'HEAD and branch changed' : 'branch changed (HEAD unchanged)';
   }
-  return audit.headChanged ? 'HEAD changed' : 'HEAD unchanged';
+  if (audit.headChanged) return 'HEAD changed';
+  if (audit.refsChanged) return 'refs changed (HEAD unchanged)';
+  return 'HEAD unchanged';
+}
+
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|AIza[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b/g, '[REDACTED]')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+@/gi, '$1[REDACTED]@')
+    .replace(/((?:^|[\W_])(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|secret|password)['"]?\s*[=:]\s*)['"]?[^\s'",}]+['"]?/gi, '$1[REDACTED]');
 }
 
 export function activity(name: string, parameters?: Record<string, unknown>): string {
   const command = parameters?.command ?? parameters?.CommandLine;
   if (typeof command === 'string') {
-    const match = /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|build|lint|typecheck)|node --test|pytest|go test|cargo (?:test|check|build))(?=\s|$)/.exec(command.trim());
-    if (match) return match[0];
+    const label = safeCheckLabel(command);
+    if (label) return label;
   }
-  if (/^(?:read|view|list|search|find|grep|inspect)\b/i.test(name.replaceAll('_', ' '))) return 'Inspect files';
-  if (/^(?:edit|write|replace|patch|create|delete|move|update)\b/i.test(name.replaceAll('_', ' '))) return 'Edit files';
-  if (/^(?:execute|bash|command|run|shell|terminal)\b/i.test(name.replaceAll('_', ' '))) return 'Run command';
+  const kind = classifyToolKind(name);
+  if (kind === 'read') return 'Inspect files';
+  if (kind === 'edit') return 'Edit files';
+  if (kind === 'execute') return 'Run command';
   return 'Tool action';
 }
 

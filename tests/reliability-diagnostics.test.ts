@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { TurnEvents } from '../src/acp/events.js';
+import { vettedEnv } from '../src/adapters/worker-env.js';
 import { ApprovalPolicy } from '../src/approval/index.js';
 import { decideReview, inspectReview, publishReview } from '../src/approval/broker.js';
 import { createDefaultRegistry } from '../src/adapters/registry.js';
@@ -116,6 +117,31 @@ test('provider refusal, cancellation, access and tool failures are not plugin de
     title: 'Synthetic', status: 'failed' });
   assert.deepEqual(tool.finish(Date.now()).signals, ['tool_failed']);
   assert.deepEqual(tool.result.deniedActions, []);
+});
+
+test('recovered earlier tool failures complete as success on end_turn while keeping tool_failed signal', () => {
+  const recovered = new TurnEvents(provider);
+  recovered.update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'grep', status: 'failed' });
+  recovered.update({ sessionUpdate: 'tool_call', toolCallId: 't2', kind: 'edit', title: 'edit', status: 'completed' });
+  recovered.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } });
+  recovered.complete({ stopReason: 'end_turn' });
+  const ok = recovered.finish(Date.now());
+  assert.equal(ok.status, 'success');
+  assert.equal(ok.error, undefined);
+  assert.deepEqual(ok.signals, ['tool_failed']);
+
+  const unrecovered = new TurnEvents(provider);
+  unrecovered.update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'check', status: 'completed' });
+  unrecovered.update({ sessionUpdate: 'tool_call', toolCallId: 't2', kind: 'execute', title: 'test', status: 'failed' });
+  unrecovered.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Still failing.' } });
+  unrecovered.complete({ stopReason: 'end_turn' });
+  assert.equal(unrecovered.finish(Date.now()).status, 'partial');
+
+  const unfinished = new TurnEvents(provider);
+  unfinished.update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'hung', status: 'in_progress' });
+  unfinished.update({ sessionUpdate: 'tool_call', toolCallId: 't2', kind: 'edit', title: 'edit', status: 'completed' });
+  unfinished.complete({ stopReason: 'end_turn' });
+  assert.equal(unfinished.finish(Date.now()).status, 'partial');
 });
 
 test('Codex bridge denials retain no-escalation without offering review or tool-failure blame', () => {
@@ -240,4 +266,86 @@ test('MCP polling, terminal reply and saved status expose only fixed diagnostic 
   assert.deepEqual(saved.run.runSignals, polling.runSignals);
   assert.deepEqual(saved.run.deniedActions, [{ action: 'Denied action', reason: 'review_disabled' }]);
   assert.doesNotMatch(JSON.stringify({ polling, terminal, saved }), /PRIVATE_TOOL/);
+});
+
+test('Grok vettedEnv preserves safe toolchain env vars and excludes NODE_OPTIONS', () => {
+  const prev = {
+    CARGO_HOME: process.env.CARGO_HOME,
+    RUSTUP_HOME: process.env.RUSTUP_HOME,
+    GOPATH: process.env.GOPATH,
+    VIRTUAL_ENV: process.env.VIRTUAL_ENV,
+    PNPM_HOME: process.env.PNPM_HOME,
+    PKG_CONFIG_PATH: process.env.PKG_CONFIG_PATH,
+    TMPDIR: process.env.TMPDIR,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+    NODE_OPTIONS: process.env.NODE_OPTIONS,
+    AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+  };
+  try {
+    process.env.CARGO_HOME = '/tmp/cargo-home';
+    process.env.RUSTUP_HOME = '/tmp/rustup-home';
+    process.env.GOPATH = '/tmp/gopath';
+    process.env.VIRTUAL_ENV = '/tmp/venv';
+    process.env.PNPM_HOME = '/tmp/pnpm-home';
+    process.env.PKG_CONFIG_PATH = '/tmp/pkgconfig';
+    process.env.TMPDIR = '/tmp/custom-tmp';
+    process.env.XDG_CONFIG_HOME = '/tmp/xdg-config';
+    process.env.XDG_CACHE_HOME = '/tmp/xdg-cache';
+    process.env.NODE_OPTIONS = '--require /tmp/evil.js';
+    process.env.AWS_SECRET_ACCESS_KEY = 'super-secret-key';
+
+    const env = vettedEnv('grok', '/tmp', { PATH: '/usr/bin', FOO_SECRET: 'nope' });
+    assert.equal(env.CARGO_HOME, '/tmp/cargo-home');
+    assert.equal(env.RUSTUP_HOME, '/tmp/rustup-home');
+    assert.equal(env.GOPATH, '/tmp/gopath');
+    assert.equal(env.VIRTUAL_ENV, '/tmp/venv');
+    assert.equal(env.PNPM_HOME, '/tmp/pnpm-home');
+    assert.equal(env.PKG_CONFIG_PATH, '/tmp/pkgconfig');
+    assert.equal(env.TMPDIR, '/tmp/custom-tmp');
+    assert.equal(env.XDG_CONFIG_HOME, '/tmp/xdg-config');
+    assert.equal(env.XDG_CACHE_HOME, '/tmp/xdg-cache');
+    assert.equal(env.NODE_OPTIONS, undefined);
+    assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined);
+    assert.equal(env.FOO_SECRET, undefined);
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('Grok TurnEvents normalizes generic tool_call names from x.ai/tool metadata and title', () => {
+  const emitted: Array<{ type: string; toolName?: string; parameters?: Record<string, unknown> }> = [];
+  const events = new TurnEvents('grok', (e) => {
+    emitted.push(e as { type: string; toolName?: string; parameters?: Record<string, unknown> });
+  });
+
+  events.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'c1',
+    title: 'Read File',
+    kind: 'other',
+    _meta: { 'x.ai/tool': { name: 'read_file', kind: 'other' } },
+  } as never);
+  events.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'c2',
+    title: 'Str Replace',
+    kind: 'other',
+    _meta: { 'x.ai/tool': { name: 'str_replace_editor' } },
+  } as never);
+  events.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'c3',
+    title: 'Run Command',
+    kind: 'other',
+    rawInput: { command: 'cargo test --workspace' },
+    _meta: { 'x.ai/tool': { name: 'run_terminal_command', kind: 'execute' } },
+  } as never);
+
+  assert.deepEqual(events.result.toolCalls.map((t) => t.name), ['read', 'edit', 'execute']);
+  assert.deepEqual(events.result.toolCalls[2]?.parameters, { command: 'cargo test' });
+  assert.deepEqual(emitted.filter((e) => e.type === 'tool_start').map((e) => e.toolName), ['read', 'edit', 'execute']);
 });
