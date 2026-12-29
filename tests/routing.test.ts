@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +28,7 @@ const owner = 'owner-session';
 const space = 'private-space';
 const wrapper = 'wrapper-session';
 const task = 'TASK-1';
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const scope = { orchestratorSessionId: owner, workstreamSpaceId: space };
 const neon = { provider: 'antigravity', agentLabel: '[Antigravity]', model: 'gemini-4-neon', effort: 'high' } as const;
 const grok = { provider: 'grok', agentLabel: '[Grok]', model: 'grok-4.7' } as const;
@@ -43,7 +44,6 @@ function catalogs() {
   agy[2]!.displayName = 'Orchestrator Neon';
   const sdk = rows('claude', [claude.model, 'claude-example']);
   sdk[0]!.supportedEfforts = ['low', 'high'];
-  sdk[0]!.defaultEffort = 'low';
   return [
     { provider: 'antigravity', agentLabel: neon.agentLabel, models: agy },
     { provider: 'grok', agentLabel: grok.agentLabel, models: rows('grok', ['grok-4.7', 'grok-4.6', 'grok-4.5']) },
@@ -110,7 +110,7 @@ it('ignores and clears stale codex routes while preserving run and switch histor
   const assignmentFile = join(root, (await readdir(root, { recursive: true }))
     .find(path => path.endsWith('.json') && !path.endsWith('default.json'))!);
   await writeFile(assignmentFile, JSON.stringify({ routeId: handoff, route: stale }), { mode: 0o600 });
-  assert.equal(await store.hasAssignment(task), false);
+  assert.equal(await store.hasAssignment(task), true);
   await assert.rejects(store.claim(task, handoff, stale), /stale or mismatched/);
   await writeFile(assignmentFile, JSON.stringify({ routeId: handoff, defaultId: randomUUID(),
     route: { provider: stale.provider, agentLabel: stale.agentLabel } }), { mode: 0o600 });
@@ -155,7 +155,7 @@ it('ignores and clears stale codex routes while preserving run and switch histor
   ] as const) {
     assert.equal((await current.call(tool, { ...args, provider: stale.provider })).error, unavailable);
   }
-  assert.equal((await current.route('set', stale)).status, 'invalid');
+  assert.equal((await current.route('set', { provider: stale.provider, model: stale.model })).status, 'invalid');
   let stderr = '';
   const code = await runCli(['run', '--cwd', root, '--provider', stale.provider, 'Never sent'], {
     stdout: () => {}, stderr: text => { stderr += text; },
@@ -164,7 +164,39 @@ it('ignores and clears stale codex routes while preserving run and switch histor
   assert.equal(code, 1);
   assert.ok(stderr.includes(unavailable));
   assert.deepEqual(current.calls, []);
+
+  current.link(owner);
+  const parent = await current.connect(owner);
+  const issued = await new RouteStore(current.env.FBE_ROUTE_DATA!, owner, space).issue(task, neon);
+  const assigned = join(current.env.FBE_ROUTE_DATA!, 'routes', sha256(owner), sha256(space), `${sha256(task)}.json`);
+  await writeFile(assigned, JSON.stringify({ routeId: issued, route: stale }), { mode: 0o600 });
+  const implicit = { cwd: root, prompt: 'Never sent', workstreamSpaceId: space, workstreamTaskId: task,
+    agentSessionId: owner };
+  for (const args of [implicit, { ...implicit, provider: 'antigravity' }]) {
+    assert.match((await parent.call('harness_run', args)).error, /fresh task handoff/);
+  }
+  assert.deepEqual(current.calls, []);
+  const bound = await current.route('resolve', { model: 'neon high', workstreamTaskId: task });
+  const rerouted = await parent.call('harness_run', { ...current.request, agentSessionId: owner, handoff: bound.handoff });
+  assert.equal(rerouted.error, undefined);
+  assert.deepEqual((current.calls as HarnessRunOptions[]).map(call => call.model), [neon.model]);
 });
+
+it('fails closed on unrelated invalid providers in saved routes', async t => {
+  const root = await temp(t);
+  const store = new RouteStore(root, owner, space);
+  await store.set(neon);
+  const handoff = await store.issue(task, neon);
+  const scoped = join(root, 'routes', sha256(owner), sha256(space));
+  const unknown = { provider: 'grko', agentLabel: '[Grko]', model: 'grok-4.7' };
+  await writeFile(join(scoped, 'default.json'), JSON.stringify({ routeId: randomUUID(), route: unknown }), { mode: 0o600 });
+  await assert.rejects(store.current(), /storage/);
+  await assert.rejects(readSessionRoute(owner, root), /storage/);
+  await writeFile(join(scoped, `${sha256(task)}.json`), JSON.stringify({ routeId: handoff, route: unknown }), { mode: 0o600 });
+  await assert.rejects(store.hasAssignment(task), /storage/);
+  await assert.rejects(store.claim(task, handoff, unknown), /storage/);
+});
+
 it('keeps preferences private, isolated, atomic and persistent across processes', async t => {
   const root = await temp(t);
   const store = new RouteStore(root, owner, space);
@@ -243,7 +275,7 @@ async function fixture(t: TestContext, requestPermission = false) {
   const env: NodeJS.ProcessEnv = { FBE_ROUTE_DATA: join(root, 'plugin') };
   await mkdir(env.FBE_ROUTE_DATA!, { mode: 0o700 });
   const runStore = new RunStore({ baseDir: join(root, 'runs') });
-  const registry = createDefaultRegistry(undefined, undefined, {});
+  const registry = createDefaultRegistry(undefined, undefined, undefined, {});
   const available = new Set(['agy', 'grok', 'claude']);
   const queries: string[] = [];
   const models = catalogs();
@@ -1325,7 +1357,6 @@ it('resolves on demand only; one-off, ambiguity, provider failure and stale cata
   assert.deepEqual(queries, []);
   const { models: visible } = await call('harness_models', { provider: 'claude' });
   assert.deepEqual(visible[0].supportedEfforts, ['low', 'high']);
-  assert.equal(visible[0].defaultEffort, 'low');
   assert.equal(visible[0].raw, undefined);
   assert.deepEqual(queries.splice(0), ['claude']);
   models[1]!.models[0]!.displayName = 'Shared Display';

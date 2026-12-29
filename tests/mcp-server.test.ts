@@ -107,8 +107,6 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
         agentLabel: string;
         status: string;
         acpBridge?: string;
-        approvalPolicy?: string;
-        permissionNotice?: string;
       }>;
       assert.ok(
         providers.some(
@@ -479,7 +477,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       );
       const doctorJson = JSON.parse(doctorExec.stdout) as {
         version: string;
-        providers: Array<{ provider: string; approvalPolicy?: string }>;
+        providers: Array<{ provider: string }>;
         binaries: { git: string | null };
       };
       assert.equal(doctorJson.version, '0.5.5');

@@ -30399,14 +30399,14 @@ import { lstat as lstat2, mkdir as mkdir2, readFile as readFile2, readdir as rea
 import { isAbsolute as isAbsolute8, join as join9, resolve as resolve7 } from "node:path";
 var snapshot = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var retiredRoute = routeSchema.innerType().extend({
-  provider: external_exports.string().refine((value) => !providerId.safeParse(value).success),
-  agentLabel: external_exports.string().regex(/^\[[^\]]+\]$/)
-}).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model));
+  provider: external_exports.literal("codex"),
+  agentLabel: external_exports.literal("[Codex]")
+}).strict().refine((route) => !route.effort || !!route.model);
 var retiredSnapshot = snapshot.extend({ route: retiredRoute });
 var selection = snapshot.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
 var storedSelection = selection.or(retiredSnapshot.refine((value) => !!value.route.model).transform(() => null));
-var storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model).transform(() => null));
+var storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model).transform(() => "retired"));
 var approvalMode = external_exports.enum(["orchestrator", "human"]);
 var policy = external_exports.object({ mode: approvalMode, revision: external_exports.string().uuid() }).strict();
 var hash = (text2) => createHash3("sha256").update(text2).digest("hex");
@@ -30499,12 +30499,12 @@ var RouteStore = class {
     if (!dir) throw storageError();
     const path2 = join9(dir, `${hash(taskId)}.json`);
     const info = await load(path2, storedAssignment);
-    if (!info || info.routeId !== routeId || info.route.provider !== request.provider || info.route.model !== request.model || info.route.effort !== request.effort) {
+    if (!info || info === "retired" || info.routeId !== routeId || info.route.provider !== request.provider || info.route.model !== request.model || info.route.effort !== request.effort) {
       throw new RouteError("Missing, stale or mismatched task handoff. Ask the orchestrator to resolve it again.");
     }
     await writeFile3(`${path2}.${routeId}.used`, "", { flag: "wx", mode: 384 });
     const latest = await load(path2, storedAssignment);
-    if (latest?.routeId !== routeId || info.defaultId && (await this.current())?.routeId !== info.defaultId) {
+    if (latest === "retired" || latest?.routeId !== routeId || info.defaultId && (await this.current())?.routeId !== info.defaultId) {
       throw new RouteError("This handoff has changed. Ask the orchestrator to resolve it again.");
     }
     return info.route;
@@ -31223,7 +31223,7 @@ var HarnessRegistry = class {
     return inspectProviders(this, probe);
   }
 };
-function createDefaultRegistry(antigravityOptions, grokOptions, claudeOptions) {
+function createDefaultRegistry(antigravityOptions, grokOptions, _retired, claudeOptions) {
   return new HarnessRegistry([
     new AntigravityAdapter(antigravityOptions),
     new GrokAdapter(grokOptions),

@@ -4175,14 +4175,14 @@ import { lstat as lstat2, mkdir as mkdir2, readFile as readFile2, readdir as rea
 import { isAbsolute as isAbsolute2, join as join2, resolve as resolve2 } from "node:path";
 var snapshot = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var retiredRoute = routeSchema.innerType().extend({
-  provider: external_exports.string().refine((value) => !providerId.safeParse(value).success),
-  agentLabel: external_exports.string().regex(/^\[[^\]]+\]$/)
-}).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model));
+  provider: external_exports.literal("codex"),
+  agentLabel: external_exports.literal("[Codex]")
+}).strict().refine((route) => !route.effort || !!route.model);
 var retiredSnapshot = snapshot.extend({ route: retiredRoute });
 var selection = snapshot.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
 var storedSelection = selection.or(retiredSnapshot.refine((value) => !!value.route.model).transform(() => null));
-var storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model).transform(() => null));
+var storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model).transform(() => "retired"));
 var approvalMode = external_exports.enum(["orchestrator", "human"]);
 var policy = external_exports.object({ mode: approvalMode, revision: external_exports.string().uuid() }).strict();
 var hash = (text) => createHash2("sha256").update(text).digest("hex");

@@ -183,10 +183,15 @@ export class HarnessRegistry {
   }
 }
 
-/** The experimental Claude adapter is off unless FBE_EXPERIMENTAL_CLAUDE=1 or its options are passed. */
+/**
+ * The experimental Claude adapter is off unless FBE_EXPERIMENTAL_CLAUDE=1 or its options are passed.
+ * The third position belonged to a removed provider. It stays reserved so existing callers keep
+ * passing Claude options fourth, and anything passed there is ignored.
+ */
 export function createDefaultRegistry(
   antigravityOptions?: AntigravityAdapterOptions,
   grokOptions?: GrokAdapterOptions,
+  _retired?: undefined,
   claudeOptions?: ClaudeAdapterOptions,
 ): HarnessRegistry {
   return new HarnessRegistry([

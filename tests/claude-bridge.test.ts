@@ -38,8 +38,28 @@ test('Claude stays disabled by default and requires an exact opt-in', t => {
   assert.equal(createDefaultRegistry().has('claude'), true);
 });
 
+test('Claude registry options stay fourth and the retired third position never enables Claude', t => {
+  const original = process.env.FBE_EXPERIMENTAL_CLAUDE;
+  t.after(() => {
+    if (original === undefined) delete process.env.FBE_EXPERIMENTAL_CLAUDE;
+    else process.env.FBE_EXPERIMENTAL_CLAUDE = original;
+  });
+  const options = { binaryPath: '/opt/fixture/claude', defaultTimeoutSeconds: 42 };
+  for (const flag of [undefined, '1']) {
+    if (flag === undefined) delete process.env.FBE_EXPERIMENTAL_CLAUDE;
+    else process.env.FBE_EXPERIMENTAL_CLAUDE = flag;
+    const adapter = createDefaultRegistry(undefined, undefined, undefined, options).get('claude') as ClaudeAdapter;
+    assert.equal(adapter.binary, options.binaryPath, flag);
+    assert.equal(adapter.defaultTimeoutSeconds, 42, flag);
+  }
+  delete process.env.FBE_EXPERIMENTAL_CLAUDE;
+  const legacy = [undefined, undefined, { binaryPath: '/opt/fixture/retired' }] as unknown as
+    Parameters<typeof createDefaultRegistry>;
+  assert.equal(createDefaultRegistry(...legacy).has('claude'), false);
+});
+
 test('Claude registry accepts only the SDK launch and rejects unverifiable settings', () => {
-  const registry = createDefaultRegistry(undefined, undefined, {});
+  const registry = createDefaultRegistry(undefined, undefined, undefined, {});
   const a = registry.get('claude');
   assert.equal(a.agentLabel, '[Claude]');
   for (const bad of [{agentLabel:'[Other]'}, {launch:{command:'claude',args:['--print']}}]) {

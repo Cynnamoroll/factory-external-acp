@@ -146,7 +146,7 @@ esac
     t.after(() => rm(root, { recursive: true, force: true }));
     const binaryPath = join(root, 'grok');
     const registry = createDefaultRegistry({ binaryPath: join(root, 'agy') }, { binaryPath },
-      { binaryPath: join(root, 'claude') });
+      undefined, { binaryPath: join(root, 'claude') });
     const grok = registry.get('grok');
     assert.equal((await grok.checkAvailability()).status, 'missing_binary');
     await writeFile(binaryPath, `#!/bin/sh

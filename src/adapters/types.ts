@@ -105,7 +105,6 @@ export interface HarnessModelInfo {
   /** Verified wire ID behind an advertised alias. */
   resolvedModel?: string;
   supportedEfforts?: string[];
-  defaultEffort?: string;
   isDefault?: boolean;
   raw?: string;
 }

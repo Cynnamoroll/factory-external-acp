@@ -266,7 +266,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
     const turns = skill.split('## Start or continue')[1]?.split('## Handle each response')[0];
     assertMentions(turns, 'handoff: {orchestratorSessionId, routeId}', 'Do not send `handoff`',
       'requestedModel', 'requestedEffort', '`model` and `effort` for confirmed values',
-      'model-only request needs no effort selector', 'supportedEfforts', 'defaultEffort',
+      'model-only request needs no effort selector', 'supportedEfforts', 'effort-specific variant',
       'Stop on mismatch or reported drift');
     assertMentions(worker, 'Never manage', '`handoff`', '`model`', '`effort`', 'never in the external prompt',
       'On `harness_continue` omit `handoff`', 'requested and confirmed');

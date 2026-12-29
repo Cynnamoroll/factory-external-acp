@@ -2,21 +2,22 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { bindingId, providerId, routeSchema, RouteError, type Route } from './schema.js';
+import { bindingId, routeSchema, RouteError, type Route } from './schema.js';
 
 const snapshot = z.object({ routeId: z.string().uuid(), route: routeSchema }).strict();
+// Well-formed records for the removed provider never route. A retired default reads as unset;
+// a retired task assignment still counts as assigned, so the task needs a fresh handoff.
 const retiredRoute = routeSchema.innerType().extend({
-  provider: z.string().refine(value => !providerId.safeParse(value).success),
-  agentLabel: z.string().regex(/^\[[^\]]+\]$/),
-}).strict().refine(route => route.agentLabel.slice(1, -1).toLowerCase() === route.provider &&
-  (!route.effort || !!route.model));
+  provider: z.literal('codex'),
+  agentLabel: z.literal('[Codex]'),
+}).strict().refine(route => !route.effort || !!route.model);
 const retiredSnapshot = snapshot.extend({ route: retiredRoute });
 const selection = snapshot.refine(value => !!value.route.model, 'A standing preference requires a model.');
 const assignment = snapshot.extend({ defaultId: z.string().uuid().optional() }).strict()
   .refine(value => !value.defaultId || !!value.route.model, 'An inherited assignment requires a model.');
 const storedSelection = selection.or(retiredSnapshot.refine(value => !!value.route.model).transform(() => null));
 const storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: z.string().uuid().optional() }).strict()
-  .refine(value => !value.defaultId || !!value.route.model).transform(() => null));
+  .refine(value => !value.defaultId || !!value.route.model).transform(() => 'retired' as const));
 export const approvalMode = z.enum(['orchestrator', 'human']);
 const policy = z.object({ mode: approvalMode, revision: z.string().uuid() }).strict();
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -144,14 +145,15 @@ export class RouteStore {
     if (!dir) throw storageError();
     const path = join(dir, `${hash(taskId)}.json`);
     const info = await load(path, storedAssignment);
-    if (!info || info.routeId !== routeId || info.route.provider !== request.provider ||
+    if (!info || info === 'retired' || info.routeId !== routeId || info.route.provider !== request.provider ||
         info.route.model !== request.model || info.route.effort !== request.effort) {
       throw new RouteError('Missing, stale or mismatched task handoff. Ask the orchestrator to resolve it again.');
     }
     // Only one wrapper can consume the handoff, even across separate MCP processes.
     await writeFile(`${path}.${routeId}.used`, '', { flag: 'wx', mode: 0o600 });
     const latest = await load(path, storedAssignment);
-    if (latest?.routeId !== routeId || (info.defaultId && (await this.current())?.routeId !== info.defaultId)) {
+    if (latest === 'retired' || latest?.routeId !== routeId ||
+        (info.defaultId && (await this.current())?.routeId !== info.defaultId)) {
       throw new RouteError('This handoff has changed. Ask the orchestrator to resolve it again.');
     }
     return info.route;

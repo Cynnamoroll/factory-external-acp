@@ -15652,7 +15652,7 @@ var HarnessRegistry = class {
     return inspectProviders(this, probe);
   }
 };
-function createDefaultRegistry(antigravityOptions, grokOptions, claudeOptions) {
+function createDefaultRegistry(antigravityOptions, grokOptions, _retired, claudeOptions) {
   return new HarnessRegistry([
     new AntigravityAdapter(antigravityOptions),
     new GrokAdapter(grokOptions),
@@ -17009,14 +17009,14 @@ import { lstat, mkdir as mkdir2, readFile as readFile3, readdir as readdir2, rea
 import { isAbsolute as isAbsolute9, join as join10, resolve as resolve10 } from "node:path";
 var snapshot2 = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
 var retiredRoute = routeSchema.innerType().extend({
-  provider: external_exports.string().refine((value) => !providerId.safeParse(value).success),
-  agentLabel: external_exports.string().regex(/^\[[^\]]+\]$/)
-}).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model));
+  provider: external_exports.literal("codex"),
+  agentLabel: external_exports.literal("[Codex]")
+}).strict().refine((route) => !route.effort || !!route.model);
 var retiredSnapshot = snapshot2.extend({ route: retiredRoute });
 var selection = snapshot2.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot2.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
 var storedSelection = selection.or(retiredSnapshot.refine((value) => !!value.route.model).transform(() => null));
-var storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model).transform(() => null));
+var storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model).transform(() => "retired"));
 var approvalMode = external_exports.enum(["orchestrator", "human"]);
 var policy = external_exports.object({ mode: approvalMode, revision: external_exports.string().uuid() }).strict();
 var storageError = () => new RouteError("Cannot verify private route storage. Do not delegate.");
