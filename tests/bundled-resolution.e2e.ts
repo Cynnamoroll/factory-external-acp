@@ -5,7 +5,6 @@ import { test } from 'e2e';
 import { assertClosed, events, type Turn, withWorkspace } from './bundled-mcp.js';
 import { command, commandFixture, script } from './grok-command.js';
 import { conversation, disposable, projection } from './workflow-fixture.js';
-import { writeCodexPeer } from './fixtures/codex-peer.js';
 
 const grok = { provider: 'grok', model: 'grok-4.7' } as const;
 
@@ -16,52 +15,6 @@ test('workflow helpers refuse non-fixture provider paths before starting a turn'
     await assert.rejects(readFile(join(workspace.cwd, 'result.txt')), { code: 'ENOENT' });
   });
 });
-
-test('Codex verifies both exact patches, newly reported supported effort and strict recall', async () => {
-  const report: string[] = [];
-  const log = async (line: string) => { report.push(line); };
-  await disposable('codex', log, async workspace => {
-    await writeCodexPeer(join(workspace.root, 'bin'), 'workflow-effort');
-    assert.ok(await conversation(workspace, { provider: 'codex', model: 'a' }, log, 'codex'));
-    assert.ok(report.includes('codex resume requested=absent pin=absent reported=medium'));
-    assert.ok(report.includes('codex resume recall=exact'));
-    assert.equal(report.filter(line => line.includes('verified model=')).length, 2);
-    assert.equal(await readFile(join(workspace.cwd, 'result.txt'), 'utf8'), 'SECOND\n');
-    assert.doesNotMatch(report.join(' '), /PRIVATE|[a-f0-9-]{36}/);
-  });
-});
-
-for (const mode of ['noop', 'blocked', 'hidden', 'extra-action', 'wrong-action']) {
-  test(`Codex ${mode} stops before continuation and distinguishes a safe no-op from uncertain scope`, async () => {
-    const report: string[] = [];
-    const log = async (line: string) => { report.push(line); };
-    await disposable('codex', log, async workspace => {
-      const bin = join(workspace.root, 'bin');
-      await writeCodexPeer(bin, 'workflow-' + mode);
-      const run = conversation(workspace, { provider: 'codex', model: 'a' }, log, 'codex');
-      const unchanged = mode === 'noop' || mode === 'blocked';
-      if (unchanged) {
-        assert.equal(await run, false);
-        assert.match(report.join(' '), /status=success .*tools=0 done=0 denied=0 verified=true changes=0/);
-        assert.ok(report.includes('codex new saved=success changed=false denials=0'));
-        assert.ok(report.includes('codex new settings=confirmed edit=false audit=yes cleanup=yes'));
-        assert.ok(report.includes('codex blocked=no-edit'));
-        assert.ok(report.includes('codex new privacy=verified file=unchanged blocked-reply=' + (mode === 'blocked')));
-        assert.ok(!report.includes('codex new stopped=scope'));
-      } else {
-        await assert.rejects(run, /action scope/);
-        assert.ok(report.includes('codex new stopped=scope'));
-        assert.ok(!report.includes('codex blocked=no-edit'));
-      }
-      assert.equal(await readFile(join(workspace.cwd, 'result.txt'), 'utf8'), unchanged ? 'original\n' : 'FIRST\n');
-      const trace = (await readFile(join(bin, 'trace'), 'utf8')).split('\n');
-      assert.equal(trace.filter(line => line === 'turn/start').length, 1);
-      assert.ok(!trace.includes('thread/resume'));
-    });
-    assert.ok(report.includes('codex final-audit=true') && report.includes('codex workspace-removed=true'));
-    assert.doesNotMatch(report.join(' '), /PRIVATE|verified model=|[a-f0-9-]{36}/);
-  });
-}
 
 for (const mode of ['extra', 'missing', 'split']) {
   test(`Grok strict command follow-up recall: ${mode}`, async () => {
@@ -101,7 +54,7 @@ test('command gate refuses swaps, links, extra args, stale decisions and incorre
       await assert.rejects(fixture.authorize({ ...turn, permission: { ...permission, ...changes } }, 'run'));
     }
     await assert.rejects(fixture.authorize(turn, 'other'));
-    await assert.rejects(fixture.authorize({ ...turn, provider: 'codex' }, 'run'));
+    await assert.rejects(fixture.authorize({ ...turn, provider: 'antigravity' }, 'run'));
     await writeFile(file, 'unexpected\n');
     await assert.rejects(fixture.authorize(turn, 'run'));
     await writeFile(file, 'original\n');

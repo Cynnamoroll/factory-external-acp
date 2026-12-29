@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { describe, expect, test } from 'e2e';
@@ -56,9 +56,7 @@ describe('bundled MCP with simulated ACP peer', () => {
         await route(client, owner, 'resolve', { model: 'gemini-4-neon-xhigh' }, { ...neon, effort: 'xhigh' });
         const orchestrator = { provider, model: 'gemini-pro-orchestrator-neon' } as const;
         await route(client, owner, 'resolve', { model: orchestrator.model }, orchestrator);
-        const codex = { provider: 'codex', model: 'codex-fixture', effort: 'high' } as const;
-        await route(client, owner, 'resolve', codex, codex);
-        for (const request of [{ model: 'neo' }, { ...grok, effort: 'high' }, { ...codex, effort: 'xhigh' }]) {
+        for (const request of [{ model: 'neo' }, { ...grok, effort: 'high' }]) {
           await route(client, owner, 'set', request, 'error');
         }
         await route(client, owner, 'resolve', {}, neon);
@@ -69,7 +67,7 @@ describe('bundled MCP with simulated ACP peer', () => {
       await withServer(workspace, async client => { await route(client, owner, 'resolve'); });
       const trace = await events(workspace);
       expect(trace.every(line => line.startsWith('catalog:'))).toBe(true);
-      expect([...new Set(trace)].sort()).toEqual(['catalog:agy', 'catalog:codex', 'catalog:grok']);
+      expect([...new Set(trace)].sort()).toEqual(['catalog:agy', 'catalog:grok']);
     });
   });
 
@@ -169,7 +167,7 @@ describe('bundled MCP with simulated ACP peer', () => {
           checkApprovalPolicy(p);
           expect(p.agentLabel).toBe(labels[p.provider]);
           expect(p.version).toBe(versions[p.provider]);
-          expect(p.acpBridge).toBe(p.provider === 'codex' ? 'local-app-server' : undefined);
+          expect(p.acpBridge).toBe(undefined);
         }
         expect(JSON.stringify(result)).not.toMatch(/setup|install command|sign in|login|\?/i);
       }
@@ -184,8 +182,8 @@ describe('bundled MCP with simulated ACP peer', () => {
         }
       }
       await list(...providers);
-      await unavailable('unknown', 'Available ACP harnesses: [Antigravity], [Grok], [Codex].');
-      const legacy = { antigravity: '1.5.27', grok: '2.0.14', codex: '0.175.0' };
+      await unavailable('unknown', 'Available ACP harnesses: [Antigravity], [Grok].');
+      const legacy = { antigravity: '1.5.27', grok: '2.0.14' };
       for (const id of providers) {
         const versionFile = join(root, `${launches[id].command}-version`);
         const stable = SUPPORTED_VERSIONS[id];
@@ -200,15 +198,10 @@ describe('bundled MCP with simulated ACP peer', () => {
         await list(...providers);
       }
       await writeFile(join(root, 'grok-version'), '1.0.106');
-      await list('antigravity', 'codex');
-      await unavailable('grok', 'Available ACP harnesses: [Antigravity], [Codex].');
+      await list('antigravity');
+      await unavailable('grok', 'Available ACP harnesses: [Antigravity].');
       await writeFile(join(root, 'grok-version'), SUPPORTED_VERSIONS.grok);
       await list(...providers);
-      await writeFile(join(root, 'no-stdio'), '');
-      await list(...nativeProviders);
-      await unavailable('codex', 'Available ACP harnesses: [Antigravity], [Grok].');
-      await rename(join(bin, 'codex'), join(root, 'removed-codex'));
-      await unavailable('codex', 'Available ACP harnesses: [Antigravity], [Grok].');
       await rename(agy, join(root, 'removed-agy'));
       await unavailable(undefined, 'Available ACP harnesses: [Grok].');
       await list('grok');
@@ -224,15 +217,10 @@ describe('bundled MCP with simulated ACP peer', () => {
       await list();
       await unavailable('antigravity', empty);
       await unavailable('grok', empty);
-      await unavailable('codex', empty);
       await rename(agy, join(root, 'removed-agy'));
       await rename(grok, join(root, 'removed-grok'));
       await list();
       await unavailable(undefined, empty);
-      await unlink(join(root, 'no-stdio'));
-      await rename(join(root, 'removed-codex'), join(bin, 'codex'));
-      await list('codex');
-      await unavailable(undefined, 'Available ACP harnesses: [Codex].');
       expect(existsSync(join(root, 'events'))).toBe(false);
     }));
   });
@@ -279,7 +267,7 @@ describe('bundled MCP with simulated ACP peer', () => {
         { agentSessionId, workstreamSpaceId }]) {
         const turn = await call<Turn>(client, 'harness_run', { cwd: workspace.cwd, provider, prompt, ...partial }, true);
         expect(turn.status).toBe('error');
-        expect(turn.error).toContain('real wrapper, Workstream, existing task');
+        expect(turn.error).toContain('real conversation owner, Workstream, existing task');
         expect(turn.runId).toBeUndefined();
       }
       expect(existsSync(join(workspace.root, 'events'))).toBe(false);

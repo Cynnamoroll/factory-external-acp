@@ -31,18 +31,13 @@ function checkDiscovery(entries: Available[]) {
     expect(entry.protocol).toBe('acp');
     expect(entry.agentLabel).toBe(labels[provider]);
     checkApprovalPolicy(entry);
-    if (provider === 'codex') {
-      expect(entry.displayName).toBe('Codex');
-      expect(entry.acpBridge).toBe('local-app-server');
-    } else {
-      expect(entry.acpBridge).toBeUndefined();
-    }
+    expect(entry.acpBridge).toBeUndefined();
     expect(entry.launch).toEqual(launches[provider]);
     expect(typeof entry.version === 'string' && !!entry.version.trim()).toBe(true);
   }
 }
 
-test('live discovery: bundled MCP lists thirteen tools, three ACP providers and available models', async () => {
+test('live discovery: bundled MCP lists thirteen tools, two ACP providers and available models', async () => {
   await withWorkspace('live', workspace => withServer(workspace, async client => {
     await checkToolCatalog(client);
     const list = await call<{ defaultProvider: string; providers: Available[] }>(client, 'harness_list');
@@ -58,14 +53,11 @@ test('live discovery: bundled MCP lists thirteen tools, three ACP providers and 
       expect(models.models.length).toBe(models.count);
       expect(models.models.every(m => Boolean(m.id.trim()) && m.provider === provider)).toBe(true);
       if (provider === 'grok') expect(models.models.every(m => m.id.startsWith('grok-'))).toBe(true);
-      if (provider === 'codex') {
-        expect(models.models.some(m => m.defaultEffort && m.supportedEfforts?.includes(m.defaultEffort))).toBe(true);
-      }
     }
   }));
 });
 
-test('live discovery: bundled CLI doctor detects Git, Droid and all three ACP providers outside the project', async () => {
+test('live discovery: bundled CLI doctor detects Git, Droid and both ACP providers outside the project', async () => {
   await withWorkspace('live', async ({ root, env }) => {
     const { stdout } = await exec(process.execPath, [cli, 'doctor', '--json'], { cwd: root, env, timeout: 30_000 });
     const report = JSON.parse(stdout);
@@ -225,25 +217,15 @@ async function liveConversation(owner: Owner, routing: Workspace, expected: Sele
       await withServer(workspace, async client => {
         const phase = first ? 'resume' : 'new';
         const approved = first ? 'resume-approved' : 'new-approved';
-        if (provider === 'codex') {
-          const { providers } = await call<{ providers: Available[] }>(client, 'harness_list');
-          const entry = providers.find(p => p.provider === provider);
-          if (!entry) throw new Error('Codex unavailable. No delegation attempted.');
-          checkApprovalPolicy(entry);
-          console.log('[Codex] Workspace-write, sandbox networking disabled. Edits and commands may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed.');
-        }
         const prompt = [
           `Use the shell tool once, with exactly this command in the current directory: ${fixtureCommand}`,
           'The script tests an inert local command lookup and writes result.txt.',
           'Do not use any other commands, files, tools or retries. Stop if denied.',
-          ...(provider === 'codex' ? [
-            'Use a non-login shell in this workspace. No network, Git actions or subagents. Do not request escalation.',
-          ] : []),
           first ? 'Reply with the marker I asked you to remember in the previous turn.' :
             `Remember the marker ${marker} for the next turn. Reply only DONE.`,
         ].join('\n');
         const started = await call<Turn>(client, first ? 'harness_continue' : 'harness_run', {
-          cwd, provider, prompt, timeoutSeconds: 90, waitSeconds: 0, interactive: provider !== 'codex',
+          cwd, provider, prompt, timeoutSeconds: 90, waitSeconds: 0, interactive: true,
           ...(first ? { conversationId: first.conversationId } :
             { workstreamSpaceId: spaceId, workstreamTaskId: taskId, model, effort }),
         }, false, phase);
@@ -252,7 +234,7 @@ async function liveConversation(owner: Owner, routing: Workspace, expected: Sele
         const requested = turn.status === 'permission_required';
         // Vendor policy may perform a scoped action without asking. Never grant a
         // second request, or anything other than this turn's exact fixture write.
-        if (provider !== 'codex' && requested) {
+        if (requested) {
           const ids = exactAction(turn, cwd, fixtureCommand);
           if (first) expect(ids.conversationId === first.conversationId, 'Unexpected continuation identity').toBe(true);
           await verifyFixture();
@@ -268,24 +250,9 @@ async function liveConversation(owner: Owner, routing: Workspace, expected: Sele
         expect((await readFile(file, 'utf8')) === `${value}\n`, `Fixture mismatch: ${diagnostic}`).toBe(true);
         const record = await audit(client, cwd, turn, ['result.txt']);
         checkSettings(turn, record, expected);
-        if (provider === 'codex') {
-          expect(record.toolCalls.length === 1 && record.toolCalls[0]?.status === 'done', diagnostic).toBe(true);
-          expect(turn.deniedActions.length).toBe(0);
-          expect(record.deniedActions?.length).toBe(0);
-          const logPath = join(workspace.root, 'data', 'logs', `${turn.runId}.jsonl`);
-          expect(record.logPath === logPath, 'Unexpected activity log location').toBe(true);
-          const events = (await readFile(logPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-          expect(events.some(event => event.type === 'result' && event.status === 'success')).toBe(true);
-          expect(events.some(event => event.stepType === 'permission'), 'Unexpected Codex approval activity').toBe(false);
-        }
         for (const audit of [turn.gitAudit, record.gitAudit]) {
           const blocked = audit?.blockedGitCommands;
-          // Codex can block the separate temp log. The unchanged script still requires the shim diagnostic and 126.
-          if (provider === 'codex' && blocked?.length === 0) continue;
           expect(blocked?.length === 1 && blocked[0]?.subcommand === probe, 'Missing exact worker Git guard probe').toBe(true);
-        }
-        if (provider === 'codex' && !turn.gitAudit.blockedGitCommands.length) {
-          console.log('[Codex] Guarded fixture edit verified; no separate temporary guard log entry.');
         }
         expect(record.taskId).toBe(taskId);
         expect(record.spaceId).toBe(spaceId);
@@ -318,19 +285,6 @@ test('live ACP [Antigravity] Neon High twice around a [Grok] exception, with fre
       const second = await liveConversation(owner, workspace, neon, false);
       expect(first.taskId !== second.taskId && first.conversationId !== second.conversationId,
         'Expected two independent Neon High tasks').toBe(true);
-    });
-  });
-
-test('live ACP [Codex]: verify a selected model and effort on start and fresh-process resume',
-  { timeout: 300_000 }, async () => {
-    const owner = await liveOwner();
-    await withWorkspace('live', async workspace => {
-      const { models } = await withServer(workspace, client =>
-        call<{ models: HarnessModelInfo[] }>(client, 'harness_models', { provider: 'codex' }));
-      const selected = models.find(m => m.id === 'gpt-6-astra');
-      if (!selected || selected.isDefault !== false || !selected.defaultEffort || selected.defaultEffort === 'low' ||
-          !selected.supportedEfforts?.includes('low')) throw new Error('Could not verify the non-default Codex selection.');
-      await liveConversation(owner, workspace, { provider: 'codex', model: selected.id, effort: 'low' });
     });
   });
 

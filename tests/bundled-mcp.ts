@@ -12,14 +12,12 @@ import type { WorkstreamSyncSummary } from '../src/workstream/task-sync.js';
 
 export const plugin = join(import.meta.dirname, '..', 'plugin');
 export const nativeProviders = ['antigravity', 'grok'] as const;
-export const providers = [...nativeProviders, 'codex'] as const;
+export const providers = nativeProviders;
 export type Provider = typeof providers[number];
-export const labels = { antigravity: '[Antigravity]', grok: '[Grok]', codex: '[Codex]' } as const;
+export const labels = { antigravity: '[Antigravity]', grok: '[Grok]' } as const;
 export const launches = {
   antigravity: { command: 'agy', args: ['acp'] },
   grok: { command: 'grok', args: ['--no-auto-update', 'agent', 'stdio'] },
-  // The bridge speaks ACP to the plugin; its CLI target speaks App Server JSON-RPC.
-  codex: { command: 'codex', args: ['app-server', '--stdio'] },
 } as const;
 
 export interface ApprovalInfo {
@@ -29,17 +27,8 @@ export interface ApprovalInfo {
 }
 
 export function checkApprovalPolicy(entry: ApprovalInfo) {
-  if (entry.provider === 'codex') {
-    expect(entry.approvalPolicy).toBe('no-escalation');
-    const notice = entry.permissionNotice ?? '';
-    for (const limit of ['workspace-write', 'sandbox networking disabled', 'may run without prompting',
-      'permission requests are denied', 'cannot be approved or replayed']) {
-      expect(notice.includes(limit), `Missing Codex disclosure: ${limit}`).toBe(true);
-    }
-  } else {
-    expect(entry.approvalPolicy).toBeUndefined();
-    expect(entry.permissionNotice).toBeUndefined();
-  }
+  expect(entry.approvalPolicy).toBeUndefined();
+  expect(entry.permissionNotice).toBeUndefined();
 }
 
 export interface Workspace {
@@ -330,7 +319,6 @@ export function checkSettings(turn: Turn, run: RunRecord, selection: Selection) 
 }
 
 export function exactAction(turn: Turn, cwd: string, command: string) {
-  if (turn.provider === 'codex') throw new Error('Codex approvals are forbidden.');
   const action = turn.permission;
   if (turn.status !== 'permission_required' || !action || !turn.conversationId ||
     action.conversationId !== turn.conversationId || !action.toolCallId || !action.requestId ||
@@ -352,10 +340,6 @@ export async function settle(
     expect(turn.runId === runId, 'Wait returned a different run').toBe(true);
     expect(turn.provider).toBe(provider);
     expect(turn.agentLabel).toBe(labels[provider]);
-    if (provider === 'codex' && (turn.status === 'permission_required' || turn.permission)) {
-      await call(client, 'harness_cancel', { runId });
-      throw new Error('Unexpected Codex permission request. Cancelled without granting access.');
-    }
     if (turn.status !== 'running' && turn.status !== 'cancelling') return turn;
     expect(turn.progress.length).toBeGreaterThan(0);
     expect(turn.nextStep.includes('harness_wait'), 'Missing wait instruction').toBe(true);

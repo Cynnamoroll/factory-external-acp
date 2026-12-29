@@ -3,7 +3,6 @@ import { TurnEvents } from '../acp/events.js';
 import { detectInstallation, inspectProviders, matchesRelease, type InstallationProbe } from '../discovery/index.js';
 import { AntigravityAdapter, type AntigravityAdapterOptions } from './antigravity.js';
 import { ClaudeAdapter, type ClaudeAdapterOptions } from './claude.js';
-import { CodexAdapter, type CodexAdapterOptions } from './codex.js';
 import { GrokAdapter, type GrokAdapterOptions } from './grok.js';
 import { grokPath } from './grok-path.js';
 import {
@@ -17,7 +16,6 @@ import {
 } from './types.js';
 
 export { ClaudeAdapter, type ClaudeAdapterOptions } from './claude.js';
-export { CodexAdapter, type CodexAdapterOptions } from './codex.js';
 export { GrokAdapter, type GrokAdapterOptions, parseGrokModelsOutput } from './grok.js';
 export { SUPPORTED_VERSIONS } from './versions.js';
 
@@ -26,7 +24,6 @@ export const PLANNED_PROVIDERS: readonly PlannedProviderInfo[] = [];
 const approved = new Map<string, HarnessAdapter>([
   ['antigravity', new AntigravityAdapter()],
   ['grok', new GrokAdapter()],
-  ['codex', new CodexAdapter()],
   ['claude', new ClaudeAdapter()],
 ]);
 
@@ -190,13 +187,11 @@ export class HarnessRegistry {
 export function createDefaultRegistry(
   antigravityOptions?: AntigravityAdapterOptions,
   grokOptions?: GrokAdapterOptions,
-  codexOptions?: CodexAdapterOptions,
   claudeOptions?: ClaudeAdapterOptions,
 ): HarnessRegistry {
   return new HarnessRegistry([
     new AntigravityAdapter(antigravityOptions),
     new GrokAdapter(grokOptions),
-    new CodexAdapter(codexOptions),
     ...(claudeOptions || process.env.FBE_EXPERIMENTAL_CLAUDE === '1' ? [new ClaudeAdapter(claudeOptions)] : []),
   ]);
 }

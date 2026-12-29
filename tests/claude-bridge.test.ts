@@ -39,7 +39,7 @@ test('Claude stays disabled by default and requires an exact opt-in', t => {
 });
 
 test('Claude registry accepts only the SDK launch and rejects unverifiable settings', () => {
-  const registry = createDefaultRegistry(undefined, undefined, undefined, {});
+  const registry = createDefaultRegistry(undefined, undefined, {});
   const a = registry.get('claude');
   assert.equal(a.agentLabel, '[Claude]');
   for (const bad of [{agentLabel:'[Other]'}, {launch:{command:'claude',args:['--print']}}]) {

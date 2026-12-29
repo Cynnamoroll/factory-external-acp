@@ -6,7 +6,7 @@ import {
   type HarnessRegistry,
 } from '../adapters/registry.js';
 import {
-  NONE_AVAILABLE, UnavailableProvider, approvalRestrictions, inspectProviders, listProviderModels, type InstallationProbe,
+  NONE_AVAILABLE, UnavailableProvider, inspectProviders, listProviderModels, type InstallationProbe,
 } from '../discovery/index.js';
 import {
   auditRepoForDroidCommit,
@@ -14,7 +14,7 @@ import {
   validateDroidCommitCommand,
 } from '../git-guard/index.js';
 import { RunStore, executeHarnessRun } from '../runner/index.js';
-import { CODEX_LOG_WARNING, prepareDelegation, publicAudit, publicRecord, runWarnings } from '../mcp/delegation.js';
+import { prepareDelegation, publicAudit, publicRecord } from '../mcp/delegation.js';
 import {
   discoverActiveSpaceId,
   type SpaceClientOptions,
@@ -61,7 +61,7 @@ function getHelpText(): string {
 Delegate scoped edits over ACP with Git guards and Factory Workstreams task sync.
 Vendor rules may permit edits or commands without asking. CLI permission requests
 are denied. Only supported providers can request one-time decisions in Factory.
-No-escalation providers deny every request. Use Droid for read-only work.
+Use Droid for read-only work.
 
 Usage:
   fbe <command> [options]
@@ -295,11 +295,8 @@ export async function runCli(
           const installed = p.installation.installed === null ? 'unknown' : p.installation.installed ? 'yes' : 'no';
           const route = p.acpBridge === 'local-agent-sdk'
             ? 'ACP via local Agent SDK bridge'
-            : p.acpBridge
-              ? 'ACP via local App Server bridge'
-              : 'ACP';
+            : 'ACP';
           io.stdout(`  - ${p.provider} ${p.agentLabel} (${p.displayName}): installed=${installed} (${p.installation.source}), ${route}=${detail}\n`);
-          if (p.permissionNotice) io.stdout(`    ${p.permissionNotice}\n`);
         }
       }
       return 0;
@@ -378,10 +375,8 @@ export async function runCli(
         createWorkstreamTask: createTask,
         workstreamTaskTitle: taskTitle,
       }, registry, runStore, spaceOptions, deps.probe, false, deps.signal);
-      const notice = approvalRestrictions(target.provider)?.permissionNotice ??
-        'Vendor rules may allow edits or commands without prompting. Additional permission requests are denied here. Use Factory for interactive decisions.';
+      const notice = 'Vendor rules may allow edits or commands without prompting. Additional permission requests are denied here. Use Factory for interactive decisions.';
       io.stderr(`${agentLabel} ${notice}\n`);
-      if (target.provider === 'codex') io.stderr(`Warning: ${CODEX_LOG_WARNING}\n`);
 
       const result = await executeHarnessRun(
         {
@@ -417,7 +412,6 @@ export async function runCli(
           record: publicRecord(result.record),
           adapterResult: {
             ...adapterResult,
-            warnings: runWarnings(target.provider, adapterResult.warnings),
             toolCalls: result.record.toolCalls,
             deniedActions: result.record.deniedActions ?? [],
           },
@@ -479,7 +473,6 @@ export async function runCli(
             io.stdout(`Finished:     ${record.finishedAt}\n`);
           }
           io.stdout(`Log:          ${record.logPath}\n`);
-          if (record.provider === 'codex') io.stderr(`Warning: ${CODEX_LOG_WARNING}\n`);
         }
         return 0;
       }
@@ -499,7 +492,6 @@ export async function runCli(
             `${r.runId}\t${r.provider}\t${r.status}\t${r.startedAt}\t${r.cwd}\n`,
           );
         }
-        if (runs.some(r => r.provider === 'codex')) io.stderr(`Warning: ${CODEX_LOG_WARNING}\n`);
       }
       return 0;
     }

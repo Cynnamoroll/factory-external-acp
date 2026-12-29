@@ -517,7 +517,7 @@ describe('Workstream task sync hooks', () => {
     assert.doesNotMatch(log, /effort|private/i);
   });
 
-  for (const [provider, attempts] of [['codex', 0], ['codex', 1], ['antigravity', 1]] as const) {
+  for (const [provider, attempts] of [['antigravity', 0], ['grok', 1], ['antigravity', 1]] as const) {
     it(`labels ${attempts} recorded blocked Git attempts for ${provider} independently of the HEAD audit`, async (t) => {
       const { request, registry, success, deps } = await workspace(t);
       const mock = createMockDroidSpaceRunner({ attachedSpaceId: 'space' });
@@ -537,12 +537,7 @@ describe('Workstream task sync hooks', () => {
       const log = mock.docs.get(sync.getSummary().runLogPath!)!.body;
       assert.match(log, /HEAD unchanged/);
       assert.ok(log.includes(`Recorded blocked Git attempts: ${attempts}.`));
-      if (provider === 'codex') {
-        assert.match(log, /sandbox.*temporary guard log/i);
-        assert.match(log, /empty log.*inconclusive/i);
-      } else {
-        assert.doesNotMatch(log, /Codex|temporary guard log/);
-      }
+      assert.doesNotMatch(log, /temporary guard log/);
     });
   }
 
@@ -734,7 +729,7 @@ describe('Workstream task sync hooks', () => {
 
   it('reports missing authorization without asking anyone to sign in on the linked task', async t => {
     const { request, registry, success, deps } = await workspace(t);
-    for (const provider of ['antigravity', 'grok', 'codex']) {
+    for (const provider of ['antigravity', 'grok']) {
       const mock = createMockDroidSpaceRunner({ attachedSpaceId: 'space' });
       const sync = createWorkstreamTaskSync({
         createTask: true, spaceOptions: { execCommand: mock.execCommand, env: {} },

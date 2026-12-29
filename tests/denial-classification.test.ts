@@ -881,7 +881,7 @@ describe('Antigravity denial classification', () => {
     assert.equal(agyBadTitle.ownKeysCalls(), 1);
 
     // Non-Antigravity providers never invoke shape classification in describeAction or deny().
-    for (const provider of ['codex', 'other', undefined]) {
+    for (const provider of ['other', undefined]) {
       const otherEdit = spyInput({ Path: 123, Content: 'synthetic' });
       const res = await runDecision(buildRequest({ kind: 'edit', rawInput: otherEdit.proxy }), cwd, { provider });
       assert.equal(res.reports[0]!.reason, 'request_unrecognized');
@@ -1014,7 +1014,7 @@ describe('Antigravity denial classification', () => {
     assert.equal(abortedReview.reports[0]!.argCount, 1);
 
     // Other providers never receive Antigravity denial details or file gates.
-    for (const provider of ['grok', 'codex', 'other', undefined]) {
+    for (const provider of ['grok', 'other', undefined]) {
       const unrecognized = await runDecision(
         buildRequest({ kind: 'edit', rawInput: { Path: existing } }),
         cwd,
@@ -1098,7 +1098,7 @@ describe('Antigravity denial classification', () => {
     );
     for (const reason of [
       'request_cancelled', 'options_invalid', 'request_repeated',
-      'review_disabled', 'review_not_approved', 'review_expired', 'review_failed', 'no_escalation',
+      'review_disabled', 'review_not_approved', 'review_expired', 'review_failed',
     ] as const) {
       assert.equal(
         permissionDenialDetailOf(reason, { check: 'unrecognized_cwd' }),
@@ -1120,7 +1120,7 @@ describe('Antigravity denial classification', () => {
       ),
       { check: 'unrecognized_file_fields', editShape: 's2' },
     );
-    for (const provider of ['grok', 'codex', 'other', undefined]) {
+    for (const provider of ['grok', 'other', undefined]) {
       assert.equal(
         permissionDenialDetailOf(
           'request_unrecognized',

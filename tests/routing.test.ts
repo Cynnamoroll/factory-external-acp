@@ -11,11 +11,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ClaudeAdapter, createDefaultRegistry } from '../src/adapters/registry.js';
 import type { HarnessModelInfo, HarnessRunOptions } from '../src/adapters/types.js';
+import { runCli } from '../src/cli/main.js';
 import { createHarnessMcpServer } from '../src/mcp/server.js';
 import { Turn } from '../src/mcp/turn.js';
 import { publicRecord } from '../src/mcp/delegation.js';
 import { Router } from '../src/routing/index.js';
 import { matchModels } from '../src/routing/models.js';
+import { readSwitchPending, writeSwitch } from '../src/routing/switch-store.js';
 import { readSessionRoute, RouteStore } from '../src/routing/store.js';
 import { RunStore } from '../src/runner/index.js';
 import { wrapEditOnlyPrompt } from '../src/runner/execute.js';
@@ -29,7 +31,7 @@ const task = 'TASK-1';
 const scope = { orchestratorSessionId: owner, workstreamSpaceId: space };
 const neon = { provider: 'antigravity', agentLabel: '[Antigravity]', model: 'gemini-4-neon', effort: 'high' } as const;
 const grok = { provider: 'grok', agentLabel: '[Grok]', model: 'grok-4.7' } as const;
-const codex = { provider: 'codex', agentLabel: '[Codex]', model: 'gpt-5.4-mini' } as const;
+const claude = { provider: 'claude', agentLabel: '[Claude]', model: 'claude-example-mini' } as const;
 
 function catalogs() {
   const rows = (provider: string, ids: string[]): HarnessModelInfo[] =>
@@ -39,13 +41,13 @@ function catalogs() {
   ]);
   agy[0]!.displayName = 'Gemini 4 Neon · High';
   agy[2]!.displayName = 'Orchestrator Neon';
-  const openai = rows('codex', [codex.model, 'gpt-5.4']);
-  openai[0]!.supportedEfforts = ['low', 'high'];
-  openai[0]!.defaultEffort = 'low';
+  const sdk = rows('claude', [claude.model, 'claude-example']);
+  sdk[0]!.supportedEfforts = ['low', 'high'];
+  sdk[0]!.defaultEffort = 'low';
   return [
     { provider: 'antigravity', agentLabel: neon.agentLabel, models: agy },
     { provider: 'grok', agentLabel: grok.agentLabel, models: rows('grok', ['grok-4.7', 'grok-4.6', 'grok-4.5']) },
-    { provider: 'codex', agentLabel: codex.agentLabel, models: openai },
+    { provider: 'claude', agentLabel: claude.agentLabel, models: sdk },
   ];
 }
 
@@ -62,20 +64,20 @@ it('resolves advertised aliases without partial, family, effort or version guess
     { provider: neon.provider, agentLabel: neon.agentLabel, model: 'gemini-pro-orchestrator-neon' },
   ]);
   assert.deepEqual(match('Grok 4.7'), [grok]);
-  assert.deepEqual(match('GPT 5.4 Mini'), [codex]);
-  assert.deepEqual(match(codex.model, 'high'), [{ ...codex, effort: 'high' }]);
+  assert.deepEqual(match('Claude Example Mini'), [claude]);
+  assert.deepEqual(match(claude.model, 'high'), [{ ...claude, effort: 'high' }]);
   for (const name of ['neo', 'grok 4', '4.7', 'Neon ultra', 'Orchestrator Neon High', 'Gemini 4 Neon Extra']) {
     assert.throws(() => match(name));
   }
   for (const [name, effort] of [['neon high', 'xhigh'], ['gemini-4-neon-xhigh', 'high'],
-    [grok.model, 'high'], [codex.model, 'medium'], ['gpt-5.4', 'high']] as const) {
+    [grok.model, 'high'], [claude.model, 'medium'], ['claude-example', 'high']] as const) {
     assert.throws(() => match(name, effort), /effort/);
   }
   rows[1]!.models[0]!.displayName = 'Shared Display';
   rows[2]!.models[0]!.displayName = 'Shared Display';
-  assert.deepEqual(match('Shared Display'), [grok, codex]);
-  rows[1]!.models[0]!.displayName = codex.model;
-  assert.deepEqual(match(codex.model), [codex]);
+  assert.deepEqual(match('Shared Display'), [grok, claude]);
+  rows[1]!.models[0]!.displayName = claude.model;
+  assert.deepEqual(match(claude.model), [claude]);
 });
 
 async function temp(t: TestContext) {
@@ -84,6 +86,85 @@ async function temp(t: TestContext) {
   return root;
 }
 
+it('ignores and clears stale codex routes while preserving run and switch history', async t => {
+  const root = await temp(t);
+  const store = new RouteStore(root, owner, space);
+  await store.set(neon);
+  const paths = await readdir(root, { recursive: true });
+  const file = join(root, paths.find(path => path.endsWith('default.json'))!);
+  const stale = { provider: 'codex', agentLabel: '[Codex]', model: 'retired-model' };
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...saved, route: stale }), { mode: 0o600 });
+  assert.equal(await store.current(), null);
+  assert.equal(await readSessionRoute(owner, root), null);
+  for (const invalid of [
+    { ...saved, route: { provider: stale.provider, agentLabel: stale.agentLabel } },
+    { ...saved, route: stale, defaultId: randomUUID() },
+    { ...saved, route: { ...stale, agentLabel: '[Other]' } },
+  ]) {
+    await writeFile(file, JSON.stringify(invalid), { mode: 0o600 });
+    await assert.rejects(store.current(), /storage/);
+  }
+  await writeFile(file, JSON.stringify({ ...saved, route: stale }), { mode: 0o600 });
+  const handoff = await store.issue(task, neon);
+  const assignmentFile = join(root, (await readdir(root, { recursive: true }))
+    .find(path => path.endsWith('.json') && !path.endsWith('default.json'))!);
+  await writeFile(assignmentFile, JSON.stringify({ routeId: handoff, route: stale }), { mode: 0o600 });
+  assert.equal(await store.hasAssignment(task), false);
+  await assert.rejects(store.claim(task, handoff, stale), /stale or mismatched/);
+  await writeFile(assignmentFile, JSON.stringify({ routeId: handoff, defaultId: randomUUID(),
+    route: { provider: stale.provider, agentLabel: stale.agentLabel } }), { mode: 0o600 });
+  await assert.rejects(store.hasAssignment(task), /storage/);
+  await store.clear();
+  assert.equal(await store.current(), null);
+  await store.set(grok);
+  assert.deepEqual((await store.current())?.route, grok);
+
+  const runStore = new RunStore({ baseDir: join(root, 'history') });
+  await runStore.saveRun({
+    runId: 'retired', provider: stale.provider, protocol: 'acp', cwd: root,
+    conversationId: 'retired-session', model: stale.model, initialSettings: { model: stale.model },
+    status: 'denied', startedAt: '2026-01-01T00:00:00.000Z', toolCalls: [],
+    deniedActions: [{ action: 'execute', reason: 'no_escalation' }], permissionDiagnostics: ['no_escalation'],
+    logPath: runStore.getLogPath('retired'),
+  });
+  assert.equal((await runStore.getRun('retired'))?.provider, stale.provider);
+  assert.equal((await runStore.listRuns()).length, 1);
+  assert.equal((await runStore.getRun('retired'))?.deniedActions?.[0]?.reason, 'no_escalation');
+  assert.deepEqual((await runStore.getRun('retired'))?.permissionDiagnostics, ['no_escalation']);
+  const target = {
+    provider: stale.provider, cwd: root, conversationId: 'retired-session',
+    busy: false, uncertain: false, epoch: 'retired',
+  };
+  const binding = { ...scope, workstreamTaskId: task, agentSessionId: owner };
+  await writeSwitch(root, target, binding, { model: stale.model });
+  assert.equal((await readSwitchPending(root, target, binding))?.model, stale.model);
+  await writeSwitch(root, target, binding, null);
+  assert.equal(await readSwitchPending(root, target, binding), undefined);
+  const registry = createDefaultRegistry();
+  assert.throws(() => registry.get(stale.provider), /Requested ACP harness is unavailable/);
+  await assert.rejects(registry.run(stale.provider, { cwd: root, prompt: 'Never sent' }),
+    /Requested ACP harness is unavailable/);
+
+  const current = await fixture(t);
+  current.available.add(stale.provider);
+  const unavailable = 'Available ACP harnesses: [Antigravity], [Grok], [Claude].';
+  for (const [tool, args] of [
+    ['harness_models', {}], ['harness_run', { cwd: root, prompt: 'Never sent' }],
+    ['harness_continue', { cwd: root, prompt: 'Never sent', conversationId: 'retired-session' }],
+  ] as const) {
+    assert.equal((await current.call(tool, { ...args, provider: stale.provider })).error, unavailable);
+  }
+  assert.equal((await current.route('set', stale)).status, 'invalid');
+  let stderr = '';
+  const code = await runCli(['run', '--cwd', root, '--provider', stale.provider, 'Never sent'], {
+    stdout: () => {}, stderr: text => { stderr += text; },
+  }, { registry: current.registry, runStore: current.runStore,
+    probe: async binary => ({ installed: current.available.has(binary), source: 'path' }) });
+  assert.equal(code, 1);
+  assert.ok(stderr.includes(unavailable));
+  assert.deepEqual(current.calls, []);
+});
 it('keeps preferences private, isolated, atomic and persistent across processes', async t => {
   const root = await temp(t);
   const store = new RouteStore(root, owner, space);
@@ -116,12 +197,12 @@ it('keeps preferences private, isolated, atomic and persistent across processes'
   const claim = `await store.claim('A', '${one}', ${JSON.stringify(neon)})`;
   const attempts = await Promise.allSettled([child(claim), child(claim)]);
   assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
-  await store.set(codex);
+  await store.set(claude);
   assert.deepEqual(await store.claim('B', two, grok), grok);
-  assert.deepEqual(await readSessionRoute(owner, root), codex);
-  const stale = await store.issue('C', codex, (await store.current())!.routeId);
+  assert.deepEqual(await readSessionRoute(owner, root), claude);
+  const stale = await store.issue('C', claude, (await store.current())!.routeId);
   await store.clear();
-  await assert.rejects(store.claim('C', stale, codex), /changed/);
+  await assert.rejects(store.claim('C', stale, claude), /changed/);
   assert.equal(await readSessionRoute(owner, root), null);
 });
 
@@ -162,8 +243,8 @@ async function fixture(t: TestContext, requestPermission = false) {
   const env: NodeJS.ProcessEnv = { FBE_ROUTE_DATA: join(root, 'plugin') };
   await mkdir(env.FBE_ROUTE_DATA!, { mode: 0o700 });
   const runStore = new RunStore({ baseDir: join(root, 'runs') });
-  const registry = createDefaultRegistry();
-  const available = new Set(['agy', 'grok', 'codex']);
+  const registry = createDefaultRegistry(undefined, undefined, {});
+  const available = new Set(['agy', 'grok', 'claude']);
   const queries: string[] = [];
   const models = catalogs();
   for (const catalog of models) {
@@ -180,7 +261,7 @@ async function fixture(t: TestContext, requestPermission = false) {
   let confirm = true;
   registry.run = async (provider, options, onEvent) => {
     calls.push(options);
-    const conversationId = options.conversationId ?? `conversation-${calls.length}`;
+    const conversationId = options.conversationId ?? (provider === 'claude' ? randomUUID() : `conversation-${calls.length}`);
     if (confirm) await options.beforePrompt?.({ provider, conversationId, model: options.model, effort: options.effort });
     let denied = false;
     if (requestPermission) {
@@ -456,7 +537,7 @@ it('queues, replaces and clears only an unclaimed choice; stale revisions and ba
     status: 'ambiguous', choices: [{ model: 'a' }, { model: 'b' }],
   });
   available.delete('agy');
-  assert.equal((await set(replacement.revision, { model: 'neon' })).error, 'Available ACP harnesses: [Grok], [Codex].');
+  assert.equal((await set(replacement.revision, { model: 'neon' })).error, 'Available ACP harnesses: [Grok], [Claude].');
   assert.equal((await selection()).revision, replacement.revision);
   const dir = join(runStore.baseDir, 'switches');
   const [file] = await readdir(dir);
@@ -649,8 +730,8 @@ it('keeps a later queue separate from a failed application and requires explicit
   assert.equal((await selection()).uncertain, false);
 });
 
-it('resolves only the linked Grok or Codex model and never invents effort', async t => {
-  for (const { provider, model } of [grok, codex]) {
+it('resolves only the linked Grok or Claude model and never invents effort', async t => {
+  for (const { provider, model } of [grok, claude]) {
     const { request, call, selection, follow, calls, queries } = await fixture(t);
     const args = { ...request, provider, model, effort: undefined };
     const first = await call('harness_run', args);
@@ -891,7 +972,7 @@ it('uses human review only by opt-out on linked turns and rechecks it before gra
   assert.deepEqual(decisions, ['allow_once', 'deny']);
 });
 
-it('rejects known wrapper omissions and never exposes approval controls to workers or Codex', async t => {
+it('rejects known wrapper omissions and never exposes approval controls to workers', async t => {
   const { connect, request, decisions, calls } = await fixture(t, true);
   const agent = await connect(wrapper);
   const standalone = { provider: 'antigravity', prompt: request.prompt, cwd: request.cwd, interactive: true };
@@ -900,14 +981,13 @@ it('rejects known wrapper omissions and never exposes approval controls to worke
   assert.equal(calls.length, 0);
   for (const args of [
     { ...request, interactive: false },
-    { ...request, provider: 'codex', model: codex.model, effort: undefined, interactive: true },
   ]) {
     const result = await agent.call('harness_run', args);
     assert.equal(result.status, 'denied', result.error);
     assert.equal(result.reviewId, undefined);
     assert.equal(result.permission, undefined);
   }
-  assert.deepEqual(decisions, ['deny', 'deny']);
+  assert.deepEqual(decisions, ['deny']);
   assert.ok(calls.every(call => !call.onPermission));
 });
 
@@ -1129,7 +1209,7 @@ it('rejects sessionless and partially attributed histories instead of fabricatin
 
 it('reserves only Neon High for a verified Antigravity catalog through handoff', async t => {
   const { registry, route, queries, call, request, calls } = await fixture(t);
-  for (const provider of ['grok', 'codex']) {
+  for (const provider of ['grok', 'claude']) {
     registry.get(provider).listModels = async () => {
       queries.push(provider);
       throw new Error('PRIVATE CATALOG');
@@ -1160,7 +1240,7 @@ it('reserves only Neon High for a verified Antigravity catalog through handoff',
   assert.deepEqual((await route('show')).route, neon);
   for (const model of ['neon', 'Neon XHigh', 'Orchestrator Neon', 'Gemini 4 Neon Extra']) {
     assert.match((await route('resolve', { model })).error, /Could not verify the model catalog/);
-    assert.deepEqual(queries.splice(0).sort(), ['antigravity', 'codex', 'grok']);
+    assert.deepEqual(queries.splice(0).sort(), ['antigravity', 'grok']);
   }
 });
 
@@ -1169,7 +1249,7 @@ it('revalidates the exact High ID even when the saved base name is advertised by
   assert.deepEqual((await route('set', { model: 'neon high' })).route, neon);
   for (const row of [
     { provider: 'antigravity', id: 'gemini-4-neon-high', displayName: ' ' },
-    { provider: 'codex', id: 'gemini-4-neon-high', displayName: 'Neon High' },
+    { provider: 'claude', id: 'gemini-4-neon-high', displayName: 'Neon High' },
     { provider: 'antigravity', id: 'other-high', displayName: 'gemini-4-neon' },
   ]) {
     models[0]!.models = [row];
@@ -1188,10 +1268,10 @@ it('does not save or hand off conflicting entries for the same advertised model 
   const bound = await route('resolve', { workstreamTaskId: task });
   assert.equal(bound.status, 'error');
   assert.equal(bound.handoff, undefined);
-  const catalog = models.find(row => row.provider === 'codex')!;
+  const catalog = models.find(row => row.provider === 'claude')!;
   const first = catalog.models[0]!;
   catalog.models.push({ ...first, displayName: 'Conflicting choice' });
-  assert.equal((await route('set', { provider: 'codex', model: first.id })).status, 'error');
+  assert.equal((await route('set', { provider: 'claude', model: first.id })).status, 'error');
   assert.deepEqual((await route('show')).route, neon);
 });
 
@@ -1216,7 +1296,7 @@ it('never substitutes another advertised High model or overwrites a preference o
   assert.equal((await call('harness_run', { ...request, handoff: bound.handoff })).status, 'error');
   assert.deepEqual(calls, []);
   available.delete('agy');
-  assert.equal((await route('set', selection)).error, 'Available ACP harnesses: [Grok], [Codex].');
+  assert.equal((await route('set', selection)).error, 'Available ACP harnesses: [Grok], [Claude].');
   available.add('agy');
   registry.get('antigravity').listModels = async () => { throw new Error('PRIVATE CATALOG'); };
   for (const provider of [undefined, 'antigravity']) {
@@ -1241,26 +1321,28 @@ it('resolves on demand only; one-off, ambiguity, provider failure and stale cata
   assert.deepEqual(queries, []);
   assert.deepEqual((await route('resolve', { provider: 'grok', model: 'grok 4.7' })).route, grok);
   assert.deepEqual(queries.splice(0), ['grok']);
-  assert.deepEqual((await route('resolve', { provider: 'codex' })).route, { provider: 'codex', agentLabel: '[Codex]' });
+  assert.deepEqual((await route('resolve', { provider: 'claude' })).route, { provider: 'claude', agentLabel: '[Claude]' });
   assert.deepEqual(queries, []);
-  const { models: visible } = await call('harness_models', { provider: 'codex' });
+  const { models: visible } = await call('harness_models', { provider: 'claude' });
   assert.deepEqual(visible[0].supportedEfforts, ['low', 'high']);
   assert.equal(visible[0].defaultEffort, 'low');
   assert.equal(visible[0].raw, undefined);
-  assert.deepEqual(queries.splice(0), ['codex']);
+  assert.deepEqual(queries.splice(0), ['claude']);
   models[1]!.models[0]!.displayName = 'Shared Display';
-  models[2]!.models[0]!.displayName = 'Shared Display';
+  models[0]!.models[2]!.displayName = 'Shared Display';
   const ambiguous = await route('set', { model: 'shared display' });
-  assert.deepEqual(queries.splice(0).sort(), ['antigravity', 'codex', 'grok']);
+  assert.deepEqual(queries.splice(0).sort(), ['antigravity', 'grok']);
   assert.equal(ambiguous.status, 'ambiguous');
-  assert.deepEqual(ambiguous.choices, [grok, codex]);
+  assert.deepEqual(ambiguous.choices, [
+    { provider: 'antigravity', agentLabel: '[Antigravity]', model: 'gemini-pro-orchestrator-neon' }, grok,
+  ]);
   assert.equal((await route('set', { model: 'grok-4.7', effort: 'high' })).status, 'error');
-  assert.equal((await route('set', { model: codex.model, effort: 'ultra' })).status, 'invalid');
+  assert.equal((await route('set', { model: claude.model, effort: 'ultra' })).status, 'invalid');
   assert.deepEqual((await route('resolve')).route, neon);
   models[0]!.models = models[0]!.models.filter(row => !row.id.endsWith('-high'));
   assert.equal((await route('resolve')).status, 'error');
   available.delete('agy');
-  assert.equal((await route('resolve')).error, 'Available ACP harnesses: [Grok], [Codex].');
+  assert.equal((await route('resolve')).error, 'Available ACP harnesses: [Grok], [Claude].');
   available.clear();
   assert.equal((await route('resolve')).error, 'No supported ACP harnesses are available.');
   assert.equal((await route('clear')).status, 'cleared');

@@ -2,12 +2,21 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { bindingId, routeSchema, RouteError, type Route } from './schema.js';
+import { bindingId, providerId, routeSchema, RouteError, type Route } from './schema.js';
 
 const snapshot = z.object({ routeId: z.string().uuid(), route: routeSchema }).strict();
+const retiredRoute = routeSchema.innerType().extend({
+  provider: z.string().refine(value => !providerId.safeParse(value).success),
+  agentLabel: z.string().regex(/^\[[^\]]+\]$/),
+}).strict().refine(route => route.agentLabel.slice(1, -1).toLowerCase() === route.provider &&
+  (!route.effort || !!route.model));
+const retiredSnapshot = snapshot.extend({ route: retiredRoute });
 const selection = snapshot.refine(value => !!value.route.model, 'A standing preference requires a model.');
 const assignment = snapshot.extend({ defaultId: z.string().uuid().optional() }).strict()
   .refine(value => !value.defaultId || !!value.route.model, 'An inherited assignment requires a model.');
+const storedSelection = selection.or(retiredSnapshot.refine(value => !!value.route.model).transform(() => null));
+const storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: z.string().uuid().optional() }).strict()
+  .refine(value => !value.defaultId || !!value.route.model).transform(() => null));
 export const approvalMode = z.enum(['orchestrator', 'human']);
 const policy = z.object({ mode: approvalMode, revision: z.string().uuid() }).strict();
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -42,7 +51,7 @@ export async function privateDirectory(root: string, segments: string[], create 
   }
 }
 
-async function load<T>(path: string, schema: z.ZodType<T>): Promise<T | null> {
+async function load<T>(path: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>): Promise<T | null> {
   try {
     const stat = await lstat(path);
     if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || stat.size > 2048) throw storageError();
@@ -77,7 +86,7 @@ export async function readSessionRoute(
   for (const space of await readdir(path)) {
     if (!/^[0-9a-f]{64}$/.test(space)) continue;
     const dir = await directory(baseDir, [owner, space]);
-    const info = dir && await load(join(dir, 'default.json'), selection);
+    const info = dir && await load(join(dir, 'default.json'), storedSelection);
     if (!info) continue;
     if (active) return null;
     active = info.route;
@@ -94,7 +103,7 @@ export class RouteStore {
 
   async current() {
     const dir = await directory(this.root, this.scope);
-    return dir ? load(join(dir, 'default.json'), selection) : null;
+    return dir ? load(join(dir, 'default.json'), storedSelection) : null;
   }
 
   async permissions() {
@@ -127,21 +136,21 @@ export class RouteStore {
 
   async hasAssignment(taskId: string) {
     const dir = await directory(this.root, this.scope);
-    return !!dir && !!await load(join(dir, `${hash(taskId)}.json`), assignment);
+    return !!dir && !!await load(join(dir, `${hash(taskId)}.json`), storedAssignment);
   }
 
   async claim(taskId: string, routeId: string, request: { provider?: string; model?: string; effort?: string }) {
     const dir = await directory(this.root, this.scope);
     if (!dir) throw storageError();
     const path = join(dir, `${hash(taskId)}.json`);
-    const info = await load(path, assignment);
+    const info = await load(path, storedAssignment);
     if (!info || info.routeId !== routeId || info.route.provider !== request.provider ||
         info.route.model !== request.model || info.route.effort !== request.effort) {
       throw new RouteError('Missing, stale or mismatched task handoff. Ask the orchestrator to resolve it again.');
     }
     // Only one wrapper can consume the handoff, even across separate MCP processes.
     await writeFile(`${path}.${routeId}.used`, '', { flag: 'wx', mode: 0o600 });
-    const latest = await load(path, assignment);
+    const latest = await load(path, storedAssignment);
     if (latest?.routeId !== routeId || (info.defaultId && (await this.current())?.routeId !== info.defaultId)) {
       throw new RouteError('This handoff has changed. Ask the orchestrator to resolve it again.');
     }

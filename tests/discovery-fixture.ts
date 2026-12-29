@@ -10,7 +10,6 @@ export function ready(adapter: HarnessAdapter) {
     provider: adapter.id, displayName: adapter.displayName, agentLabel: adapter.agentLabel,
     binary: adapter.binary, protocol: 'acp', launch: adapter.launch,
     version: SUPPORTED_VERSIONS[adapter.id as keyof typeof SUPPORTED_VERSIONS],
-    ...(adapter.id === 'codex' ? { acpBridge: 'local-app-server' as const } : {}),
     ...(adapter.id === 'claude' ? { acpBridge: 'local-agent-sdk' as const } : {}),
     available: true, status: 'available',
   });
@@ -31,13 +30,6 @@ esac
 case "$*" in
   "--no-auto-update --version") echo '${UNIFIED_GROK_VERSION}' ;;
   "--no-auto-update agent stdio --help") echo 'Usage: grok agent stdio [OPTIONS]' ;;
-  *) exit 2 ;;
-esac
-`, { mode: 0o700 });
-  await writeFile(join(dir, 'codex'), `#!/bin/sh
-case "$*" in
-  "--version") echo 'codex-cli ${SUPPORTED_VERSIONS.codex}' ;;
-  "app-server --help") printf '%s\\n' 'Usage: codex app-server [OPTIONS] [COMMAND]' '  --stdio' ;;
   *) exit 2 ;;
 esac
 `, { mode: 0o700 });

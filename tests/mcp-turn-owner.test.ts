@@ -193,10 +193,10 @@ describe('Orchestrator turn decisions', () => {
     assert.equal(await edit, 'deny');
   });
 
-  it('never sends ineligible actions, Codex, or noninteractive requests to the broker', async t => {
+  it('never sends ineligible actions, unknown providers, or noninteractive requests to the broker', async t => {
     let calls = 0;
     const review: ReviewHandler = async (_, __, ready) => { calls++; ready(); return 'allow_once'; };
-    for (const overrides of [{ provider: 'codex' }, { provider: 'other' }, { interactive: false }, { conversationId: undefined }]) {
+    for (const overrides of [{ provider: 'unregistered-provider' }, { provider: 'other' }, { interactive: false }, { conversationId: undefined }]) {
       const turn = new Turn({ ...options, ...overrides, review });
       t.after(turn.cancel);
       assert.equal(await turn.onPermission(action, signal), 'deny');

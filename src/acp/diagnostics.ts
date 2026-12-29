@@ -26,7 +26,7 @@ export type FileContentEvidence = z.infer<typeof fileContentEvidence>;
 
 /** One per denied action: the first gate that stopped it. */
 export const PERMISSION_DENIAL_REASONS = [
-  // ACP client, before the permission policy sees the request.
+  // Retained for saved run history; no current provider emits it.
   'no_escalation',
   // Permission policy (decidePermission), in order of precedence.
   'request_cancelled',

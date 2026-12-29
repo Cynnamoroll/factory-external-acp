@@ -4063,13 +4063,13 @@ function isSafeEffort(value) {
 }
 
 // src/routing/schema.ts
-var providerId = external_exports.enum(["antigravity", "grok", "codex", "claude"]);
+var providerId = external_exports.enum(["antigravity", "grok", "claude"]);
 var effortId = external_exports.string().refine(isSafeEffort, "Unsupported effort.");
 var modelId = external_exports.string().refine(isSafeModelId, "Invalid model ID.");
 var bindingId = external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 var routeSchema = external_exports.object({
   provider: providerId,
-  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Codex]", "[Claude]"]),
+  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Claude]"]),
   model: modelId.optional(),
   effort: effortId.optional()
 }).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model), "Inconsistent route.");
@@ -4174,8 +4174,15 @@ import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypt
 import { lstat as lstat2, mkdir as mkdir2, readFile as readFile2, readdir as readdir2, realpath as realpath2, rename as rename2, rm, writeFile as writeFile2 } from "node:fs/promises";
 import { isAbsolute as isAbsolute2, join as join2, resolve as resolve2 } from "node:path";
 var snapshot = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
+var retiredRoute = routeSchema.innerType().extend({
+  provider: external_exports.string().refine((value) => !providerId.safeParse(value).success),
+  agentLabel: external_exports.string().regex(/^\[[^\]]+\]$/)
+}).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model));
+var retiredSnapshot = snapshot.extend({ route: retiredRoute });
 var selection = snapshot.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
+var storedSelection = selection.or(retiredSnapshot.refine((value) => !!value.route.model).transform(() => null));
+var storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model).transform(() => null));
 var approvalMode = external_exports.enum(["orchestrator", "human"]);
 var policy = external_exports.object({ mode: approvalMode, revision: external_exports.string().uuid() }).strict();
 var hash = (text) => createHash2("sha256").update(text).digest("hex");
@@ -4225,7 +4232,7 @@ async function readSessionRoute(sessionId, baseDir = process.env.DROID_PLUGIN_DA
   for (const space of await readdir2(path)) {
     if (!/^[0-9a-f]{64}$/.test(space)) continue;
     const dir = await directory(baseDir, [owner2, space]);
-    const info = dir && await load(join2(dir, "default.json"), selection);
+    const info = dir && await load(join2(dir, "default.json"), storedSelection);
     if (!info) continue;
     if (active) return null;
     active = info.route;

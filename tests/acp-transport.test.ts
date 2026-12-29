@@ -271,7 +271,7 @@ describe('verified ACP settings', () => {
     assert.deepEqual(normalizeModelSelection('antigravity', 'gemini-pro-orchestrator-neon'),
       { model: 'gemini-pro-orchestrator-neon' });
     assert.deepEqual(normalizeModelSelection('grok', 'grok-4.7-high'), { model: 'grok-4.7-high' });
-    assert.deepEqual(normalizeModelSelection('codex', 'sample-low'), { model: 'sample-low' });
+    assert.deepEqual(normalizeModelSelection('claude', 'sample-low'), { model: 'sample-low' });
     assert.throws(() => normalizeModelSelection('antigravity', 'gemini-4-neon-high', 'xhigh'));
     for (const level of ['none', 'minimal', 'low', 'medium', 'high', 'extra', 'xhigh', 'max']) assert.ok(isSafeEffort(level));
     for (const level of ['ultra', 'High', 'high\n', 'high-max', '', null]) assert.ok(!isSafeEffort(level));

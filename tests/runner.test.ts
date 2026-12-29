@@ -303,7 +303,7 @@ describe('conversation model and effort', () => {
 
   it('keeps a model-only choice without inventing an effort, and isolates providers with the same session ID', async (t) => {
     const { request, registry, deps } = await fixture(t);
-    const models = { grok: 'grok-4.7', codex: 'gpt-5.4-mini' };
+    const models = { grok: 'grok-4.7', antigravity: 'gemini-pro-orchestrator-neon' };
     registry.run = async (id, opts) => {
       assert.equal(opts.model, models[id as keyof typeof models]);
       assert.equal(opts.effort, undefined);
