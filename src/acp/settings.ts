@@ -2,7 +2,6 @@ import { basename, isAbsolute, resolve } from 'node:path';
 import type { ClientContext, SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
 import { AntigravityAdapter } from '../adapters/antigravity.js';
 import { ClaudeAdapter } from '../adapters/claude.js';
-import { CodexAdapter } from '../adapters/codex.js';
 import { GrokAdapter } from '../adapters/grok.js';
 import type { HarnessAdapter, HarnessRunOptions } from '../adapters/types.js';
 import { isClaudeEffort, isSafeEffort, isSafeModelId, normalizeModelSelection } from '../adapters/types.js';
@@ -13,7 +12,6 @@ const agyModes = new Set(['default', 'accept-edits', 'plan']);
 const launches = new Map<string, HarnessAdapter>([
   ['antigravity', new AntigravityAdapter()],
   ['claude', new ClaudeAdapter()],
-  ['codex', new CodexAdapter()],
   ['grok', new GrokAdapter()],
 ]);
 
@@ -38,13 +36,6 @@ export function launchArgs(adapter: HarnessAdapter, options: HarnessRunOptions):
     throw new TurnError('Cannot resume an empty ACP session ID. Start a new conversation explicitly.');
   }
   const args = [...approved.args];
-  if (adapter.id === 'codex') {
-    if (options.mode !== undefined || options.sandbox !== undefined || options.addDirs?.length) {
-      throw new TurnError('Codex requires its fixed workspace sandbox. Mode, sandbox and directory overrides are unsupported.');
-    }
-    if (options.effort !== undefined && !options.model) throw new TurnError('Codex effort requires an explicit model.');
-    return args;
-  }
   if (adapter.id === 'claude') {
     if (options.mode !== undefined || options.sandbox !== undefined || options.addDirs?.length) {
       throw new TurnError('Claude Code requires its fixed acceptEdits ACP-reviewed policy. Mode, sandbox and directory overrides are unsupported.');

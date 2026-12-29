@@ -6,12 +6,12 @@ It is off by default. Export `FBE_EXPERIMENTAL_CLAUDE=1` in the environment that
 Workspace reads and edits can happen without prompting. Other eligible file requests get a one-use [permission review](#permission-review); everything else is denied, including writes to Claude settings files.
 Use a trusted disposable workspace. Effort levels require an explicit model. The applied level is confirmed before work and checked again by runtime hooks.
 
-Delegate coding tasks from Factory Droid to Antigravity, Grok Build or Codex through their official CLIs. The Workstream orchestrator owns each conversation directly; follow progress in its chat and **Tasks**.
+Delegate coding tasks from Factory Droid to Antigravity or Grok Build through their official CLIs. The Workstream orchestrator owns each conversation directly; follow progress in its chat and **Tasks**.
 
 ## Install
 
 On Linux x86-64, you need Factory Droid, Node.js 22+, Git and at least one authorized CLI:
-Antigravity, unified Grok Build or Codex. Compatible older and newer clients can appear;
+Antigravity or unified Grok Build. Compatible older and newer clients can appear;
 there is no exact-version pin. Discovery checks the CLI's protocol launch capabilities
 and reports its actual version. Required session and safety controls are checked before work.
 
@@ -51,6 +51,6 @@ The orchestrator reviews eligible permission requests by default. To decide your
 
 **Grok edits can be blocked.** Factory denies Grok requests for native reads or edits, even in interactive sessions. Only verified foreground commands can be reviewed. Non-interactive workers cannot approve any request. If Grok requires permission to edit, the worker cannot make that edit. An action Grok allows without asking is different from a Factory approval.
 
-**Codex is for personal local use only.** It can run workspace commands without prompting. There’s no escalation: blocked actions can’t be approved.
+OpenAI/Codex subscriptions use Factory's native BYOK directly, not this plugin.
 
 [Updates and reference](docs/reference.md) · [Safety and permissions](docs/tos-safety.md) · [Supported adapters](docs/adding-adapters.md)

@@ -25,7 +25,6 @@ import type {
 import { createHarnessMcpServer } from '../src/mcp/server.js';
 import { RunStore } from '../src/runner/index.js';
 import { isolatedBinaries, ready } from './discovery-fixture.js';
-import { writeCodexPeer } from './fixtures/codex-peer.js';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,71 +43,6 @@ function parseToolText(result: Record<string, unknown>): Record<string, unknown>
   assert.equal(typeof first.text, 'string');
   return JSON.parse(first.text!) as Record<string, unknown>;
 }
-
-it('runs the Codex bridge across MCP and CLI processes and refuses escalation without replay', async t => {
-  const home = await mkdtemp(join(tmpdir(), 'fbe-codex-controls-'));
-  const repo = await createTempGitRepo();
-  const client = new Client({ name: 'codex-controls', version: '1' });
-  t.after(async () => {
-    await client.close();
-    await repo.cleanup();
-    await rm(home, { recursive: true, force: true });
-  });
-  const bin = await isolatedBinaries(home);
-  await writeCodexPeer(bin);
-  const env = { HOME: home, PATH: bin, DROID_PLUGIN_DATA: join(home, 'data') };
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['--import', 'tsx', join(repoRoot, 'src/mcp/server.ts')], cwd: repoRoot, env,
-  }));
-  const call = async (name: string, args: Record<string, unknown>) =>
-    parseToolText(await client.callTool({ name, arguments: args }));
-  const cli = (...args: string[]) => execFileAsync(process.execPath,
-    ['--import', 'tsx', join(repoRoot, 'src/cli/main.ts'), ...args, '--provider', 'codex', '--json'],
-    { cwd: repoRoot, env, timeout: 10_000 });
-
-  const models = await call('harness_models', { provider: 'codex' });
-  assert.deepEqual((models.models as Array<{ id: string }>).map(m => m.id), ['a', 'b']);
-  assert.deepEqual(JSON.parse((await cli('models')).stdout).models, models.models);
-  const args = { provider: 'codex', cwd: repo.dir, prompt: 'Fixture', interactive: false, timeoutSeconds: 5 };
-  const first = await call('harness_run', args);
-  assert.equal(first.status, 'success', String(first.error));
-  assert.equal(first.agentLabel, '[Codex]');
-  assert.equal(first.conversationId, 'thread-1');
-  assert.equal(first.response, 'Ready now');
-  const more = await cli('continue', '-c', first.conversationId, '--cwd', repo.dir, 'Continue');
-  const resumed = JSON.parse(more.stdout);
-  assert.equal(resumed.record.conversationId, first.conversationId);
-  assert.equal(resumed.record.protocol, 'acp');
-  assert.equal(resumed.adapterResult.response, 'Ready now');
-  assert.match(more.stderr, /without prompting.*All permission requests are denied/);
-
-  await writeFile(join(bin, 'case'), 'denied');
-  const denied = await call('harness_continue', { ...args, conversationId: first.conversationId, interactive: true });
-  assert.equal(denied.status, 'denied');
-  assert.equal(denied.permission, undefined);
-  assert.match(String(denied.nextStep), /Do not seek approval or replay/);
-  const status = await call('harness_status', { runId: denied.runId });
-  const history = await call('harness_status', {});
-  const warning = /Codex sandbox.*temporary.*log.*empty log is inconclusive/i;
-  for (const data of [first, denied, status.run as Call]) {
-    assert.match(String(data.warnings), warning);
-    assert.deepEqual((data.gitAudit as Call).blockedGitCommands, []);
-    assert.equal((data.gitAudit as Call).recordedBlockedGitAttempts, 0);
-  }
-  assert.equal(history.count, 3);
-  for (const item of history.runs as Call[]) {
-    assert.match(String(item.warnings), warning);
-    assert.equal(item.recordedBlockedGitAttempts, 0);
-  }
-  assert.doesNotMatch(JSON.stringify([first, more, denied]), /PRIVATE|OLD|allow_once|harness_decide/);
-  const trace = (await readFile(join(bin, 'trace'), 'utf8')).trim().split('\n');
-  assert.deepEqual(trace.filter(line => !/^\d+$|^initialize[d]?$/.test(line)), [
-    'model/list', 'model/list', 'model/list', 'model/list',
-    'thread/start', 'turn/start', 'thread/unsubscribe',
-    'thread/resume', 'turn/start', 'thread/unsubscribe',
-    'thread/resume', 'turn/start', 'cancel', 'thread/unsubscribe',
-  ]);
-});
 
 describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_modules)', () => {
   it('runs bundled plugin/bin/mcp-server.mjs from /tmp with no node_modules and serves all 13 tools', async () => {
@@ -173,8 +107,6 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
         agentLabel: string;
         status: string;
         acpBridge?: string;
-        approvalPolicy?: string;
-        permissionNotice?: string;
       }>;
       assert.ok(
         providers.some(
@@ -189,12 +121,7 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
             p.agentLabel === '[Grok]',
         ),
       );
-      assert.deepEqual(providers.map((p) => p.provider).sort(), ['antigravity', 'codex', 'grok']);
-      const codex = providers.find(p => p.provider === 'codex')!;
-      assert.equal(codex.agentLabel, '[Codex]');
-      assert.equal(codex.acpBridge, 'local-app-server');
-      assert.equal(codex.approvalPolicy, 'no-escalation');
-      assert.match(codex.permissionNotice ?? '', /without prompting/);
+      assert.deepEqual(providers.map((p) => p.provider).sort(), ['antigravity', 'grok']);
       assert.equal(
         (listData.policy as { mandatoryAgentLabeling: boolean }).mandatoryAgentLabeling,
         true,
@@ -550,13 +477,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       );
       const doctorJson = JSON.parse(doctorExec.stdout) as {
         version: string;
-        providers: Array<{ provider: string; approvalPolicy?: string }>;
+        providers: Array<{ provider: string }>;
         binaries: { git: string | null };
       };
       assert.equal(doctorJson.version, '0.5.5');
       assert.ok(doctorJson.binaries.git);
-      assert.deepEqual(doctorJson.providers.map(p => p.provider).sort(), ['antigravity', 'codex', 'grok']);
-      assert.equal(doctorJson.providers.find(p => p.provider === 'codex')?.approvalPolicy, 'no-escalation');
+      assert.deepEqual(doctorJson.providers.map(p => p.provider).sort(), ['antigravity', 'grok']);
 
       const auditExec = await execFileAsync(
         process.execPath,

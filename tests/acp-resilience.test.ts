@@ -22,67 +22,6 @@ async function writePeer(t: TestContext, name: string, source: string) {
 }
 
 describe('ACP transport, CLI parsing, and MCP efficiency regressions', () => {
-  it('tolerates blank lines and CRLF framing on App Server stdout for models and turns', async t => {
-    const peer = `#!${process.execPath}
-const { createInterface } = require('node:readline');
-const args = process.argv.slice(2).join(' ');
-if (args === '--version') { console.log('codex-cli ${SUPPORTED_VERSIONS.codex}'); process.exit(0); }
-if (args === 'app-server --help') { console.log('Usage: codex app-server [OPTIONS]\\n  --stdio'); process.exit(0); }
-if (args !== 'app-server --stdio') process.exit(2);
-const send = (m) => process.stdout.write('\\r\\n' + JSON.stringify(m) + '\\r\\n   \\r\\n');
-createInterface({ input: process.stdin }).on('line', (line) => {
-  if (!line.trim()) return;
-  const m = JSON.parse(line);
-  if (m.method === 'initialize') send({ id: m.id, result: { userAgent: 'codex/0.178.0' } });
-  else if (m.method === 'model/list') send({ id: m.id, result: { data: [{ id: 'gpt-5.3-codex', model: 'gpt-5.3-codex', displayName: 'GPT-5.3', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }], nextCursor: null } });
-  else if (m.method === 'thread/start') send({ id: m.id, result: { thread: { id: 'th-1', cwd: m.params.cwd }, cwd: m.params.cwd, model: 'gpt-5.3-codex', reasoningEffort: 'high', approvalPolicy: m.params.approvalPolicy, approvalsReviewer: 'user', sandbox: { type: 'workspaceWrite', writableRoots: [m.params.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } } });
-  else if (m.method === 'turn/start') {
-    send({ id: m.id, result: { turn: { id: 'tn-1' } } });
-    send({ method: 'item/agentMessage/delta', params: { threadId: 'th-1', turnId: 'tn-1', itemId: 'i1', delta: 'Blank-line safe.' } });
-    send({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 'tn-1', status: 'completed' } } });
-  } else if (m.method === 'thread/unsubscribe') send({ id: m.id, result: { status: 'unsubscribed' } });
-});
-`;
-    const { dir, binaryPath } = await writePeer(t, 'codex', peer);
-    const registry = createDefaultRegistry(undefined, undefined, { binaryPath, defaultTimeoutSeconds: 5, killGraceMs: 200 });
-    const adapter = registry.get('codex');
-    const info = await adapter.checkAvailability({ cwd: dir, path: `${dir}:/usr/bin` });
-    assert.equal(info.available, true);
-    const models = await adapter.listModels(info);
-    assert.deepEqual(models.map(m => m.id), ['gpt-5.3-codex']);
-    const result = await registry.run('codex', { prompt: 'hello', cwd: dir, extraEnv: { PATH: `${dir}:/usr/bin` } });
-    assert.equal(result.status, 'success', result.error);
-    assert.equal(result.response, 'Blank-line safe.');
-  });
-
-  it('buffers early App Server turn notifications emitted before the turn/start reply', async t => {
-    const peer = `#!${process.execPath}
-const { createInterface } = require('node:readline');
-const args = process.argv.slice(2).join(' ');
-if (args === '--version') { console.log('codex-cli ${SUPPORTED_VERSIONS.codex}'); process.exit(0); }
-if (args === 'app-server --help') { console.log('Usage: codex app-server [OPTIONS]\\n  --stdio'); process.exit(0); }
-if (args !== 'app-server --stdio') process.exit(2);
-const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
-createInterface({ input: process.stdin }).on('line', (line) => {
-  if (!line.trim()) return;
-  const m = JSON.parse(line);
-  if (m.method === 'initialize') send({ id: m.id, result: { userAgent: 'codex/0.178.0' } });
-  else if (m.method === 'model/list') send({ id: m.id, result: { data: [{ id: 'gpt-5.3-codex', model: 'gpt-5.3-codex', displayName: 'GPT-5.3', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }], nextCursor: null } });
-  else if (m.method === 'thread/start') send({ id: m.id, result: { thread: { id: 'th-early', cwd: m.params.cwd }, cwd: m.params.cwd, model: 'gpt-5.3-codex', reasoningEffort: 'high', approvalPolicy: m.params.approvalPolicy, approvalsReviewer: 'user', sandbox: { type: 'workspaceWrite', writableRoots: [m.params.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } } });
-  else if (m.method === 'turn/start') {
-    // Emit delta and completion BEFORE replying to turn/start.
-    send({ method: 'item/agentMessage/delta', params: { threadId: 'th-early', turnId: 'tn-early', itemId: 'i1', delta: 'Early frame preserved.' } });
-    send({ method: 'turn/completed', params: { threadId: 'th-early', turn: { id: 'tn-early', status: 'completed' } } });
-    send({ id: m.id, result: { turn: { id: 'tn-early' } } });
-  } else if (m.method === 'thread/unsubscribe') send({ id: m.id, result: { status: 'unsubscribed' } });
-});
-`;
-    const { dir, binaryPath } = await writePeer(t, 'codex', peer);
-    const registry = createDefaultRegistry(undefined, undefined, { binaryPath, defaultTimeoutSeconds: 5, killGraceMs: 200 });
-    const result = await registry.run('codex', { prompt: 'hello', cwd: dir, extraEnv: { PATH: `${dir}:/usr/bin` } });
-    assert.equal(result.status, 'success', result.error);
-    assert.equal(result.response, 'Early frame preserved.');
-  });
 
   it('strips ANSI CSI and OSC escape sequences from CLI model catalog output', () => {
     const agyOut = '\x1b[2mFetching models...\x1b[0m\n\x1b[32mgemini-4-neon\x1b[0m\t\x1b[1mGemini 4 Neon\x1b[0m\n\x1b]0;title\x07gemini-4-pro\tGemini 4 Pro\n';

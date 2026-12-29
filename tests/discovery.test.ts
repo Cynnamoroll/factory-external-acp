@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
@@ -17,7 +16,7 @@ import { GrokAdapter } from '../src/adapters/grok.js';
 import { createDefaultRegistry, HarnessRegistry } from '../src/adapters/registry.js';
 import { runCli } from '../src/cli/main.js';
 import {
-  approvalRestrictions, detectInstallation, inspectProviders, matchesRelease, selectProvider,
+  detectInstallation, inspectProviders, matchesRelease, selectProvider,
   type InstallationProbe,
 } from '../src/discovery/index.js';
 import { createHarnessMcpServer } from '../src/mcp/server.js';
@@ -31,48 +30,46 @@ async function workspace(t: TestContext) {
 }
 
 describe('Quiet installation detection', () => {
-  it('accepts different client versions while requiring the approved bridge marker', () => {
+  it('accepts different native client versions without a bridge marker', () => {
     for (const [provider, version, older, newer] of [
       ['antigravity', '1.5.29', '1.5.27', '1.5.30'],
       ['grok', '2.0.15', '1.0.106', '2.0.16'],
-      ['codex', '0.177.3', '0.175.0', '0.177.4'],
     ] as const) {
-      const acpBridge = provider === 'codex' ? 'local-app-server' : undefined;
-      assert.equal(matchesRelease(provider, { version, acpBridge }), true);
-      assert.equal(matchesRelease(provider, { version, acpBridge: acpBridge ? undefined : 'local-app-server' }), false);
+      assert.equal(matchesRelease(provider, { version }), true);
+      assert.equal(matchesRelease(provider, { version, acpBridge: 'local-agent-sdk' }), false);
       for (const supported of [older, newer, `${version}-rc.1`, `${version}+build`]) {
-        assert.equal(matchesRelease(provider, { version: supported, acpBridge }), true);
+        assert.equal(matchesRelease(provider, { version: supported }), true);
       }
       for (const invalid of [undefined, '', 'not-a-version', `${version}\nother`]) {
-        assert.equal(matchesRelease(provider, { version: invalid, acpBridge }), false);
+        assert.equal(matchesRelease(provider, { version: invalid }), false);
       }
     }
     assert.equal(matchesRelease('unregistered', {}), false);
   });
 
-  it('checks only the installed Codex CLI, not account launchers, candidates or workspace shadows', async (t) => {
+  it('checks only the installed Antigravity CLI, not account launchers, candidates or workspace shadows', async (t) => {
     const root = await workspace(t);
     const bin = await isolatedBinaries(root);
     const wrapper = join(root, 'omarchy', 'agent-accounts', 'bin');
     await mkdir(wrapper, { recursive: true });
-    await symlink(join(bin, 'codex'), join(wrapper, 'codex'));
+    await symlink(join(bin, 'agy'), join(wrapper, 'agy'));
     const probes: string[][] = [];
     const check = async (name: string, directory?: string) => {
       probes.push([name, directory ?? '']);
       return true;
     };
-    assert.deepEqual(await detectInstallation('codex', root, `${wrapper}:${bin}`, check),
+    assert.deepEqual(await detectInstallation('agy', root, `${wrapper}:${bin}`, check),
       { installed: true, source: 'omarchy' });
-    assert.deepEqual(probes, [['codex', bin]]);
-    assert.equal((await detectInstallation('codex', root, wrapper, check)).installed, false);
-    assert.deepEqual(await detectInstallation('codex', root, bin, async () => false),
+    assert.deepEqual(probes, [['agy', bin]]);
+    assert.equal((await detectInstallation('agy', root, wrapper, check)).installed, false);
+    assert.deepEqual(await detectInstallation('agy', root, bin, async () => false),
       { installed: false, source: 'omarchy' });
-    assert.deepEqual(await detectInstallation('codex', root, bin, async () => null),
+    assert.deepEqual(await detectInstallation('agy', root, bin, async () => null),
       { installed: true, source: 'path' });
-    assert.deepEqual(await detectInstallation(join(bin, 'codex'), root, '', check),
+    assert.deepEqual(await detectInstallation(join(bin, 'agy'), root, '', check),
       { installed: true, source: 'path' });
-    assert.equal((await detectInstallation('codex', bin, bin, check)).installed, null);
-    assert.equal((await detectInstallation('codex-acp', root, bin, check)).installed, null);
+    assert.equal((await detectInstallation('agy', bin, bin, check)).installed, null);
+    assert.equal((await detectInstallation('unsupported-acp', root, bin, check)).installed, null);
     assert.equal(probes.length, 2);
   });
 
@@ -329,97 +326,6 @@ async function controls(t: TestContext, registry: HarnessRegistry, runStore: Run
 }
 
 describe('Installed ACP choices', () => {
-  it('shows the Codex bridge only after the verified version and stdio checks', async t => {
-    const root = await workspace(t);
-    const bin = await isolatedBinaries(root);
-    const binaryPath = join(bin, 'codex');
-    const registry = createDefaultRegistry(
-      { binaryPath: join(bin, 'agy') },
-      { binaryPath: join(bin, 'grok') },
-      { binaryPath },
-      { binaryPath: join(bin, 'claude') },
-    );
-    const { call, cli } = await controls(t, registry, new RunStore({ baseDir: join(root, 'data') }));
-    const list = await call('harness_list');
-    assert.deepEqual(list.providers.map((p: { provider: string }) => p.provider).sort(), ['antigravity', 'codex', 'grok']);
-    assert.equal(list.defaultProvider, 'antigravity');
-    const codex = list.providers.find((p: { provider: string }) => p.provider === 'codex');
-    assert.equal(codex.version, '0.177.3');
-    assert.equal(codex.agentLabel, '[Codex]');
-    assert.equal(codex.acpBridge, 'local-app-server');
-    assert.deepEqual(codex.launch, { command: 'codex', args: ['app-server', '--stdio'] });
-    assert.equal(codex.approvalPolicy, 'no-escalation');
-    assert.match(codex.permissionNotice, /builds and tests.*without prompting/);
-    assert.deepEqual(JSON.parse((await cli('doctor', '--json')).out).providers, list.providers);
-    const doctor = (await cli('doctor')).out;
-    assert.match(doctor, /\[Codex\].*ACP via local App Server bridge/);
-    assert.ok(doctor.includes(codex.permissionNotice));
-    for (const [version, flag] of [['0.175.0', '--stdio-extra'], ['0.177.3', '--stdio-extra']]) {
-      await writeFile(binaryPath, `#!/bin/sh
-case "$*" in
-  "--version") echo 'codex-cli ${version}' ;;
-  "app-server --help") printf '%s\\n' 'Usage: codex app-server [OPTIONS]' '  ${flag}' ;;
-  *) exit 2 ;;
-esac
-`);
-      assert.doesNotMatch(JSON.stringify(await call('harness_list')), /codex|local-app-server/i);
-      assert.equal((await call('harness_models', { provider: 'codex' })).error,
-        'Available ACP harnesses: [Antigravity], [Grok].');
-    }
-  });
-
-  it('preserves Codex on follow-up but cannot enable decisions or replay a denied action', async t => {
-    const { installed, actions, call, cli, cwd, registry } = await discoveryFixture(t);
-    installed.add('codex');
-    const args = { provider: 'codex', cwd, prompt: 'Scoped edit' };
-    assert.equal((await call('harness_list')).defaultProvider, null);
-    assert.equal((await call('harness_models', { provider: 'codex' })).agentLabel, '[Codex]');
-    for (const option of [{ mode: 'default' }, { sandbox: true }, { sandbox: false }, { addDirs: [cwd] }]) {
-      const rejected = await call('harness_run', { ...args, ...option });
-      assert.match(rejected.error, /unsupported/);
-    }
-    const run = registry.run;
-    const callbacks: boolean[] = [];
-    registry.run = async (...params) => {
-      callbacks.push(Boolean(params[1].onPermission));
-      return { ...await run(...params), status: 'denied', deniedActions: [{ action: 'execute', displayName: 'pnpm test' }] };
-    };
-    const starting = await call('harness_run', { ...args, interactive: true, waitSeconds: 0 });
-    assert.equal(starting.status, 'running');
-    assert.match(String(starting.warnings), /Codex sandbox.*empty log is inconclusive/i);
-    assert.equal(starting.permission, undefined);
-    const grant = await call('harness_decide', {
-      runId: starting.runId, conversationId: 'acp-session', toolCallId: 'action', requestId: randomUUID(), decision: 'allow_once',
-    });
-    assert.match(grant.error, /No action approved/);
-    const first = await call('harness_wait', { runId: starting.runId });
-    assert.equal(first.agentLabel, '[Codex]');
-    assert.equal(first.status, 'denied');
-    assert.equal(first.permission, undefined);
-    const more = await call('harness_continue', { ...args, conversationId: first.conversationId });
-    assert.equal(more.conversationId, first.conversationId);
-    assert.equal(more.provider, 'codex');
-    assert.deepEqual(more.deniedActions, [{ action: 'execute' }]);
-    assert.match(more.nextStep, /Do not seek approval or replay/);
-    const response = await cli('continue', '--provider', 'CODEX', '-c', first.conversationId, '--cwd', cwd, 'More');
-    assert.equal(response.code, 1);
-    assert.match(response.out, /^\[Codex\] Run .* \[denied\]/);
-    assert.match(response.err, /without prompting.*All permission requests are denied/);
-    assert.doesNotMatch(response.err, /interactive decisions|allow once/i);
-    assert.deepEqual(callbacks, [false, false, false]);
-    assert.deepEqual(actions.filter(a => !a.endsWith(':availability')), ['codex:models', 'codex:run', 'codex:run', 'codex:run']);
-  });
-
-  it('limits no-escalation notices to Codex without advertising it on native providers', () => {
-    const restrictions = approvalRestrictions('codex');
-    assert.equal(restrictions?.approvalPolicy, 'no-escalation');
-    assert.match(restrictions.permissionNotice, /workspace-write with sandbox networking disabled/);
-    assert.match(restrictions.permissionNotice, /edits and commands, including builds and tests, may run without prompting/);
-    assert.match(restrictions.permissionNotice, /All permission requests are denied/);
-    assert.doesNotMatch(restrictions.permissionNotice, /allow once|interactive decisions/i);
-    assert.equal(approvalRestrictions('antigravity'), undefined);
-    assert.equal(approvalRestrictions('grok'), undefined);
-  });
 
   it('CLI and MCP list models once using the verified launcher despite a cwd-relative PATH entry', async t => {
     const home = await workspace(t);
@@ -457,24 +363,12 @@ esac
     assert.equal(await readFile(trace, 'utf8'), calls.repeat(2));
   });
 
-  it('never offers or launches installed Codex when the bridge is not registered', async (t) => {
-    const native = new HarnessRegistry([new AntigravityAdapter(), new GrokAdapter()]);
-    const { installed, probes, actions, call, cli, cwd } = await discoveryFixture(t, native);
-    installed.add('codex');
-    assert.deepEqual((await call('harness_list')).providers, []);
-    assert.deepEqual(JSON.parse((await cli('doctor', '--json')).out).providers, []);
-    const rejected = await call('harness_run', { provider: 'codex', prompt: 'Scoped edit', cwd });
-    assert.equal(rejected.error, 'No supported ACP harnesses are available.');
-    assert.equal(probes.includes('codex'), false);
-    assert.deepEqual(actions, []);
-  });
-
   it('rejects mismatched bridge, provider and launcher metadata before model lookup', async (t) => {
     const { installed, call, registry, actions } = await discoveryFixture(t);
     installed.add('grok');
     const grok = registry.get('grok');
     const check = grok.checkAvailability.bind(grok);
-    for (const mismatch of [{ acpBridge: 'local-app-server' }, { provider: 'other' }, { binary: 'other' }] as const) {
+    for (const mismatch of [{ acpBridge: 'local-agent-sdk' }, { provider: 'other' }, { binary: 'other' }] as const) {
       grok.checkAvailability = async () => ({ ...await check(), ...mismatch });
       assert.deepEqual((await call('harness_list')).providers, []);
       const rejected = await call('harness_models', { provider: 'grok' });
@@ -503,7 +397,7 @@ esac
     const both = await call('harness_list');
     assert.equal(both.providers.length, 2);
     assert.equal(both.defaultProvider, 'antigravity');
-    assert.doesNotMatch(JSON.stringify(both.providers), /permissionNotice|approvalPolicy|codex/i);
+    assert.doesNotMatch(JSON.stringify(both.providers), /permissionNotice|approvalPolicy/i);
     registry.get('grok').checkAvailability = async () => { throw new Error('unusable'); };
     const report = await cli('doctor', '--json');
     assert.equal(report.code, 0);
@@ -573,16 +467,16 @@ esac
       ['harness_run', absent],
       ['harness_continue', { ...absent, conversationId: 'nonexistent' }],
       ['harness_models', { provider: 'grok' }],
-      ['harness_run', { ...absent, provider: 'codex' }],
-      ['harness_continue', { ...absent, provider: 'codex', conversationId: 'nonexistent' }],
-      ['harness_models', { provider: 'codex' }],
+      ['harness_run', { ...absent, provider: 'agy' }],
+      ['harness_continue', { ...absent, provider: 'agy', conversationId: 'nonexistent' }],
+      ['harness_models', { provider: 'agy' }],
       ['harness_models', { provider: 'not-registered' }],
     ] as const) {
       const response = await call(name, args);
       assert.equal(response.error, message);
-      assert.doesNotMatch(JSON.stringify(response), /grok|codex|not-registered|install|prompt|login/i);
+      assert.doesNotMatch(JSON.stringify(response), /grok|agy|not-registered|install|prompt|login/i);
     }
-    for (const provider of ['grok', 'codex']) {
+    for (const provider of ['grok', 'agy']) {
       const rejected = await cli('run', '--provider', provider, '--cwd', cwd, 'Scoped edit');
       assert.equal(rejected.err.trim(), message);
       assert.equal(rejected.code, 1);

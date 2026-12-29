@@ -9,7 +9,6 @@ import {
 } from '@agentclientprotocol/sdk/unstable';
 import type { HarnessAdapter, HarnessEvent, HarnessRunOptions, HarnessRunResult } from '../adapters/types.js';
 import { vettedEnv } from '../adapters/worker-env.js';
-import { codexEnv, connectCodex } from '../codex/index.js';
 import type { PermissionDenialDetail, PermissionDenialReason } from './diagnostics.js';
 import { TurnEvents } from './events.js';
 import { checkPreviewFields } from './antigravity-input.js';
@@ -19,7 +18,6 @@ import { configure, launchArgs, matchesSettings, TurnError } from './settings.js
 export { isEligiblePermission } from './permissions.js';
 
 function workerEnv(provider: string, { cwd, extraEnv }: HarnessRunOptions): NodeJS.ProcessEnv {
-  if (provider === 'codex') return codexEnv(cwd, extraEnv);
   if (provider === 'antigravity') return { ...process.env, ...extraEnv, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
   return vettedEnv(provider, cwd, extraEnv);
 }
@@ -81,11 +79,6 @@ async function session(
   }
   const caps = init.agentCapabilities;
   const params: NewSessionRequest = { cwd: options.cwd, mcpServers: [] };
-  if (events.result.provider === 'codex' && options.model !== undefined) {
-    if (!caps?.sessionCapabilities?.options) throw new TurnError('Codex did not advertise initial session settings.');
-    params.configOptions = [{ configId: 'model', value: options.model }];
-    if (options.effort !== undefined) params.configOptions.push({ configId: 'thought_level', value: options.effort });
-  }
   let sessionId = options.conversationId;
   let config: SessionConfigOption[];
   signal.throwIfAborted();
@@ -133,11 +126,9 @@ async function execute(
 ) {
   const args = launchArgs(adapter, options);
   const result = events.result;
-  const disclosure = adapter.id === 'codex'
-    ? 'Codex workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. No escalation approvals are available.'
-    : adapter.id === 'claude'
-      ? 'Claude Agent SDK: workspace reads, searches, and edits may run without prompting; other eligible requests are sent via ACP for review. No shell or bypass.'
-      : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
+  const disclosure = adapter.id === 'claude'
+    ? 'Claude Agent SDK: workspace reads, searches, and edits may run without prompting; other eligible requests are sent via ACP for review. No shell or bypass.'
+    : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
   result.warnings.push(disclosure);
   events.emit({ type: 'status', state: 'starting', message: disclosure });
   const decisions = new AbortController();
@@ -157,10 +148,6 @@ async function execute(
     })
     .onRequest('session/request_permission', async ({ params, signal: withdrawn }) => {
       if (!live || params.sessionId !== result.conversationId || signal.aborted) {
-        return { outcome: { outcome: 'cancelled' } };
-      }
-      if (adapter.id === 'codex') {
-        events.deny(params.toolCall.toolCallId, params.toolCall.kind, undefined, 'no_escalation');
         return { outcome: { outcome: 'cancelled' } };
       }
       let blockedLabel: string | undefined;
@@ -198,7 +185,6 @@ async function execute(
     if (result.exitCode !== 0 && result.status === 'success') throw new TurnError('Claude SDK worker exited abnormally.');
     return;
   }
-  if (adapter.id === 'codex' && !env.PATH) throw new TurnError('Codex requires the guarded worker PATH.');
   const child = spawn(adapter.binary, args, {
     cwd: options.cwd, env, detached: process.platform !== 'win32',
   });
@@ -224,9 +210,7 @@ async function execute(
     const stream = ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout));
     return adapter.id === 'antigravity' ? checkPreviewFields(stream) : stream;
   };
-  const connection = adapter.id === 'codex'
-    ? connectCodex(app, child, options.cwd, env.PATH!, onDrift)
-    : app.connect(nativeStream());
+  const connection = app.connect(nativeStream());
   let cleanupSignal: NodeJS.Signals | undefined;
   let closeAcknowledged = false;
   try {

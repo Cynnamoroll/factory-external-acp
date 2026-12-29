@@ -96,13 +96,8 @@ export class TurnEvents {
     }
     if (u.sessionUpdate === 'plan') this.emit({ type: 'status', state: 'planning' });
     if (u.sessionUpdate !== 'tool_call' && u.sessionUpdate !== 'tool_call_update') return;
-    if (this.result.provider === 'codex' && u._meta?.['factory/denied'] === true) {
-      this.deny(u.toolCallId, u.kind, undefined, 'no_escalation');
-    } else if (this.result.provider === 'claude' && u._meta?.['factory/denied'] === true) {
+    if (this.result.provider === 'claude' && u._meta?.['factory/denied'] === true) {
       this.deny(u.toolCallId, u.kind, undefined, 'request_ineligible');
-    } else if (this.result.provider === 'codex' && u._meta?.['factory/providerDeclined'] === true) {
-      this.deny(u.toolCallId, u.kind);
-      this.signal('provider_refused');
     }
     let tool = this.tools.get(u.toolCallId);
     const resolvedKind = normalizeToolKind(this.result.provider, u);
@@ -128,7 +123,7 @@ export class TurnEvents {
     this.emit({ type: 'tool_end', toolName: tool.name, stepIndex: tool.stepIndex, error: tool.error, parameters: tool.parameters });
   }
 
-  complete({ stopReason, usage, _meta }: PromptResponse) {
+  complete({ stopReason, usage }: PromptResponse) {
     const r = this.result;
     r.numTurns = 1;
     if (usage) {
@@ -139,9 +134,9 @@ export class TurnEvents {
       this.emit({ type: 'checkpoint', usage: r.usage });
     }
     const progress = r.toolCalls.some(t => t.status === 'done') || !!r.response.trim();
-    // Grok and Codex can cancel a turn on rejection, even after streaming text.
+    // Grok can cancel a turn on rejection, even after streaming text.
     // An explicit local stop or deadline takes precedence in runAcpTurn.
-    if ((r.provider === 'grok' || r.provider === 'codex') && stopReason === 'cancelled' && r.deniedActions.length) {
+    if (r.provider === 'grok' && stopReason === 'cancelled' && r.deniedActions.length) {
       r.status = 'denied';
       r.error = 'An action was denied. Review changes and request a scoped follow-up if needed.';
     } else if (stopReason === 'cancelled') {
@@ -161,12 +156,6 @@ export class TurnEvents {
       r.error = 'The ACP turn or a tool did not complete. Review partial work.';
     } else {
       r.status = 'success';
-      const boundary = _meta?.['factory/codexFinal'] as { offset?: unknown; length?: unknown } | undefined;
-      if (r.provider === 'codex' && boundary?.length === r.response.length &&
-          typeof boundary.offset === 'number' && Number.isSafeInteger(boundary.offset) &&
-          boundary.offset > 0 && boundary.offset < r.response.length) {
-        r.response = r.response.slice(boundary.offset);
-      }
     }
   }
 

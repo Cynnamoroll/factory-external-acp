@@ -1,12 +1,11 @@
 # External harness adapter contract
 
-**Offer only installed, compatible harnesses.** A launcher on `PATH` alone is not enough. Antigravity and Grok expose native ACP. Codex uses the local bridge.
+**Offer only installed, compatible harnesses.** A launcher on `PATH` alone is not enough. Antigravity and Grok expose native ACP.
 
 | Provider ID | Agent label | Historical Linux x86-64 validation baseline | CLI launcher | On-demand model discovery |
 | --- | --- | --- | --- | --- |
 | `antigravity` | `[Antigravity]` | [1.5.29](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json) | `agy acp` | `agy models` |
 | `grok` | `[Grok]` | [2.0.15 unified](https://x.ai/cli/unified/latest) | `grok --no-auto-update agent stdio` | `grok --no-auto-update models` |
-| `codex` | `[Codex]` | [0.177.3](https://github.com/openai/codex/releases/tag/rust-v0.177.3) | `codex app-server --stdio` via [bridge](#codex-only-bridge) | App Server `model/list` |
 
 `SUPPORTED_VERSIONS` in `src/adapters/versions.ts` records historical validation baselines, not an allowlist. Discovery accepts older, newer and prerelease clients with recognizable CLI version output and the required protocol launch help. Report the actual version, never substitute a baseline. Discovery is offline and starts no session. At runtime, require ACP v1, supported session operations, verified model/effort and unchanged permission/sandbox safeguards; stop before work if any required control is absent or incompatible. The user manages normal installations. Do not download, install, update or bundle a private CLI.
 
@@ -18,7 +17,7 @@ Use natural language or `/harness`, `/harness-models` and `/harness-stop` with o
 
 ## Experimental SDK bridge
 
-This branch proposes a single additional exception, pending maintainer approval.
+This branch proposes a single exception, pending maintainer approval.
 The adapter is not registered by default. Set `FBE_EXPERIMENTAL_CLAUDE=1` in the CLI or MCP server environment to enable it.
 `claude` (`acpBridge: local-agent-sdk`, label from `harness_list`) uses ACP v1 to an in-process agent
 backed by the [official TypeScript SDK](https://code.claude.com/docs/en/agent-sdk/typescript).
@@ -54,23 +53,9 @@ Run `pnpm test:e2e --no-cache --retries 0 tests/claude-sdk.e2e.ts` after buildin
 This uses the actual SDK and packaged CLI/MCP server with a simulated vendor executable.
 It does not validate a subscription, a real edit by Claude Code or hosted use.
 
-## Codex-only bridge
-
-The `[Codex]` integration is for personal local use. It does not change Factory's native BYOK. Every turn, including a follow-up, goes over ACP to this project's local bridge. The bridge translates to the installed, unmodified `codex app-server --stdio` using [OpenAI's documented JSON-RPC protocol](https://developers.openai.com/codex/app-server/). Codex runs its own agent loop. The launch descriptor names the bridge's CLI target, **not a native ACP command**.
-
-Discovery reads the actual `codex-cli` version from `codex --version` and requires an explicit `--stdio` flag in `codex app-server --help`. These checks do not start App Server. Only Codex reports `acpBridge: 'local-app-server'`. Use `model/list` on demand for model discovery and to validate a selected model on start and resume. Require one visible catalog ID and check any requested effort against that entry's `supportedEfforts`. A catalog entry does not prove account access.
-
-Pass the selection as initial ACP options. The bridge maps the ID to the App Server model and verifies `model` and any requested `reasoningEffort` in the `thread/start` or `thread/resume` response. Reapply the selection on every `turn/start`. That response does not independently confirm the settings. Stop on a reported mismatch or reroute.
-
-**No Codex escalation approvals.** On thread start, resume and every turn, require `workspace-write`, sandbox networking off and [granular approvals](https://developers.openai.com/codex/config-reference/) with all categories disabled. This includes sandbox escalation, permission grants and rule-based approval prompts. Verify effective settings; reject weaker or unverified controls. Never fall back to `untrusted`, bypass the sandbox or alter the user's settings. A single approval under the retired `untrusted` policy could also authorize a [retry outside the sandbox](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/orchestrator.rs#L400-L493).
-
-Before delegation, disclose that ordinary sandbox-allowed edits and commands, including test and build scripts, may run without prompting. Reject every remaining Codex permission request. Never offer “Allow once” or replay a blocked action. Report observed denials and failures.
-
-Do not use `codex exec`, a second CLI or an external adapter. For each release, verify the effective policy, streaming, a guarded edit, same-thread continuation, cancellation, cleanup and Git protections in a disposable live pilot. Test refusals and policy mismatches offline. The 0.177.3 pilot verified worker interception by the Git guard's diagnostic and exit 126, but the temporary guard log was unavailable. Report that limitation, check Git state independently and never loosen restrictions for logging.
-
 ## Contributing an adapter
 
-Only the interactive Factory `external-harness` skill may make a contribution offer, never automatic discovery, the registry or the runner. The user must explicitly request a particular **unregistered** harness. Verify only that harness: its official CLI must already be installed and its vendor must document native ACP. The Codex exception does not extend to contributions. Do not turn prompt text into a command, execute an unknown binary, inspect account state or call a model to verify eligibility. If either check is uncertain, use the ordinary unavailable response.
+Only the interactive Factory `external-harness` skill may make a contribution offer, never automatic discovery, the registry or the runner. The user must explicitly request a particular **unregistered** harness. Verify only that harness: its official CLI must already be installed and its vendor must document native ACP. Do not turn prompt text into a command, execute an unknown binary, inspect account state or call a model to verify eligibility. If either check is uncertain, use the ordinary unavailable response.
 
 Ask once: “That CLI is installed and supports ACP, but the plugin doesn’t support it yet. Build and validate an adapter for an upstream contribution?” Offer **Build and validate** or **Not now**. A refusal ends the request. Neither choice delegates the original task, retries it or switches providers.
 
@@ -80,7 +65,7 @@ Ask once: “That CLI is installed and supports ACP, but the plugin doesn’t su
 
 ## Agent turns must use ACP
 
-Use Agent Client Protocol (ACP) for **every** turn, including retries and follow-ups. All providers except [Codex](#codex-only-bridge) must expose ACP through the unmodified official CLI itself. See [the Antigravity ACP guide](https://antigravity.google/docs/ide/extensions/acp/) and [the compliance rules](tos-safety.md). Discovery and version checks may use other documented CLI commands, but may not send prompts. No print-mode fallback, direct model API, credential bridge, or third-party wrapper.
+Use Agent Client Protocol (ACP) for **every** turn, including retries and follow-ups. Providers must expose ACP through the unmodified official CLI itself. See [the Antigravity ACP guide](https://antigravity.google/docs/ide/extensions/acp/) and [the compliance rules](tos-safety.md). Discovery and version checks may use other documented CLI commands, but may not send prompts. No print-mode fallback, direct model API, credential bridge, or third-party wrapper.
 
 `HarnessAdapter` in `src/adapters/types.ts` describes the provider, not an alternative agent loop. For example:
 
@@ -112,7 +97,7 @@ For native ACP, inspect [session configuration options](https://agentclientproto
 2. Check the requested effort against `thought_level` **after** selecting the model. A model-only request needs no effort control. Never drop a requested effort.
 3. Verify the final `currentValue` for every requested setting before `session/prompt`. Stop if a choice is missing, ambiguous, rejected or ignored, or if a live update reports a mismatch. Report `requestedModel` and `requestedEffort` separately from the confirmed `model` and `effort`.
 
-The Antigravity catalog's `gemini-4-neon-high` corresponds to `model=gemini-4-neon` and `thought_level=high`. `xhigh` is a different effort. Switching to `gemini-pro-orchestrator-neon` removed the effort selector in the 1.5.29 pilot. Unified Grok 2.0.15 confirmed switches between `grok-4.6` and `grok-4.7` without a `thought_level` selector. Reject effort requests for those sessions. Use the [bridge contract](#codex-only-bridge) for Codex.
+The Antigravity catalog's `gemini-4-neon-high` corresponds to `model=gemini-4-neon` and `thought_level=high`. `xhigh` is a different effort. Switching to `gemini-pro-orchestrator-neon` removed the effort selector in the 1.5.29 pilot. Unified Grok 2.0.15 confirmed switches between `grok-4.6` and `grok-4.7` without a `thought_level` selector. Reject effort requests for those sessions.
 
 ## Sessions, capabilities and decisions
 
@@ -120,7 +105,7 @@ The Antigravity catalog's `gemini-4-neon-high` corresponds to `model=gemini-4-ne
 - Leave the Antigravity mode unset unless explicitly requested. Apply `default`, `plan` or `accept-edits` only if advertised and verified. Unified Grok 2.0.15 advertised modes, but their semantics have not been validated. Do not expose a Grok mode selector or apply Antigravity flags or defaults to Grok.
 - Before delegating, explain that vendor rules can allow actions without prompting. Decline read-only, no-shell or always-ask requirements that cannot be enforced. Neither a requested mode nor an old CLI flag grants blanket permission.
 - Send `init` with the session ID when known. Normalize live updates as `HarnessEvent` values; keep replay, private data and raw protocol messages out of live progress. Distinguish partial work, denial, cancellation, timeout and errors from success. Close the child on every exit.
-- For an eligible Antigravity or Grok decision, call `onPermission(request, signal)`. The request identifies the conversation, tool call, workspace, title, kind, paths and optional command. Only `allow_once` can approve that specific action. Deny missing, cancelled, stale, unsafe, unknown or unanswered requests. Never ask the user to authorize a forbidden Git action. Codex never offers approvals. A provider may handle some actions internally without an ACP permission request.
+- For an eligible Antigravity or Grok decision, call `onPermission(request, signal)`. The request identifies the conversation, tool call, workspace, title, kind, paths and optional command. Only `allow_once` can approve that specific action. Deny missing, cancelled, stale, unsafe, unknown or unanswered requests. Never ask the user to authorize a forbidden Git action. A provider may handle some actions internally without an ACP permission request.
 - **Grok approval is limited to a single verified foreground Bash command.** Require the requesting session to match the active ACP session exactly, the raw and canonical inputs to agree, the highlighted words to cover the entire command and both one-shot option IDs and kinds to match. Reject unknown modifiers, background execution, file reads, edits and all other permission kinds. Keep the opaque wire ID for replay checks and give the conversation owner only a temporary random binding. A rejected action must not fall back to the generic approval flow.
 
 ### Workstream review channel

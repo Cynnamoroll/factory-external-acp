@@ -58,37 +58,10 @@ if (binary === 'droid') {
 }
 if (args === (grok ? '--no-auto-update --version' : '--version')) {
   const version = readFileSync(join(root, `${binary}-version`), 'utf8');
-  const prefix = grok ? 'grok ' : binary === 'codex' ? 'codex-cli ' : '';
+  const prefix = grok ? 'grok ' : '';
   // The unified banner also names its legacy public version. Only the leading release counts.
   const suffix = grok && version.startsWith('2.') ? ' (f5c6f2a85b5a, public 1.0.106) [unified]' : '';
   console.log(prefix + version + suffix);
-  process.exit(0);
-}
-if (binary === 'codex') {
-  // This App Server fixture accepts catalog discovery only, never ACP or a turn.
-  if (args === 'app-server --help') {
-    console.log('Usage: codex app-server [OPTIONS] [COMMAND]');
-    if (!existsSync(join(root, 'no-stdio'))) console.log('  --stdio');
-  } else if (args === 'app-server --stdio' && process.cwd() === '/') {
-    record('catalog:codex');
-    return createInterface({ input: process.stdin }).on('line', line => {
-      const { id, method, params } = JSON.parse(line);
-      if (method === 'initialize') return reply(id, { userAgent: 'codex-fixture' });
-      if (method === 'initialized') return;
-      if (method !== 'model/list' || params.includeHidden !== false) {
-        record('unexpected codex invocation');
-        process.exit(2);
-      }
-      reply(id, { data: [{
-        id: 'codex-fixture', model: 'codex-fixture', displayName: 'Shared Display', hidden: false,
-        defaultReasoningEffort: 'medium',
-        supportedReasoningEfforts: ['medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })),
-      }], nextCursor: null });
-    });
-  } else {
-    record('unexpected codex invocation');
-    process.exit(2);
-  }
   process.exit(0);
 }
 const launch = grok ? '--no-auto-update agent stdio' : 'acp';
@@ -112,6 +85,7 @@ if (args === (grok ? '--no-auto-update models' : 'models') && process.cwd() === 
     console.log('gemini-4-carbon-low\tGemini 4 Carbon (Low)');
     console.log('gemini-pro-orchestrator-neon\tGemini Pro Orchestrator Neon');
     console.log('agy-fixture\tShared Display');
+    console.log('agy-second-fixture\tShared Display');
   }
   process.exit(0);
 }

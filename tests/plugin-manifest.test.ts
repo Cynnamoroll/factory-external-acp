@@ -61,7 +61,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
     assert.ok(typeof pluginManifest.description === 'string');
     assertMentions(pluginManifest.description, 'installed ACP harnesses', 'model and effort',
       'Switch models on the next turn', 'orchestrator or human review');
-    assert.doesNotMatch(JSON.stringify([marketplace, pluginManifest]), /antigravity|grok|codex|setup/i);
+    assert.doesNotMatch(JSON.stringify([marketplace, pluginManifest]), /antigravity|grok|setup/i);
     assert.ok(Array.isArray(pluginManifest.keywords) && pluginManifest.keywords.length > 0);
   });
 
@@ -155,7 +155,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       const content = await readFile(join(dir, name), 'utf8');
       assert.ok(parseFrontmatter(content).description, `${name} needs a description`);
       assertMentions(content, '$ARGUMENTS', 'external-harness');
-      assert.doesNotMatch(content, /antigravity|grok|codex|setup|install/i);
+      assert.doesNotMatch(content, /antigravity|grok|setup|install/i);
       if (name === 'harness-stop.md') {
         assertMentions(content, 'harness_cancel', 'harness_wait');
         assert.doesNotMatch(content, /harness_(run|continue|decide|permissions|switch)/);
@@ -178,7 +178,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
   it('keeps installation, same-thread examples and essential limits on the front page', async () => {
     const readme = await readFile(join(repoRoot, 'README.md'), 'utf8');
     assertMentions(readme, '# Factory External ACP', 'Factory Droid', 'Linux x86-64', 'Node.js 22+', 'Git', 'authorized CLI',
-      'Antigravity', 'unified Grok Build', 'Codex', 'no exact-version pin', 'actual version',
+      'Antigravity', 'unified Grok Build', 'no exact-version pin', 'actual version',
       'droid plugin marketplace add "$PWD"',
       'droid plugin install factory-external-acp@factory-external-acp --scope user',
       '/harness', '/harness-models grok', '/harness-stop', 'Factory UI limitation',
@@ -187,7 +187,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'Switch the parser agent to Grok 4.6 on its next turn', 'same agent', 'doesn’t interrupt',
       'Ask me about ACP requests in this Workstream', 'trusted workspace', 'without asking Factory',
       'Grok edits can be blocked', 'Non-interactive workers cannot approve any request',
-      'personal local use only', 'no escalation', 'blocked actions can’t be approved');
+      "Factory's native BYOK directly");
     assert.doesNotMatch(readme, /harness_\w+|pnpm test|^\|/m);
     for (const path of ['docs/reference.md', 'docs/tos-safety.md', 'docs/adding-adapters.md']) {
       assertMentions(readme, `](${path})`);
@@ -266,7 +266,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
     const turns = skill.split('## Start or continue')[1]?.split('## Handle each response')[0];
     assertMentions(turns, 'handoff: {orchestratorSessionId, routeId}', 'Do not send `handoff`',
       'requestedModel', 'requestedEffort', '`model` and `effort` for confirmed values',
-      'model-only request needs no effort selector', 'supportedEfforts', 'defaultEffort',
+      'model-only request needs no effort selector', 'supportedEfforts', 'effort-specific variant',
       'Stop on mismatch or reported drift');
     assertMentions(worker, 'Never manage', '`handoff`', '`model`', '`effort`', 'never in the external prompt',
       'On `harness_continue` omit `handoff`', 'requested and confirmed');
@@ -360,7 +360,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'interactive: false', 'Never call `AskUser`', 'interactive parent', 'harness_continue',
       'harness_cancel', 'harness_audit_git');
     assertMentions(worker, 'even in a linked Workstream', 'Never manage review mode');
-    assert.doesNotMatch(worker, /interactive:\s*true|allow_once|harness_decide|harness_permissions|antigravity|grok|codex/i);
+    assert.doesNotMatch(worker, /interactive:\s*true|allow_once|harness_decide|harness_permissions|antigravity|grok/i);
   });
 
   it('limits a non-interactive denial handoff to an optional safe live description', async () => {
@@ -376,59 +376,6 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
       'tokens', 'IDs', 'control characters', 'Never retry', 'task logs');
   });
 
-  it('separates the no-escalation policy and guard logging from one-time approval and Git audit', async () => {
-    const [rules, guide, skill, worker] = await Promise.all([
-      readFile(join(repoRoot, 'AGENTS.md'), 'utf8'),
-      readGuide(),
-      readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
-      readFile(join(repoRoot, 'plugin/droids/harness-worker.md'), 'utf8'),
-    ]);
-    for (const content of [rules, guide, skill, worker]) {
-      assertMentions(content, 'acpBridge: "local-app-server"', 'approvalPolicy: "no-escalation"',
-        'permissionNotice', 'interactive: false', 'start, resume and every turn', '`workspace-write`',
-        'sandbox network access disabled', 'all granular approval categories disabled',
-        'may run without prompting', 'temporary guard log', 'Git audit', 'branch, refs and working tree',
-        '“no attempts logged”, not “no attempts”');
-      assert.doesNotMatch(content, /`untrusted`|all use the same workflow for edits, one-time decisions/i);
-    }
-    for (const content of [rules, guide, skill]) {
-      assertMentions(content, 'Codex has no escalation approvals', 'Antigravity and Grok only',
-        'builds and tests', 'interception separately', 'For Grok, only strictly verified command requests');
-      assert.match(content, /read and edit requests (?:are denied )?without prompting/i);
-    }
-    const before = skill.split('## Before delegating any turn')[1]?.split('## Native Factory')[0];
-    assertMentions(before, 'permissionNotice', "Blocked actions can't be approved");
-    const controls = skill.split('## Handle each response')[1]?.split('## Close the turn')[0];
-    assertMentions(controls, 'Deny every Codex permission request', 'Never use `harness_decide` for Codex', 'Never ask',
-      'replay or offer a retry', '`allow_once` only for an eligible Antigravity or Grok action');
-    assertMentions(controls, '`permission.kind` must be `execute`', 'Deny Grok read and edit requests');
-    assertMentions(skill, 'empty `gitAudit.blockedGitCommands`');
-    assertMentions(worker, 'Deny all permission requests', 'without forwarding for approval, retry or replay',
-      'Only for providers supporting one-time decisions');
-  });
-
-  it('routes supported Codex through discovery and the local bridge, never by default or contribution', async () => {
-    const [rules, guide, skill] = await Promise.all([
-      readFile(join(repoRoot, 'AGENTS.md'), 'utf8'),
-      readGuide(),
-      readFile(join(repoRoot, 'plugin/skills/external-harness/SKILL.md'), 'utf8'),
-    ]);
-    for (const content of [rules, guide, skill]) {
-      assertMentions(content, '[Codex]', 'codex app-server --stdio', 'JSON-RPC', 'native ACP',
-        'project-owned local bridge', "Factory's native BYOK",
-        'App Server help', '`--stdio`', 'weaker');
-      assert.match(content, /personal local use/i);
-      assert.doesNotMatch(content, /--scope (?:project|local|system)|Codex (?:stays )?unavailable until|only after the pilot/i);
-    }
-    assertMentions(rules, 'Codex is an approved provider', 'user-scope installation only', 'No `codex exec`');
-    assertMentions(guide, 'Ask Codex', '/harness codex', '--scope user', 'never defaults',
-      'The bridge denies every permission request', 'no **Allow once**');
-    const routing = skill.split('## Contribution exception')[0];
-    assertMentions(routing, 'Ask Codex', '`codex` (`[Codex]`)', 'Use it only when `harness_list`', 'never a contribution',
-      'never a default', 'only available names');
-    assertMentions(skill, 'Reject Codex `mode`, `sandbox` and `addDirs`', 'Never run `codex exec`');
-  });
-
   it('keeps standing rules and the user guide aligned with the release boundaries', async () => {
     const [rules, guide, skill] = await Promise.all([
       readFile(join(repoRoot, 'AGENTS.md'), 'utf8'),
@@ -438,7 +385,7 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
     for (const content of [rules, guide, skill]) {
       assertMentions(content, 'protocol and capability compatibility', 'not exact client-version pins',
         `Antigravity ${SUPPORTED_VERSIONS.antigravity}`, `unified Grok Build ${SUPPORTED_VERSIONS.grok}`,
-        `Codex ${SUPPORTED_VERSIONS.codex}`, 'user-managed installations', 'offline',
+        'user-managed installations', 'offline',
         'prerelease', 'No automatic updates');
       assertMentions(content, 'For Grok only', 'Omarchy dispatcher first', '`$HOME/.local/bin` before `/usr/bin`',
         'child process', 'global PATH', 'account settings');
@@ -446,15 +393,13 @@ describe('Droid plugin manifests, commands, skill, droid, MCP, and hooks', () =>
         'agentLabel', 'AskUser', 'Only Droid', 'SSH signing',
         'factory-droid[bot]', 'installed, ACP-ready', 'No supported ACP harnesses are available.',
         'Grok has no mode selector');
-      assert.doesNotMatch(content, /\[(?:Claude|Copilot)\]|planned only|(?:^|[\s`])\/(?:antigravity|grok|codex)\b|omarchy install|setup/i);
+      assert.doesNotMatch(content, /\[(?:Claude|Copilot)\]|planned only|(?:^|[\s`])\/(?:antigravity|grok)\b|omarchy install|setup/i);
     }
     for (const content of [rules, guide]) {
       assertMentions(content, 'github.com/e2e-inc/e2e', 'pnpm test:e2e', 'Omarchy', 'PATH');
     }
     assertMentions(skill, 'Never switch providers', 'explicit `provider`', 'cancelled', 'end_turn');
-    assertMentions(guide, 'pilot passed with no grants', 'not the installed plugin or full release',
-      'temporary guard log had no entry', 'exit code 126', 'exact guard diagnostic',
-      '/harness antigravity', '/harness grok', '/harness-stop', 'Allow once', 'Deny', 'Ready for review',
+    assertMentions(guide, '/harness antigravity', '/harness grok', '/harness-stop', 'Allow once', 'Deny', 'Ready for review',
       'without asking Factory', 'not a rollback', 'harness_cancel');
   });
 });

@@ -13,8 +13,8 @@ const action: HarnessPermissionRequest = {
 const signal = new AbortController().signal;
 
 describe('One-turn Factory permissions', () => {
-  it('never offers or accepts Codex decisions, even for eligible actions on an interactive turn', async (t) => {
-    const turn = new Turn({ ...options, provider: 'codex' });
+  it('never offers or accepts unregistered-provider decisions, even for eligible actions on an interactive turn', async (t) => {
+    const turn = new Turn({ ...options, provider: 'unregistered-provider' });
     t.after(() => turn.cancel());
     for (const request of [action, { ...action, kind: 'edit', paths: ['/tmp/test.txt'], command: undefined }]) {
       const answer = turn.onPermission(request, signal);

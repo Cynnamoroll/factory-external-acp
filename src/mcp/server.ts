@@ -36,7 +36,7 @@ import type { SpaceClientOptions, WorkstreamSyncSummary } from '../workstream/in
 import { Router, routingError, type WrapperScope } from '../routing/index.js';
 import { handoffSchema, routeRequest, RouteError } from '../routing/schema.js';
 import { ThreadSwitches } from '../routing/switch.js';
-import { prepareDelegation, publicAudit, publicRecord, runWarnings } from './delegation.js';
+import { prepareDelegation, publicAudit, publicRecord } from './delegation.js';
 import { Turn } from './turn.js';
 import { TerminalDiagnoses } from './diagnosis.js';
 
@@ -80,10 +80,9 @@ function buildRunResponsePayload(
   interactive: boolean,
 ) {
   const { record, adapterResult, gitAudit } = result;
-  const noEscalation = record.provider === 'codex';
   const deniedActions = adapterResult.deniedActions.map(({ action, displayName, reason, check, editShape }) => {
     const eligible = ['execute', 'read', 'edit'].includes(action);
-    const handoff = !noEscalation && !interactive && (result.status === 'denied' || result.status === 'partial');
+    const handoff = !interactive && (result.status === 'denied' || result.status === 'partial');
     const safeReason = isPermissionDenialReason(reason) ? reason : undefined;
     const detail = permissionDenialDetailOf(safeReason, { check, editShape }, action, { provider: record.provider });
     return {
@@ -96,8 +95,6 @@ function buildRunResponsePayload(
   let nextStep: string;
   if (gitAudit.policyViolation) {
     nextStep = 'Git policy violation. Inspect audit with user; do not reset.';
-  } else if (noEscalation && (result.status === 'denied' || result.status === 'partial')) {
-    nextStep = 'Denied. Do not seek approval or replay.';
   } else if (result.status === 'denied' || result.status === 'partial') {
     nextStep = deniedActions.some(action => action.displayName)
       ? 'Relay denied action to parent (not approval); fresh interactive decision required.'
@@ -116,7 +113,7 @@ function buildRunResponsePayload(
     nextStep = 'No changes to commit.';
   }
 
-  const warnings = runWarnings(record.provider, adapterResult.warnings);
+  const warnings = adapterResult.warnings;
   return {
     runId: result.runId,
     protocol: record.protocol,
@@ -171,7 +168,7 @@ const makeRunSharedSchema = () => ({
   createWorkstreamTask: z.boolean().optional(),
   workstreamTaskTitle: id().optional(),
   agentSessionId: id().optional(),
-  interactive: z.boolean().default(false).describe('One-use review; false for workers/no-escalation.'),
+  interactive: z.boolean().default(false).describe('One-use review; false for workers.'),
   waitSeconds: waitSeconds(),
 });
 const startSchema = z.object({
@@ -275,10 +272,8 @@ export function createHarnessMcpServer(
       turns.set(turn.runId, {
         turn,
         snapshot: () => {
-          const warnings = runWarnings(target.provider);
           return jsonContent({
             ...target, agentLabel, ...turn.snapshot(), workstreamSync: summary(),
-            ...(warnings.length > 0 && { warnings }),
           });
         },
       });
@@ -333,7 +328,7 @@ export function createHarnessMcpServer(
             ...target, agentLabel, workstreamSync,
             runSignals: runSignalsOf([...turn.runSignals, ...(workstreamSync.errors.length ? ['sync_failed'] : [])]),
             ...turn.permissionSummary(),
-            warnings: runWarnings(target.provider),
+            warnings: [],
             ...diagnoses.finish(turn.runId),
           }, true);
         }
@@ -468,7 +463,7 @@ export function createHarnessMcpServer(
 
   server.registerTool('harness_run', {
     title: 'Start an ACP Turn',
-    description: 'Start a scoped edit-only ACP turn after disclosing permissionNotice. Poll with harness_wait; not read-only.',
+    description: 'Start a scoped edit-only ACP turn after disclosing vendor permission rules. Poll with harness_wait; not read-only.',
     inputSchema: startSchema,
   }, (args, extra) => start(args, extra.signal));
 
@@ -572,7 +567,6 @@ export function createHarnessMcpServer(
         count: runs.length,
         storeDir: runStore.baseDir,
         runs: runs.map((r) => {
-          const warnings = runWarnings(r.provider);
           return {
             runId: r.runId,
             ...(r.protocol !== 'acp' && { protocol: r.protocol ?? null }),
@@ -595,7 +589,6 @@ export function createHarnessMcpServer(
             ...(r.taskId != null && { taskId: r.taskId }),
             ...(r.policyViolation && { policyViolation: true }),
             recordedBlockedGitAttempts: r.gitAudit?.blockedGitCommands?.length ?? null,
-            ...(warnings.length > 0 && { warnings }),
             ...(r.changesVerified && { changedFilesCount: r.gitAudit?.changedFiles.length ?? 0 }),
           };
         }),

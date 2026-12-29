@@ -9,7 +9,6 @@ import type { HarnessAdapter, HarnessAvailability, HarnessProbeOptions } from '.
 export const SUPPORTED_VERSIONS = Object.freeze({
   antigravity: '1.5.29',
   grok: '2.0.15',
-  codex: '0.177.3',
   claude: '2.1.355',
 } as const);
 
@@ -60,7 +59,6 @@ function detectedVersion(provider: Provider, output: string): string | undefined
   let version: string | undefined;
   switch (provider) {
     case 'antigravity': version = output; break;
-    case 'codex': version = /^codex-cli (\S+)$/.exec(output)?.[1]; break;
     case 'grok': {
       // The public compatibility version in the banner is not the unified release.
       version = /^grok (\S+) \([a-f0-9]+, public \d+\.\d+\.\d+\) \[unified\]$/.exec(output)?.[1];
@@ -83,7 +81,6 @@ function supportsLaunch(provider: Provider, help: string, stderr: string): boole
       return usage.length === 1 && /^\s*Usage:\s+agy acp(?:\s|$)/.test(usage[0]!);
     }
     case 'grok': return /^\s*Usage:\s+grok agent stdio(?:\s|$)/m.test(help);
-    case 'codex': return /^Usage:\s+codex app-server(?:\s|$)/m.test(help) && /^\s*--stdio(?:\s|$)/m.test(help);
     case 'claude': return /^Usage:\s+claude(?:\s|$)/m.test(help) &&
       ['restricted', 'safe-mode', 'no-chrome', 'disable-slash-commands', 'permission-mode', 'resume',
         'session-id', 'model', 'effort', 'strict-mcp-config', 'tools', 'setting-sources', 'include-partial-messages']
@@ -116,12 +113,11 @@ export async function checkCliAvailability(
     const info = await probe(versionArgs);
     version = detectedVersion(id, info.stdout.trim());
     if (version) {
-      const helpArgs = id === 'codex' ? ['app-server', '--help'] : id === 'claude' ? ['--help'] : [...launch.args, '--help'];
+      const helpArgs = id === 'claude' ? ['--help'] : [...launch.args, '--help'];
       const help = await probe(helpArgs);
       if (supportsLaunch(id, help.stdout, help.stderr)) {
         const available: HarnessAvailability = {
           ...base, available: true, status: 'available', version,
-          ...(id === 'codex' ? { acpBridge: 'local-app-server' as const } : {}),
           ...(id === 'claude' ? { acpBridge: 'local-agent-sdk' as const } : {}),
         };
         verifiedRoutes.set(available, { adapter, binary: resolvedPath, path });

@@ -15,11 +15,10 @@ Check `droid plugin list --scope user` and `droid mcp list`. Start a fresh sessi
 
 ## Choosing an agent
 
-Discovery is offline and checks normal user-managed installations on Omarchy or PATH. Eligibility uses protocol and capability compatibility, not exact client-version pins. Older, newer and prerelease versions may qualify; the actual detected version is reported. Antigravity 1.5.29, unified Grok Build 2.0.15 and Codex 0.177.3 are historical validation baselines, not an allowlist. No automatic updates. Discovery checks command help, not account access or a live turn. ACP v1 and required session, model, effort and safety controls must still be verified before work. Only installed, ACP-ready providers appear. If none qualify, Droid says “No supported ACP harnesses are available.” It never defaults to Grok or Codex.
+Discovery is offline and checks normal user-managed installations on Omarchy or PATH. Eligibility uses protocol and capability compatibility, not exact client-version pins. Older, newer and prerelease versions may qualify; the actual detected version is reported. Antigravity 1.5.29 and unified Grok Build 2.0.15 are historical validation baselines, not an allowlist. No automatic updates. Discovery checks command help, not account access or a live turn. ACP v1 and required session, model, effort and safety controls must still be verified before work. Only installed, ACP-ready providers appear. If none qualify, Droid says “No supported ACP harnesses are available.” It never defaults to Grok.
 
 - `[Antigravity]`: `/harness antigravity Fix the parser` uses `agy acp` (Agent Client Protocol).
 - `[Grok]`: `/harness grok Add parser tests` uses the unified Grok Build CLI. Grok has no mode selector. For Grok only, the child process puts the Omarchy dispatcher first, then `$HOME/.local/bin` before `/usr/bin`, without changing global PATH or account settings.
-- `[Codex]`: “Ask Codex to update the parser” or `/harness codex Update the parser`. Personal local use only. A project-owned local bridge translates ACP into documented JSON-RPC over `codex app-server --stdio`, not native ACP. Factory's native BYOK is unchanged.
 
 “Use neon high for all subagents” sets a preference for new coding agents. “Split the parser and tests between two agents” uses it for both. “Clear the subagent preference” leaves existing threads alone. The preference survives resume of the same orchestrator on the same machine in private local storage.
 
@@ -33,11 +32,10 @@ A thread switch changes neither the default nor another conversation. Ask what�
 
 For every provider, requests to write `.claude/settings.json` or `.claude/settings.local.json` are denied before review.
 
-**Codex has no escalation approvals.** Workspace edits, builds and tests may run without prompting. The bridge denies every permission request. There is no **Allow once** or replay. Discovery requires App Server help advertising `--stdio`, `acpBridge: "local-app-server"`, `approvalPolicy: "no-escalation"` and `permissionNotice`. Require `workspace-write` with sandbox network access disabled and all granular approval categories disabled on start, resume and every turn. Reject weaker settings. Use `interactive: false` for Codex and non-interactive workers.
 
 `/harness-stop` requests cancellation, not a rollback. Factory’s Stop button alone doesn’t confirm external cancellation. Check the final result and diff, even after a failure. **Ready for review** does not imply a commit. Only Droid may commit with authorization, SSH signing, hooks intact and the `factory-droid[bot]` co-author trailer.
 
-An empty Git guard log means “no attempts logged”, not “no attempts”. Verify interception separately from the Git audit of `HEAD`, branch, refs and working tree. The Codex 0.177.3 pilot passed with no grants. It tested the CLI and bridge, not the installed plugin or full release. The temporary guard log had no entry, but the probe returned exit code 126 and the exact guard diagnostic.
+An empty Git guard log means “no attempts logged”, not “no attempts”. Verify interception separately from the Git audit of `HEAD`, branch, refs and working tree.
 
 ## When work is blocked
 
@@ -56,7 +54,7 @@ node --test tests/check.test.js
 
 Use actual scoped files and supported test options. `rg` requires `--no-config` and explicit workspace regular files, not directory trees. Sensitive, escaping or symlinked paths are rejected. Shell chaining, expansion and indirect execution are not supported.
 
-Never split, disguise or repackage a denied command to get around checks. No automatic replay, account changes or weaker safety settings. A deliberately requested retry requires a fresh eligible request and decision; Codex blocked actions cannot be approved or replayed.
+Never split, disguise or repackage a denied command to get around checks. No automatic replay, account changes or weaker safety settings. A deliberately requested retry requires a fresh eligible request and decision.
 
 Report the observed stage and safe reason, not a guessed cause:
 
@@ -65,7 +63,7 @@ Report the observed stage and safe reason, not a guessed cause:
 - **Provider refusal, access or tool failure:** report only what the provider actually established. An approval does not prove execution.
 - **Sync error:** report task/log synchronization separately from the work result.
 
-`review_unverified` means the plugin could not verify the binding or policy. Only `review_link_changed` indicates an observed mismatch. Both block approval. For Codex, `no_escalation` identifies a plugin rejection. A declined item without an approval request instead produces `provider_refused`, without assigning a plugin reason.
+`review_unverified` means the plugin could not verify the binding or policy. Only `review_link_changed` indicates an observed mismatch. Both block approval. A turn-level `refusal` produces `provider_refused`, without assigning a plugin reason.
 
 Check partial edits and audits before deciding what to do next. If the cause is unknown, say so and ask how to proceed.
 

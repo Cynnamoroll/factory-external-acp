@@ -87,13 +87,6 @@ export async function prepareDelegation(
   return { target, sync, agentLabel: adapter.agentLabel, previousBinding };
 }
 
-export const CODEX_LOG_WARNING =
-  'Codex sandbox may block the temporary guard log; an empty log is inconclusive.';
-
-export function runWarnings(provider: string, warnings: string[] = []) {
-  return provider === 'codex' && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
-}
-
 export function publicAudit(audit: NonNullable<RunRecord['gitAudit']>, cwd?: string) {
   const { diffStat, unauthorizedCommits, dirtyBefore, repoRoot, headBefore, headAfter, ...rest } = audit;
   const showHeads = audit.headChanged || audit.policyViolation;
@@ -113,7 +106,7 @@ export function publicRecord(record: RunRecord) {
   if (!record.protocol) {
     const { runId, provider, cwd, conversationId, startedAt, status, logPath } = record;
     return { runId, provider, cwd, conversationId, startedAt, status, logPath, protocol: null,
-      warnings: runWarnings(provider),
+      warnings: [],
       nextStep: 'Legacy logs preserved. Start a new ACP conversation explicitly.' };
   }
   const { ownerPid, prompt, response, initialSettings, selection, finishedAt, policyViolation, sandbox, ...summary } = record;
@@ -133,7 +126,7 @@ export function publicRecord(record: RunRecord) {
         };
       })
     : undefined;
-  const warnings = runWarnings(record.provider, record.warnings);
+  const warnings = record.warnings ?? [];
   return {
     ...summary,
     ...(sandbox ? { sandbox: true } : {}),

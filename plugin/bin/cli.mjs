@@ -4197,7 +4197,7 @@ var init_diagnostics = __esm({
       replacement: external_exports.literal(true).optional()
     }).strict();
     PERMISSION_DENIAL_REASONS = [
-      // ACP client, before the permission policy sees the request.
+      // Retained for saved run history; no current provider emits it.
       "no_escalation",
       // Permission policy (decidePermission), in order of precedence.
       "request_cancelled",
@@ -4392,13 +4392,8 @@ var init_events = __esm({
         }
         if (u.sessionUpdate === "plan") this.emit({ type: "status", state: "planning" });
         if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") return;
-        if (this.result.provider === "codex" && u._meta?.["factory/denied"] === true) {
-          this.deny(u.toolCallId, u.kind, void 0, "no_escalation");
-        } else if (this.result.provider === "claude" && u._meta?.["factory/denied"] === true) {
+        if (this.result.provider === "claude" && u._meta?.["factory/denied"] === true) {
           this.deny(u.toolCallId, u.kind, void 0, "request_ineligible");
-        } else if (this.result.provider === "codex" && u._meta?.["factory/providerDeclined"] === true) {
-          this.deny(u.toolCallId, u.kind);
-          this.signal("provider_refused");
         }
         let tool = this.tools.get(u.toolCallId);
         const resolvedKind = normalizeToolKind(this.result.provider, u);
@@ -4421,7 +4416,7 @@ var init_events = __esm({
         if (u.status === "failed" && !this.denied.has(u.toolCallId)) this.signal("tool_failed");
         this.emit({ type: "tool_end", toolName: tool.name, stepIndex: tool.stepIndex, error: tool.error, parameters: tool.parameters });
       }
-      complete({ stopReason, usage, _meta }) {
+      complete({ stopReason, usage }) {
         const r = this.result;
         r.numTurns = 1;
         if (usage) {
@@ -4435,7 +4430,7 @@ var init_events = __esm({
           this.emit({ type: "checkpoint", usage: r.usage });
         }
         const progress = r.toolCalls.some((t) => t.status === "done") || !!r.response.trim();
-        if ((r.provider === "grok" || r.provider === "codex") && stopReason === "cancelled" && r.deniedActions.length) {
+        if (r.provider === "grok" && stopReason === "cancelled" && r.deniedActions.length) {
           r.status = "denied";
           r.error = "An action was denied. Review changes and request a scoped follow-up if needed.";
         } else if (stopReason === "cancelled") {
@@ -4451,10 +4446,6 @@ var init_events = __esm({
           r.error = "The ACP turn or a tool did not complete. Review partial work.";
         } else {
           r.status = "success";
-          const boundary = _meta?.["factory/codexFinal"];
-          if (r.provider === "codex" && boundary?.length === r.response.length && typeof boundary.offset === "number" && Number.isSafeInteger(boundary.offset) && boundary.offset > 0 && boundary.offset < r.response.length) {
-            r.response = r.response.slice(boundary.offset);
-          }
         }
       }
       finish(start) {
@@ -4582,9 +4573,6 @@ function detectedVersion(provider, output) {
     case "antigravity":
       version2 = output;
       break;
-    case "codex":
-      version2 = /^codex-cli (\S+)$/.exec(output)?.[1];
-      break;
     case "grok": {
       version2 = /^grok (\S+) \([a-f0-9]+, public \d+\.\d+\.\d+\) \[unified\]$/.exec(output)?.[1];
       break;
@@ -4605,8 +4593,6 @@ function supportsLaunch(provider, help, stderr) {
     }
     case "grok":
       return /^\s*Usage:\s+grok agent stdio(?:\s|$)/m.test(help);
-    case "codex":
-      return /^Usage:\s+codex app-server(?:\s|$)/m.test(help) && /^\s*--stdio(?:\s|$)/m.test(help);
     case "claude":
       return /^Usage:\s+claude(?:\s|$)/m.test(help) && [
         "restricted",
@@ -4651,7 +4637,7 @@ async function checkCliAvailability(adapter, options = {}) {
     const info = await probe(versionArgs);
     version2 = detectedVersion(id, info.stdout.trim());
     if (version2) {
-      const helpArgs = id === "codex" ? ["app-server", "--help"] : id === "claude" ? ["--help"] : [...launch.args, "--help"];
+      const helpArgs = id === "claude" ? ["--help"] : [...launch.args, "--help"];
       const help = await probe(helpArgs);
       if (supportsLaunch(id, help.stdout, help.stderr)) {
         const available = {
@@ -4659,7 +4645,6 @@ async function checkCliAvailability(adapter, options = {}) {
           available: true,
           status: "available",
           version: version2,
-          ...id === "codex" ? { acpBridge: "local-app-server" } : {},
           ...id === "claude" ? { acpBridge: "local-agent-sdk" } : {}
         };
         verifiedRoutes.set(available, { adapter, binary: resolvedPath, path });
@@ -4679,7 +4664,6 @@ var init_versions = __esm({
     SUPPORTED_VERSIONS = Object.freeze({
       antigravity: "1.5.29",
       grok: "2.0.15",
-      codex: "0.177.3",
       claude: "2.1.355"
     });
     exec = promisify(execFile);
@@ -4814,6 +4798,120 @@ var init_claude = __esm({
         return listClaudeModels(binary, vettedEnv(this.id, "/", { PATH: path }), signal);
       }
     };
+  }
+});
+
+// src/adapters/grok.ts
+import { execFile as execFile4 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
+function parseGrokModelsOutput(output) {
+  const models = [];
+  const lines = output.replace(ANSI_ESCAPE2, "").split(/\r?\n/);
+  const heading = lines.findIndex((line) => line.trim() === "Available models:");
+  if (heading < 0) return models;
+  for (const line of lines.slice(heading + 1)) {
+    const id = /^\s*[*-]\s+(grok-[\w.-]+)(?:\s|$)/.exec(line)?.[1];
+    if (id) models.push({ id, displayName: id, provider: "grok" });
+  }
+  return models;
+}
+var exec2, ANSI_ESCAPE2, GrokAdapter;
+var init_grok = __esm({
+  "src/adapters/grok.ts"() {
+    "use strict";
+    init_versions();
+    init_worker_env();
+    exec2 = promisify3(execFile4);
+    ANSI_ESCAPE2 = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+    GrokAdapter = class {
+      id = "grok";
+      displayName = "Grok Build CLI";
+      agentLabel = "[Grok]";
+      protocol = "acp";
+      launch = { command: "grok", args: ["--no-auto-update", "agent", "stdio"] };
+      binary;
+      defaultTimeoutSeconds;
+      killGraceMs;
+      constructor(options = {}) {
+        this.binary = options.binaryPath ?? this.launch.command;
+        this.defaultTimeoutSeconds = options.defaultTimeoutSeconds ?? 600;
+        this.killGraceMs = options.killGraceMs ?? 1500;
+      }
+      checkAvailability(options) {
+        return checkCliAvailability(this, options);
+      }
+      async listModels(availability, signal) {
+        const { binary, path } = await modelLauncher(this, availability, signal);
+        try {
+          const { stdout, stderr } = await exec2(binary, ["--no-auto-update", "models"], {
+            cwd: "/",
+            env: vettedEnv(this.id, "/", { PATH: path }),
+            signal,
+            timeout: 3e4,
+            killSignal: "SIGKILL",
+            maxBuffer: 128 * 1024
+          });
+          const models = parseGrokModelsOutput(`${stdout}
+${stderr}`);
+          if (models.length) return models;
+        } catch (error2) {
+          const { stdout, stderr } = error2;
+          if (/authenticat|log ?in|sign ?in/i.test(`${stdout} ${stderr}`)) {
+            throw new Error("Grok Build CLI requires an authorized local account.");
+          }
+        }
+        throw new Error("Unable to list models with `grok --no-auto-update models`.");
+      }
+    };
+  }
+});
+
+// src/adapters/types.ts
+function isSafeModelId(value) {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value);
+}
+function isSafeEffort(value) {
+  return typeof value === "string" && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
+}
+function isClaudeEffort(value) {
+  return typeof value === "string" && /^(?:low|medium|high|xhigh|max)$/.test(value);
+}
+function normalizeModelSelection(provider, model, effort) {
+  if (model !== void 0 && !isSafeModelId(model)) throw new Error("Invalid model ID.");
+  if (effort !== void 0 && !isSafeEffort(effort)) throw new Error("Invalid effort.");
+  if (provider === "antigravity" && model) {
+    const parts = /^(.+)-(low|medium|high|extra|xhigh|max)$/.exec(model);
+    if (parts) {
+      if (effort !== void 0 && effort !== parts[2]) throw new Error("Model and effort disagree.");
+      model = parts[1];
+      effort = parts[2];
+    }
+  }
+  return { ...model && { model }, ...effort && { effort } };
+}
+function isValidAgentLabel(label) {
+  return typeof label === "string" && AGENT_LABEL_PATTERN.test(label) && label.slice(1, -1).trim().length > 0;
+}
+function formatHarnessAgentTitle(agentLabel, summary) {
+  if (!isValidAgentLabel(agentLabel)) {
+    throw new Error(
+      `Invalid harness agentLabel '${agentLabel}'. Expected a bracketed label such as '[Antigravity]'.`
+    );
+  }
+  const trimmed = summary.trim();
+  if (!trimmed) {
+    return agentLabel;
+  }
+  if (trimmed === agentLabel || trimmed.startsWith(`${agentLabel} `)) {
+    return trimmed;
+  }
+  return `${agentLabel} ${trimmed}`;
+}
+var AGENT_LABEL_PATTERN;
+var init_types2 = __esm({
+  "src/adapters/types.ts"() {
+    "use strict";
+    AGENT_LABEL_PATTERN = /^\[[^\]]+\]$/;
   }
 });
 
@@ -12948,668 +13046,11 @@ var init_acp2 = __esm({
   }
 });
 
-// src/adapters/types.ts
-function isSafeModelId(value) {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value);
-}
-function isSafeEffort(value) {
-  return typeof value === "string" && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
-}
-function isClaudeEffort(value) {
-  return typeof value === "string" && /^(?:low|medium|high|xhigh|max)$/.test(value);
-}
-function normalizeModelSelection(provider, model, effort) {
-  if (model !== void 0 && !isSafeModelId(model)) throw new Error("Invalid model ID.");
-  if (effort !== void 0 && !isSafeEffort(effort)) throw new Error("Invalid effort.");
-  if (provider === "antigravity" && model) {
-    const parts = /^(.+)-(low|medium|high|extra|xhigh|max)$/.exec(model);
-    if (parts) {
-      if (effort !== void 0 && effort !== parts[2]) throw new Error("Model and effort disagree.");
-      model = parts[1];
-      effort = parts[2];
-    }
-  }
-  return { ...model && { model }, ...effort && { effort } };
-}
-function isValidAgentLabel(label) {
-  return typeof label === "string" && AGENT_LABEL_PATTERN.test(label) && label.slice(1, -1).trim().length > 0;
-}
-function formatHarnessAgentTitle(agentLabel, summary) {
-  if (!isValidAgentLabel(agentLabel)) {
-    throw new Error(
-      `Invalid harness agentLabel '${agentLabel}'. Expected a bracketed label such as '[Antigravity]'.`
-    );
-  }
-  const trimmed = summary.trim();
-  if (!trimmed) {
-    return agentLabel;
-  }
-  if (trimmed === agentLabel || trimmed.startsWith(`${agentLabel} `)) {
-    return trimmed;
-  }
-  return `${agentLabel} ${trimmed}`;
-}
-var AGENT_LABEL_PATTERN;
-var init_types2 = __esm({
-  "src/adapters/types.ts"() {
-    "use strict";
-    AGENT_LABEL_PATTERN = /^\[[^\]]+\]$/;
-  }
-});
-
-// src/codex/rpc.ts
-import { createInterface } from "node:readline";
-function fields(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Codex response.");
-  return value;
-}
-function identifier(value) {
-  if (typeof value !== "string" || !value.trim()) throw new Error("Invalid Codex identifier.");
-  return value;
-}
-var AppServer;
-var init_rpc = __esm({
-  "src/codex/rpc.ts"() {
-    "use strict";
-    init_acp2();
-    AppServer = class {
-      constructor(child) {
-        this.child = child;
-        const lines = createInterface({ input: child.stdout });
-        const stop = () => {
-          if (this.stopped) return;
-          this.stopped = true;
-          for (const pending of this.pending.values()) pending.reject(new Error("Codex disconnected."));
-          this.pending.clear();
-          this.onDisconnect?.();
-        };
-        child.once("error", stop);
-        child.stdin.once("error", stop);
-        const consume = async () => {
-          for await (const line of lines) {
-            if (this.stopped) break;
-            if (!line.trim()) continue;
-            this.receive(fields(JSON.parse(line)));
-          }
-        };
-        void consume().then(stop, stop);
-      }
-      child;
-      sequence = 0;
-      pending = /* @__PURE__ */ new Map();
-      stopped = false;
-      onNotification;
-      onRequest;
-      onDisconnect;
-      send(frame) {
-        if (!this.stopped && !this.child.stdin.writableEnded) {
-          this.child.stdin.write(JSON.stringify(frame) + "\n");
-        }
-      }
-      receive({ id, method, params, result, error: error2 }) {
-        if (typeof method === "string") {
-          const payload = fields(params ?? {});
-          if (id === void 0) return this.onNotification?.(method, payload);
-          if (typeof id !== "number" && typeof id !== "string") throw new Error("Invalid request ID.");
-          void this.answer(id, method, payload);
-          return;
-        }
-        if (typeof id !== "number") return;
-        const request = this.pending.get(id);
-        if (!request) return;
-        if (error2) {
-          request.reject(fields(error2).code === -32e3 ? RequestError.authRequired() : new Error("Codex request failed."));
-        } else {
-          request.resolve(fields(result ?? {}));
-        }
-        this.pending.delete(id);
-      }
-      async answer(id, method, params) {
-        try {
-          if (!this.onRequest) throw new Error();
-          const result = await this.onRequest(method, params);
-          this.send({ id, result });
-        } catch {
-          this.send({ id, error: { code: -32601, message: "Unsupported request." } });
-        }
-      }
-      request(method, params) {
-        return new Promise((resolve12, reject) => {
-          if (this.stopped) throw new Error("Codex disconnected.");
-          const id = ++this.sequence;
-          this.pending.set(id, { resolve: resolve12, reject });
-          this.send({ id, method, params });
-        });
-      }
-      async initialize(capabilities) {
-        const result = await this.request("initialize", {
-          clientInfo: { name: "factory_external_acp", title: "Factory External ACP", version: "0.5.5" },
-          capabilities
-        });
-        identifier(result.userAgent);
-        this.send({ method: "initialized" });
-      }
-    };
-  }
-});
-
-// src/codex/models.ts
-function catalogEntry(item) {
-  const id = identifier(item.id);
-  const info = { provider: "codex", id, displayName: identifier(item.displayName ?? id) };
-  if (typeof item.isDefault === "boolean") info.isDefault = item.isDefault;
-  if (Array.isArray(item.supportedReasoningEfforts)) {
-    const levels = item.supportedReasoningEfforts.map((x) => identifier(fields(x).reasoningEffort));
-    info.supportedEfforts = [...new Set(levels.filter(isSafeEffort))];
-    if (typeof item.defaultReasoningEffort === "string" && info.supportedEfforts.includes(item.defaultReasoningEffort)) {
-      info.defaultEffort = item.defaultReasoningEffort;
-    }
-  }
-  return { info, slug: item.model == null ? void 0 : identifier(item.model) };
-}
-async function catalog(server) {
-  const entries = [];
-  const visited = /* @__PURE__ */ new Set();
-  let cursor;
-  do {
-    const result = await server.request("model/list", { limit: 100, includeHidden: false, cursor });
-    if (!Array.isArray(result.data)) throw new Error("Invalid Codex catalog.");
-    for (const entry of result.data) {
-      const item = fields(entry);
-      if (!item.hidden) entries.push(catalogEntry(item));
-    }
-    cursor = result.nextCursor ? identifier(result.nextCursor) : void 0;
-    if (cursor) {
-      if (visited.has(cursor)) throw new Error("Invalid Codex pagination.");
-      visited.add(cursor);
-    }
-  } while (cursor);
-  return entries;
-}
-async function requestedSelection(server, options = []) {
-  if (!options.length) return;
-  const [model, effort] = options;
-  if (options.length > 2 || model?.configId !== "model" || typeof model.value !== "string" || effort && (effort.configId !== "thought_level" || typeof effort.value !== "string")) {
-    throw new Error("Invalid Codex session options.");
-  }
-  const matches = (await catalog(server)).filter((entry) => entry.info.id === model.value);
-  const row = matches[0];
-  if (matches.length !== 1 || !row || !isSafeModelId(row.slug) || effort && !row.info.supportedEfforts?.includes(effort.value)) {
-    throw new Error("Codex selection not advertised.");
-  }
-  return { id: row.info.id, model: row.slug, effort: effort?.value, supportedEfforts: row.info.supportedEfforts };
-}
-async function visibleModelId(server, slug) {
-  const entries = await catalog(server);
-  const matches = entries.filter((entry) => entry.slug === slug);
-  const id = matches[0]?.info.id;
-  if (matches.length !== 1 || !isSafeModelId(id) || entries.filter((entry) => entry.info.id === id).length !== 1) {
-    throw new Error("Codex did not confirm a unique visible model.");
-  }
-  return id;
-}
-function confirmedConfig(model, effort) {
-  const options = [];
-  for (const [id, value] of [["model", model], ["thought_level", effort]]) {
-    if (value) options.push({
-      type: "select",
-      category: id,
-      id,
-      name: id,
-      currentValue: value,
-      options: [{ name: value, value }]
-    });
-  }
-  return options;
-}
-var init_models = __esm({
-  "src/codex/models.ts"() {
-    "use strict";
-    init_types2();
-    init_rpc();
-  }
-});
-
-// src/codex/index.ts
-var codex_exports = {};
-__export(codex_exports, {
-  codexEnv: () => codexEnv,
-  connectCodex: () => connectCodex,
-  listCodexModels: () => listCodexModels
-});
-import { spawn } from "node:child_process";
-import { isDeepStrictEqual } from "node:util";
-function confirmed(settings, sandbox, cwd) {
-  return settings.cwd === cwd && settings.approvalsReviewer === approvals.approvalsReviewer && isDeepStrictEqual(settings.approvalPolicy, approvals.approvalPolicy) && sandbox.type === "workspaceWrite" && sandbox.networkAccess === false && sandbox.excludeTmpdirEnvVar === true && sandbox.excludeSlashTmp === true && Array.isArray(sandbox.writableRoots) && sandbox.writableRoots.every((root) => root === cwd);
-}
-function codexEnv(cwd, extra) {
-  const { HOME, PATH, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env;
-  return { HOME, PATH: extra?.PATH ?? PATH, USER, SHELL, LANG, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, PWD: cwd };
-}
-async function listCodexModels(binary, path, signal) {
-  signal?.throwIfAborted();
-  const child = spawn(binary, ["app-server", "--stdio"], { cwd: "/", env: codexEnv("/", { PATH: path }) });
-  const closed = new Promise((resolve12) => child.once("close", () => resolve12()));
-  child.stderr.resume();
-  const stop = () => {
-    child.kill("SIGKILL");
-  };
-  const timer = setTimeout(stop, 1e4);
-  signal?.addEventListener("abort", stop, { once: true });
-  let models;
-  try {
-    const server = new AppServer(child);
-    await server.initialize();
-    models = (await catalog(server)).map((entry) => entry.info);
-  } catch {
-    throw new Error("Unable to list Codex models through App Server.");
-  } finally {
-    child.stdin.end();
-    await closed;
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", stop);
-  }
-  signal?.throwIfAborted();
-  return models;
-}
-function commandText(value) {
-  if (typeof value !== "string") return;
-  return /^(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh -c '([^']+)'$/.exec(value)?.[1] ?? value;
-}
-function connectCodex(app, child, cwd, path, onDrift) {
-  const server = new AppServer(child);
-  let sessionId;
-  let selection2;
-  const supported = (value) => isSafeEffort(value) && (!selection2 || selection2.supportedEfforts?.includes(value));
-  let model;
-  let effort;
-  let drifted = false;
-  let turn;
-  server.onNotification = (method, params) => {
-    if (sessionId && params.threadId === sessionId && !drifted) {
-      const settings = method === "thread/settings/updated" ? fields(params.threadSettings ?? {}) : void 0;
-      if (method === "model/rerouted" && turn?.owns(params.turnId) || settings && (!confirmed(settings, fields(settings.sandboxPolicy ?? {}), cwd) || model !== void 0 && settings.model !== model || settings.effort != null && !supported(settings.effort) || effort !== void 0 && settings.effort !== effort)) {
-        drifted = true;
-        turn?.interrupt();
-        onDrift();
-        return;
-      }
-    }
-    turn?.notify(method, params);
-  };
-  server.onDisconnect = () => turn?.fail();
-  server.onRequest = async (method, params) => {
-    const kind = method === "item/commandExecution/requestApproval" ? "execute" : method === "item/fileChange/requestApproval" ? "edit" : "other";
-    turn?.refuse(params, kind, "bridge");
-    if (kind !== "other") {
-      const cancel = Array.isArray(params.availableDecisions) && params.availableDecisions.includes("cancel");
-      return { decision: cancel ? "cancel" : "decline" };
-    }
-    if (method === "item/permissions/requestApproval") {
-      return { permissions: {}, scope: "turn" };
-    }
-    if (method === "mcpServer/elicitation/request") return { action: "decline", content: null, _meta: null };
-    if (method === "applyPatchApproval" || method === "execCommandApproval") return { decision: "abort" };
-    throw new Error("Unsupported Codex request.");
-  };
-  const open = async (dir, initial, threadId) => {
-    if (dir !== cwd || sessionId) throw new Error("Wrong workspace or session.");
-    selection2 = await requestedSelection(server, initial);
-    const reply = await server.request(threadId ? "thread/resume" : "thread/start", {
-      model: selection2?.model,
-      cwd,
-      ...approvals,
-      sandbox: "workspace-write",
-      threadId,
-      ...threadId && { excludeTurns: true },
-      config: {
-        model_reasoning_effort: selection2?.effort,
-        // Shell startup can replace inherited PATH. Rebind the current turn's
-        // guard even when a resumed thread points at an expired shim directory.
-        allow_login_shell: false,
-        shell_environment_policy: { set: { PATH: path } },
-        sandbox_workspace_write: {
-          network_access: false,
-          exclude_tmpdir_env_var: true,
-          exclude_slash_tmp: true,
-          writable_roots: []
-        }
-      }
-    });
-    const thread = fields(reply.thread);
-    const sandbox = fields(reply.sandbox);
-    if (thread.cwd !== cwd || threadId && thread.id !== threadId || !confirmed(reply, sandbox, cwd)) {
-      throw new Error("Codex did not confirm the requested safeguards.");
-    }
-    model = reply.model == null ? void 0 : identifier(reply.model);
-    effort = reply.reasoningEffort == null ? void 0 : identifier(reply.reasoningEffort);
-    if (model !== void 0 && !isSafeModelId(model) || effort !== void 0 && !supported(effort) || selection2 && (model !== selection2.model || selection2.effort !== void 0 && effort !== selection2.effort)) {
-      throw new Error("Codex did not confirm the requested selection.");
-    }
-    sessionId = identifier(thread.id);
-    const visibleId = selection2?.id ?? (model && await visibleModelId(server, model));
-    return { sessionId, configOptions: confirmedConfig(visibleId, effort) };
-  };
-  const bridge = new AgentApp().onRequest("initialize", async () => {
-    await server.initialize({ experimentalApi: true, requestAttestation: false });
-    return { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { options: {}, resume: {}, close: {} } } };
-  }).onRequest("session/options", () => ({})).onRequest("session/new", ({ params }) => open(params.cwd, params.configOptions)).onRequest("session/resume", async ({ params }) => {
-    const { configOptions } = await open(params.cwd, params.configOptions, identifier(params.sessionId));
-    return { configOptions };
-  }).onRequest("session/prompt", async ({ params, client }) => {
-    const block = params.prompt[0];
-    if (drifted || !sessionId || sessionId !== params.sessionId || turn || params.prompt.length !== 1 || block?.type !== "text") {
-      throw new Error("Unsupported prompt or session.");
-    }
-    turn = new Turn(server, client, sessionId, cwd);
-    try {
-      return await turn.start(block.text, selection2);
-    } finally {
-      turn = void 0;
-    }
-  }).onNotification("session/cancel", ({ params }) => {
-    if (sessionId === params.sessionId) turn?.interrupt();
-  }).onRequest("session/close", async ({ params }) => {
-    if (!sessionId || sessionId !== params.sessionId || turn) throw new Error("Invalid session.");
-    const { status } = await server.request("thread/unsubscribe", { threadId: sessionId });
-    if (status !== "unsubscribed") throw new Error("Unable to confirm thread unsubscribe.");
-    sessionId = void 0;
-    return {};
-  });
-  return app.connect(bridge);
-}
-var approvals, AnswerBoundary, MAX_EARLY_NOTIFICATIONS, Turn;
-var init_codex = __esm({
-  "src/codex/index.ts"() {
-    "use strict";
-    init_acp2();
-    init_types2();
-    init_models();
-    init_rpc();
-    approvals = {
-      approvalPolicy: {
-        granular: {
-          sandbox_approval: false,
-          rules: false,
-          request_permissions: false,
-          skill_approval: false,
-          mcp_elicitations: false
-        }
-      },
-      approvalsReviewer: "user"
-    };
-    AnswerBoundary = class {
-      seen = /* @__PURE__ */ new Set();
-      current;
-      text = "";
-      length = 0;
-      offset;
-      ambiguous = false;
-      delta(id, text2) {
-        if (this.ambiguous) return;
-        if (typeof id !== "string" || !id || this.seen.has(id) || this.offset !== void 0 || this.current !== void 0 && this.current !== id) {
-          this.ambiguous = true;
-          return;
-        }
-        this.current = id;
-        this.text += text2;
-      }
-      completed(item) {
-        if (this.ambiguous) return;
-        if (!this.current || item.id !== this.current || !this.text || item.text !== this.text || item.delivery != null || item.phase !== "commentary" && item.phase !== "final_answer") {
-          this.ambiguous = true;
-          return;
-        }
-        if (item.phase === "final_answer") this.offset = this.length;
-        this.length += this.text.length;
-        this.seen.add(this.current);
-        this.current = void 0;
-        this.text = "";
-      }
-      metadata() {
-        if (!this.ambiguous && this.offset) return { "factory/codexFinal": { offset: this.offset, length: this.length } };
-      }
-    };
-    MAX_EARLY_NOTIFICATIONS = 256;
-    Turn = class {
-      constructor(server, client, sessionId, cwd) {
-        this.server = server;
-        this.client = client;
-        this.sessionId = sessionId;
-        this.cwd = cwd;
-      }
-      server;
-      client;
-      sessionId;
-      cwd;
-      answer = new AnswerBoundary();
-      id;
-      early = [];
-      cancelled = false;
-      finished = false;
-      denied = /* @__PURE__ */ new Set();
-      updates = Promise.resolve();
-      resolve;
-      reject;
-      result = new Promise((resolve12, reject) => {
-        this.resolve = resolve12;
-        this.reject = reject;
-      });
-      start(text2, selection2) {
-        void this.server.request("turn/start", {
-          threadId: this.sessionId,
-          input: [{ type: "text", text: text2 }],
-          cwd: this.cwd,
-          model: selection2?.model,
-          effort: selection2?.effort,
-          ...approvals,
-          sandboxPolicy: {
-            type: "workspaceWrite",
-            writableRoots: [this.cwd],
-            networkAccess: false,
-            excludeTmpdirEnvVar: true,
-            excludeSlashTmp: true
-          }
-        }).then((reply) => {
-          this.id = identifier(fields(reply.turn).id);
-          const queued = this.early;
-          this.early = [];
-          for (const frame of queued) this.notify(frame.method, frame.params);
-          if (this.cancelled) this.sendInterrupt();
-        }).catch(() => this.fail());
-        return this.result;
-      }
-      fail() {
-        this.finished = true;
-        this.reject(new Error("Codex turn failed."));
-      }
-      owns(turnId) {
-        return !this.finished && (this.id === void 0 || turnId === this.id);
-      }
-      interrupt() {
-        if (this.cancelled) return;
-        this.cancelled = true;
-        this.sendInterrupt();
-      }
-      sendInterrupt() {
-        if (!this.id || this.finished) return;
-        void this.server.request("turn/interrupt", { threadId: this.sessionId, turnId: this.id }).catch(() => this.fail());
-      }
-      update(update) {
-        this.updates = this.updates.then(() => this.client.notify("session/update", {
-          sessionId: this.sessionId,
-          update
-        })).catch(() => this.fail());
-      }
-      notify(method, params) {
-        if (this.finished || params.threadId !== this.sessionId) return;
-        if (!this.id) {
-          if (this.early.length < MAX_EARLY_NOTIFICATIONS) this.early.push({ method, params });
-          return;
-        }
-        if (method === "turn/completed") {
-          const turn = fields(params.turn);
-          if (turn.id !== this.id) return;
-          this.finished = true;
-          void this.updates.then(() => {
-            if (turn.status !== "completed" && turn.status !== "interrupted") return this.fail();
-            this.resolve(turn.status === "completed" ? { stopReason: "end_turn", _meta: this.answer.metadata() } : { stopReason: "cancelled" });
-          });
-          return;
-        }
-        if (params.turnId !== this.id || this.cancelled) return;
-        if (method === "item/agentMessage/delta" && typeof params.delta === "string") {
-          this.answer.delta(params.itemId, params.delta);
-          this.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: params.delta } });
-        }
-        if (method !== "item/started" && method !== "item/completed") return;
-        const item = fields(params.item);
-        if (method === "item/completed" && item.type === "agentMessage") this.answer.completed(item);
-        const kind = item.type === "commandExecution" ? "execute" : item.type === "fileChange" ? "edit" : "other";
-        if (kind === "other") {
-          if (method !== "item/completed") return;
-          if (item.status === "declined") return this.refuse({ ...params, itemId: item.id }, kind, "provider");
-          if (item.status === "failed" || item.status === "interrupted" || item.success === false || item.error != null) {
-            this.update({ sessionUpdate: "tool_call_update", toolCallId: identifier(item.id), kind, status: "failed" });
-          }
-          return;
-        }
-        const toolCallId = identifier(item.id);
-        if (method === "item/started") {
-          this.update({
-            sessionUpdate: "tool_call",
-            toolCallId,
-            kind,
-            title: kind === "execute" ? "Run command" : "Edit file",
-            status: "pending",
-            rawInput: kind === "execute" ? { command: commandText(item.command) } : void 0
-          });
-        } else {
-          if (item.status === "declined") return this.refuse({ ...params, itemId: toolCallId }, kind, "provider");
-          const ok = item.status === "completed" && (kind !== "execute" || item.exitCode === 0);
-          this.update({ sessionUpdate: "tool_call_update", toolCallId, kind, status: ok ? "completed" : "failed" });
-        }
-      }
-      refuse(params, kind, source) {
-        if (this.finished || this.cancelled || !this.id || params.turnId != null && params.turnId !== this.id || params.threadId != null && params.threadId !== this.sessionId) return;
-        const toolCallId = typeof params.itemId === "string" && params.itemId ? params.itemId : `restricted-${this.denied.size}`;
-        if (this.denied.has(toolCallId)) return;
-        this.denied.add(toolCallId);
-        this.update({
-          sessionUpdate: "tool_call_update",
-          toolCallId,
-          kind,
-          status: "failed",
-          _meta: source === "bridge" ? { "factory/denied": true } : { "factory/providerDeclined": true }
-        });
-      }
-    };
-  }
-});
-
-// src/adapters/codex.ts
-var CodexAdapter;
-var init_codex2 = __esm({
-  "src/adapters/codex.ts"() {
-    "use strict";
-    init_versions();
-    CodexAdapter = class {
-      id = "codex";
-      displayName = "Codex";
-      agentLabel = "[Codex]";
-      // ACP terminates at the project bridge. Only the final hop uses App Server JSON-RPC.
-      protocol = "acp";
-      launch = { command: "codex", args: ["app-server", "--stdio"] };
-      binary;
-      defaultTimeoutSeconds;
-      killGraceMs;
-      constructor(options = {}) {
-        this.binary = options.binaryPath ?? this.launch.command;
-        this.defaultTimeoutSeconds = options.defaultTimeoutSeconds ?? 600;
-        this.killGraceMs = options.killGraceMs ?? 1500;
-      }
-      checkAvailability(options) {
-        return checkCliAvailability(this, options);
-      }
-      async listModels(availability, signal) {
-        const { binary, path } = await modelLauncher(this, availability, signal);
-        const { listCodexModels: listCodexModels2 } = await Promise.resolve().then(() => (init_codex(), codex_exports));
-        return listCodexModels2(binary, path, signal);
-      }
-    };
-  }
-});
-
-// src/adapters/grok.ts
-import { execFile as execFile4 } from "node:child_process";
-import { promisify as promisify3 } from "node:util";
-function parseGrokModelsOutput(output) {
-  const models = [];
-  const lines = output.replace(ANSI_ESCAPE2, "").split(/\r?\n/);
-  const heading = lines.findIndex((line) => line.trim() === "Available models:");
-  if (heading < 0) return models;
-  for (const line of lines.slice(heading + 1)) {
-    const id = /^\s*[*-]\s+(grok-[\w.-]+)(?:\s|$)/.exec(line)?.[1];
-    if (id) models.push({ id, displayName: id, provider: "grok" });
-  }
-  return models;
-}
-var exec2, ANSI_ESCAPE2, GrokAdapter;
-var init_grok = __esm({
-  "src/adapters/grok.ts"() {
-    "use strict";
-    init_versions();
-    init_worker_env();
-    exec2 = promisify3(execFile4);
-    ANSI_ESCAPE2 = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
-    GrokAdapter = class {
-      id = "grok";
-      displayName = "Grok Build CLI";
-      agentLabel = "[Grok]";
-      protocol = "acp";
-      launch = { command: "grok", args: ["--no-auto-update", "agent", "stdio"] };
-      binary;
-      defaultTimeoutSeconds;
-      killGraceMs;
-      constructor(options = {}) {
-        this.binary = options.binaryPath ?? this.launch.command;
-        this.defaultTimeoutSeconds = options.defaultTimeoutSeconds ?? 600;
-        this.killGraceMs = options.killGraceMs ?? 1500;
-      }
-      checkAvailability(options) {
-        return checkCliAvailability(this, options);
-      }
-      async listModels(availability, signal) {
-        const { binary, path } = await modelLauncher(this, availability, signal);
-        try {
-          const { stdout, stderr } = await exec2(binary, ["--no-auto-update", "models"], {
-            cwd: "/",
-            env: vettedEnv(this.id, "/", { PATH: path }),
-            signal,
-            timeout: 3e4,
-            killSignal: "SIGKILL",
-            maxBuffer: 128 * 1024
-          });
-          const models = parseGrokModelsOutput(`${stdout}
-${stderr}`);
-          if (models.length) return models;
-        } catch (error2) {
-          const { stdout, stderr } = error2;
-          if (/authenticat|log ?in|sign ?in/i.test(`${stdout} ${stderr}`)) {
-            throw new Error("Grok Build CLI requires an authorized local account.");
-          }
-        }
-        throw new Error("Unable to list models with `grok --no-auto-update models`.");
-      }
-    };
-  }
-});
-
 // src/acp/antigravity-input.ts
 import { createHash } from "node:crypto";
 import { closeSync, constants as constants4, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute as isAbsolute4, join as join4, relative, resolve as resolve3, sep as sep2 } from "node:path";
-function fields2(input, allowed) {
+function fields(input, allowed) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   const proto = Object.getPrototypeOf(input);
   return (proto === Object.prototype || proto === null) && Reflect.ownKeys(input).every((key) => typeof key === "string" && allowed.includes(key));
@@ -13628,10 +13069,10 @@ function dense(value, min, max) {
   return true;
 }
 function validDiffItem(diff, path) {
-  return fields2(diff, diffKeys) && diff.type === "diff" && diff.path === path && diff._meta == null && text(diff.oldText) && text(diff.newText);
+  return fields(diff, diffKeys) && diff.type === "diff" && diff.path === path && diff._meta == null && text(diff.oldText) && text(diff.newText);
 }
 function locationItemCheck(loc, path) {
-  if (!fields2(loc, ["path", "line"])) return "unrecognized_location_shape";
+  if (!fields(loc, ["path", "line"])) return "unrecognized_location_shape";
   if (loc.path !== path) return "unrecognized_location_path";
   const { line } = loc;
   if (Object.hasOwn(loc, "line") && line !== null && !(typeof line === "number" && Number.isInteger(line) && line >= 1 && line <= 4294967295)) {
@@ -13697,21 +13138,21 @@ function multiLocationCheck(call, path) {
 }
 function nativeEdit(call) {
   const raw = call.rawInput;
-  if (call.kind !== "edit" || !fields2(raw, ["Path", "Target", "Replacement", "Edits", "Content", "Overwrite"]) || !Object.hasOwn(raw, "Path") || typeof raw.Path !== "string" || !raw.Path.trim()) return;
-  if (fields2(raw, ["Path", "Target", "Replacement"]) && Object.hasOwn(raw, "Target") && Object.hasOwn(raw, "Replacement") && text(raw.Target) && raw.Target && text(raw.Replacement)) {
+  if (call.kind !== "edit" || !fields(raw, ["Path", "Target", "Replacement", "Edits", "Content", "Overwrite"]) || !Object.hasOwn(raw, "Path") || typeof raw.Path !== "string" || !raw.Path.trim()) return;
+  if (fields(raw, ["Path", "Target", "Replacement"]) && Object.hasOwn(raw, "Target") && Object.hasOwn(raw, "Replacement") && text(raw.Target) && raw.Target && text(raw.Replacement)) {
     return { path: raw.Path, create: false, replace: true };
   }
-  if (fields2(raw, ["Path", "Edits"]) && Object.hasOwn(raw, "Edits") && isAbsolute4(raw.Path) && dense(raw.Edits, minMultiHunks, maxMultiHunks)) {
+  if (fields(raw, ["Path", "Edits"]) && Object.hasOwn(raw, "Edits") && isAbsolute4(raw.Path) && dense(raw.Edits, minMultiHunks, maxMultiHunks)) {
     const edits = [];
     for (const item of raw.Edits) {
-      if (!fields2(item, ["Target", "Replacement"]) || !Object.hasOwn(item, "Target") || !Object.hasOwn(item, "Replacement") || !text(item.Target) || !item.Target.length || !text(item.Replacement)) {
+      if (!fields(item, ["Target", "Replacement"]) || !Object.hasOwn(item, "Target") || !Object.hasOwn(item, "Replacement") || !text(item.Target) || !item.Target.length || !text(item.Replacement)) {
         return;
       }
       edits.push({ target: item.Target, replacement: item.Replacement });
     }
     return { path: raw.Path, create: false, replace: true, edits };
   }
-  if (!fields2(raw, ["Path", "Content", "Overwrite"]) || !Object.hasOwn(raw, "Content") || Object.hasOwn(raw, "Overwrite") && typeof raw.Overwrite !== "boolean" || !text(raw.Content)) return;
+  if (!fields(raw, ["Path", "Content", "Overwrite"]) || !Object.hasOwn(raw, "Content") || Object.hasOwn(raw, "Overwrite") && typeof raw.Overwrite !== "boolean" || !text(raw.Content)) return;
   if (call.content?.length) {
     const [diff] = call.content;
     if (call.content.length !== 1 || diff?.type !== "diff" || diff.path !== raw.Path || diff._meta != null || diff.newText !== raw.Content || diff.oldText != null && !text(diff.oldText)) return;
@@ -13837,7 +13278,7 @@ function editIdentity(cwd, edit, call) {
 }
 function nativeInput(call) {
   const raw = call.rawInput;
-  if (call.kind === "execute" && fields2(raw, [
+  if (call.kind === "execute" && fields(raw, [
     "CommandLine",
     "Cwd",
     "WaitMsBeforeAsync",
@@ -13848,7 +13289,7 @@ function nativeInput(call) {
   ]) && typeof raw.CommandLine === "string" && typeof raw.toolSummary === "string" && (!("WaitMsBeforeAsync" in raw) || integer2(raw.WaitMsBeforeAsync)) && (!("NotificationTimeoutSeconds" in raw) || integer2(raw.NotificationTimeoutSeconds)) && (!("IsDaemon" in raw) || raw.IsDaemon === false) && (!("BypassSandbox" in raw) || raw.BypassSandbox === false) && !call.content?.length && call.rawOutput == null && call._meta == null) {
     return { CommandLine: raw.CommandLine, Cwd: raw.Cwd };
   }
-  if (call.kind === "read" && fields2(raw, ["Path", "StartLine", "EndLine", "ByteOffset"]) && typeof raw.Path === "string" && (!("ByteOffset" in raw) || integer2(raw.ByteOffset)) && (!("StartLine" in raw) || integer2(raw.StartLine, 1)) && (!("EndLine" in raw) || integer2(raw.EndLine, Number(raw.StartLine ?? 1)))) {
+  if (call.kind === "read" && fields(raw, ["Path", "StartLine", "EndLine", "ByteOffset"]) && typeof raw.Path === "string" && (!("ByteOffset" in raw) || integer2(raw.ByteOffset)) && (!("StartLine" in raw) || integer2(raw.StartLine, 1)) && (!("EndLine" in raw) || integer2(raw.EndLine, Number(raw.StartLine ?? 1)))) {
     return { AbsolutePath: raw.Path };
   }
   return raw;
@@ -15177,8 +14618,8 @@ function describeAction(sessionId, cwd, call) {
     }
   };
 }
-function onlyFields(value, fields3) {
-  return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => fields3.includes(key));
+function onlyFields(value, fields2) {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => fields2.includes(key));
 }
 function grokExecute(params, cwd) {
   const { toolCall: call, options, _meta: meta } = params;
@@ -15464,13 +14905,6 @@ function launchArgs(adapter, options) {
     throw new TurnError("Cannot resume an empty ACP session ID. Start a new conversation explicitly.");
   }
   const args = [...approved2.args];
-  if (adapter.id === "codex") {
-    if (options.mode !== void 0 || options.sandbox !== void 0 || options.addDirs?.length) {
-      throw new TurnError("Codex requires its fixed workspace sandbox. Mode, sandbox and directory overrides are unsupported.");
-    }
-    if (options.effort !== void 0 && !options.model) throw new TurnError("Codex effort requires an explicit model.");
-    return args;
-  }
   if (adapter.id === "claude") {
     if (options.mode !== void 0 || options.sandbox !== void 0 || options.addDirs?.length) {
       throw new TurnError("Claude Code requires its fixed acceptEdits ACP-reviewed policy. Mode, sandbox and directory overrides are unsupported.");
@@ -15555,7 +14989,6 @@ var init_settings = __esm({
     "use strict";
     init_antigravity();
     init_claude();
-    init_codex2();
     init_grok();
     init_types2();
     TurnError = class extends Error {
@@ -15564,7 +14997,6 @@ var init_settings = __esm({
     launches = /* @__PURE__ */ new Map([
       ["antigravity", new AntigravityAdapter()],
       ["claude", new ClaudeAdapter()],
-      ["codex", new CodexAdapter()],
       ["grok", new GrokAdapter()]
     ]);
   }
@@ -15576,13 +15008,12 @@ __export(acp_exports, {
   isEligiblePermission: () => isEligiblePermission,
   runAcpTurn: () => runAcpTurn
 });
-import { spawn as spawn2 } from "node:child_process";
+import { spawn } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { Socket } from "node:net";
 import { resolve as resolve7 } from "node:path";
 import { Readable, Writable } from "node:stream";
 function workerEnv(provider, { cwd, extraEnv }) {
-  if (provider === "codex") return codexEnv(cwd, extraEnv);
   if (provider === "antigravity") return { ...process.env, ...extraEnv, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
   return vettedEnv(provider, cwd, extraEnv);
 }
@@ -15634,11 +15065,6 @@ async function session(agent, options, events, signal) {
   }
   const caps = init.agentCapabilities;
   const params = { cwd: options.cwd, mcpServers: [] };
-  if (events.result.provider === "codex" && options.model !== void 0) {
-    if (!caps?.sessionCapabilities?.options) throw new TurnError("Codex did not advertise initial session settings.");
-    params.configOptions = [{ configId: "model", value: options.model }];
-    if (options.effort !== void 0) params.configOptions.push({ configId: "thought_level", value: options.effort });
-  }
   let sessionId = options.conversationId;
   let config2;
   signal.throwIfAborted();
@@ -15678,7 +15104,7 @@ async function session(agent, options, events, signal) {
 async function execute(adapter, options, events, signal, grace, onDrift) {
   const args = launchArgs(adapter, options);
   const result = events.result;
-  const disclosure = adapter.id === "codex" ? "Codex workspace edits and commands, including builds and tests, may run without prompting. All permission requests are denied. No escalation approvals are available." : adapter.id === "claude" ? "Claude Agent SDK: workspace reads, searches, and edits may run without prompting; other eligible requests are sent via ACP for review. No shell or bypass." : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
+  const disclosure = adapter.id === "claude" ? "Claude Agent SDK: workspace reads, searches, and edits may run without prompting; other eligible requests are sent via ACP for review. No shell or bypass." : `${adapter.displayName} rules may allow or deny actions without prompting. Only requests sent via ACP can be reviewed.`;
   result.warnings.push(disclosure);
   events.emit({ type: "status", state: "starting", message: disclosure });
   const decisions = new AbortController();
@@ -15694,10 +15120,6 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
     if (live) events.update(params.update);
   }).onRequest("session/request_permission", async ({ params, signal: withdrawn }) => {
     if (!live || params.sessionId !== result.conversationId || signal.aborted) {
-      return { outcome: { outcome: "cancelled" } };
-    }
-    if (adapter.id === "codex") {
-      events.deny(params.toolCall.toolCallId, params.toolCall.kind, void 0, "no_escalation");
       return { outcome: { outcome: "cancelled" } };
     }
     let blockedLabel;
@@ -15744,8 +15166,7 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
     if (result.exitCode !== 0 && result.status === "success") throw new TurnError("Claude SDK worker exited abnormally.");
     return;
   }
-  if (adapter.id === "codex" && !env.PATH) throw new TurnError("Codex requires the guarded worker PATH.");
-  const child = spawn2(adapter.binary, args, {
+  const child = spawn(adapter.binary, args, {
     cwd: options.cwd,
     env,
     detached: process.platform !== "win32"
@@ -15782,7 +15203,7 @@ async function execute(adapter, options, events, signal, grace, onDrift) {
     const stream = ndJsonStream2(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout));
     return adapter.id === "antigravity" ? checkPreviewFields(stream) : stream;
   };
-  const connection = adapter.id === "codex" ? connectCodex(app, child, options.cwd, env.PATH, onDrift) : app.connect(nativeStream());
+  const connection = app.connect(nativeStream());
   let cleanupSignal;
   let closeAcknowledged = false;
   try {
@@ -15947,7 +15368,6 @@ var init_acp3 = __esm({
     "use strict";
     init_acp2();
     init_worker_env();
-    init_codex();
     init_events();
     init_antigravity_input();
     init_permissions();
@@ -16029,7 +15449,7 @@ function locate(binary, cwd, path) {
 }
 async function detectInstallation(binary, cwd = process.cwd(), path = process.env.PATH ?? "", check2 = checkOmarchy) {
   const name = basename(binary);
-  if (name !== "agy" && name !== "grok" && name !== "codex" && name !== "claude") return { installed: null, source: "path" };
+  if (name !== "agy" && name !== "grok" && name !== "claude") return { installed: null, source: "path" };
   let file = locate(binary, cwd, path);
   if (binary === "grok" && file !== null) {
     const scoped = grokPath(path, cwd);
@@ -16045,16 +15465,8 @@ async function detectInstallation(binary, cwd = process.cwd(), path = process.en
 }
 function matchesRelease(provider, info) {
   if (!Object.hasOwn(SUPPORTED_VERSIONS, provider)) return false;
-  const expectedBridge = provider === "codex" ? "local-app-server" : provider === "claude" ? "local-agent-sdk" : void 0;
+  const expectedBridge = provider === "claude" ? "local-agent-sdk" : void 0;
   return isCliVersion(info.version) && info.acpBridge === expectedBridge;
-}
-function approvalRestrictions(provider) {
-  if (provider === "codex") {
-    return {
-      approvalPolicy: "no-escalation",
-      permissionNotice: "workspace-write with sandbox networking disabled: edits and commands, including builds and tests, may run without prompting. All permission requests are denied. Blocked actions cannot be approved or replayed."
-    };
-  }
 }
 async function inspectProvider(adapter, probe = detectInstallation, cwd = process.cwd(), signal) {
   try {
@@ -16078,8 +15490,7 @@ async function inspectProviders(registry2, probe, cwd = process.cwd(), exclude, 
     displayName: adapter.displayName,
     agentLabel: adapter.agentLabel,
     protocol: adapter.protocol,
-    launch: adapter.launch,
-    ...approvalRestrictions(adapter.id)
+    launch: adapter.launch
   }));
 }
 async function resolveProvider(registry2, provider = DEFAULT_PROVIDER, probe, cwd = process.cwd(), signal) {
@@ -16107,19 +15518,16 @@ async function listProviderModels(registry2, provider, probe, signal) {
 // src/adapters/registry.ts
 init_antigravity();
 init_claude();
-init_codex2();
 init_grok();
 init_grok_path();
 init_types2();
 init_claude();
-init_codex2();
 init_grok();
 init_versions();
 var PLANNED_PROVIDERS = [];
 var approved = /* @__PURE__ */ new Map([
   ["antigravity", new AntigravityAdapter()],
   ["grok", new GrokAdapter()],
-  ["codex", new CodexAdapter()],
   ["claude", new ClaudeAdapter()]
 ]);
 var InvalidAgentLabelError = class extends Error {
@@ -16244,11 +15652,10 @@ var HarnessRegistry = class {
     return inspectProviders(this, probe);
   }
 };
-function createDefaultRegistry(antigravityOptions, grokOptions, codexOptions, claudeOptions) {
+function createDefaultRegistry(antigravityOptions, grokOptions, _retired, claudeOptions) {
   return new HarnessRegistry([
     new AntigravityAdapter(antigravityOptions),
     new GrokAdapter(grokOptions),
-    new CodexAdapter(codexOptions),
     ...claudeOptions || process.env.FBE_EXPERIMENTAL_CLAUDE === "1" ? [new ClaudeAdapter(claudeOptions)] : []
   ]);
 }
@@ -17146,7 +16553,7 @@ function selectionHistory(provider, turns) {
     settings(r.model, r.effort)
   ]));
   let pin = merge2([verified, ...legacy.map((r) => settings(r.requestedModel, r.requestedEffort))]);
-  let confirmed2 = verified.model ? { model: verified.model, effort: verified.effort } : void 0;
+  let confirmed = verified.model ? { model: verified.model, effort: verified.effort } : void 0;
   let applying;
   let uncertain = false;
   let consumedRevision;
@@ -17162,7 +16569,7 @@ function selectionHistory(provider, turns) {
   }
   while (successors.size) {
     const r = successors.get(head);
-    if (!r || !r.requestedModel || !r.initialSettings || !confirmed2 || successors.size > 1 && r.status === "running") invalid();
+    if (!r || !r.requestedModel || !r.initialSettings || !confirmed || successors.size > 1 && r.status === "running") invalid();
     successors.delete(head);
     const revision = r.selection.revision;
     if (revision) {
@@ -17176,8 +16583,8 @@ function selectionHistory(provider, turns) {
     const initial = r.initialSettings;
     if (initial.model) {
       if (initial.model !== r.requestedModel || r.requestedEffort && initial.effort !== r.requestedEffort || r.model && (r.model !== initial.model || r.effort !== initial.effort)) invalid();
-      confirmed2 = { model: initial.model, effort: initial.effort };
-      pin = confirmed2;
+      confirmed = { model: initial.model, effort: initial.effort };
+      pin = confirmed;
     } else if (initial.effort || r.model) invalid();
     if (!r.model && (r.effort || r.status === "success")) invalid();
     uncertain = r.status !== "running" && !r.model;
@@ -17187,7 +16594,7 @@ function selectionHistory(provider, turns) {
     head = digest([head, revision, snapshot(r)]);
     last = r;
   }
-  return { pin, head, last, consumed, confirmed: confirmed2, applying, uncertain, epoch, consumedRevision };
+  return { pin, head, last, consumed, confirmed, applying, uncertain, epoch, consumedRevision };
 }
 
 // src/runner/run-store.ts
@@ -17570,13 +16977,13 @@ import { join as join11 } from "node:path";
 // src/routing/schema.ts
 init_zod();
 init_types2();
-var providerId = external_exports.enum(["antigravity", "grok", "codex", "claude"]);
+var providerId = external_exports.enum(["antigravity", "grok", "claude"]);
 var effortId = external_exports.string().refine(isSafeEffort, "Unsupported effort.");
 var modelId = external_exports.string().refine(isSafeModelId, "Invalid model ID.");
 var bindingId = external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 var routeSchema = external_exports.object({
   provider: providerId,
-  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Codex]", "[Claude]"]),
+  agentLabel: external_exports.enum(["[Antigravity]", "[Grok]", "[Claude]"]),
   model: modelId.optional(),
   effort: effortId.optional()
 }).strict().refine((route) => route.agentLabel.slice(1, -1).toLowerCase() === route.provider && (!route.effort || !!route.model), "Inconsistent route.");
@@ -17601,8 +17008,15 @@ init_zod();
 import { lstat, mkdir as mkdir2, readFile as readFile3, readdir as readdir2, realpath as realpath4, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
 import { isAbsolute as isAbsolute9, join as join10, resolve as resolve10 } from "node:path";
 var snapshot2 = external_exports.object({ routeId: external_exports.string().uuid(), route: routeSchema }).strict();
+var retiredRoute = routeSchema.innerType().extend({
+  provider: external_exports.literal("codex"),
+  agentLabel: external_exports.literal("[Codex]")
+}).strict().refine((route) => !route.effort || !!route.model);
+var retiredSnapshot = snapshot2.extend({ route: retiredRoute });
 var selection = snapshot2.refine((value) => !!value.route.model, "A standing preference requires a model.");
 var assignment = snapshot2.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model, "An inherited assignment requires a model.");
+var storedSelection = selection.or(retiredSnapshot.refine((value) => !!value.route.model).transform(() => null));
+var storedAssignment = assignment.or(retiredSnapshot.extend({ defaultId: external_exports.string().uuid().optional() }).strict().refine((value) => !value.defaultId || !!value.route.model).transform(() => "retired"));
 var approvalMode = external_exports.enum(["orchestrator", "human"]);
 var policy = external_exports.object({ mode: approvalMode, revision: external_exports.string().uuid() }).strict();
 var storageError = () => new RouteError("Cannot verify private route storage. Do not delegate.");
@@ -17726,7 +17140,7 @@ function unquote(value) {
   return trimmed.replace(/\s+#.*$/, "").trim();
 }
 function parseSkillMarkdown(raw, fallbackName) {
-  const fields3 = {};
+  const fields2 = {};
   let bodySource = raw;
   const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
   if (fmMatch) {
@@ -17738,17 +17152,17 @@ function parseSkillMarkdown(raw, fallbackName) {
       const key = match[1];
       const val = match[2].trim();
       if (val && val !== "|" && val !== ">" && val !== "|-" && val !== ">-") {
-        fields3[key] = unquote(val);
+        fields2[key] = unquote(val);
       }
     }
   } else {
     const emptyFm = /^---\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
     if (emptyFm) bodySource = raw.slice(emptyFm[0].length);
   }
-  const name = fields3.name || fallbackName;
-  const description = fields3.description || void 0;
-  const acpDefault = fields3["acp-default"]?.toLowerCase() === "true";
-  const disableModelInvocation = fields3["disable-model-invocation"]?.toLowerCase() === "true";
+  const name = fields2.name || fallbackName;
+  const description = fields2.description || void 0;
+  const acpDefault = fields2["acp-default"]?.toLowerCase() === "true";
+  const disableModelInvocation = fields2["disable-model-invocation"]?.toLowerCase() === "true";
   return { name, description, acpDefault, disableModelInvocation, body: bodySource.trim() };
 }
 function extractPluginEntries(parsed, fallbackId) {
@@ -18369,9 +17783,9 @@ async function runTurn(request, deps, agentLabel, resolvedSkills, continuation) 
       for (const code of runSignalsOf([event.runSignal]) ?? []) signals.add(code);
     }
     if (event.type === "init" || event.type === "result") {
-      const confirmed3 = event.provider === provider && (!running.selection || ready) ? confirmation(event) : void 0;
-      event = { ...event, model: confirmed3?.model, effort: confirmed3?.effort };
-      associate(event.conversationId, event.type === "init" ? confirmed3 : void 0);
+      const confirmed2 = event.provider === provider && (!running.selection || ready) ? confirmation(event) : void 0;
+      event = { ...event, model: confirmed2?.model, effort: confirmed2?.effort };
+      associate(event.conversationId, event.type === "init" ? confirmed2 : void 0);
     }
     const safe = summarizeEvent(event);
     if (safe) {
@@ -18492,12 +17906,12 @@ async function runTurn(request, deps, agentLabel, resolvedSkills, continuation) 
   const changesVerified = await summarizeChanges(gitAudit, changes);
   await Promise.all([writes, ...pending]);
   if (!changesVerified) warnings.add("File changes could not be verified. Review the workspace manually.");
-  const confirmed2 = running.selection && !ready ? void 0 : confirmation(adapterResult);
+  const confirmed = running.selection && !ready ? void 0 : confirmation(adapterResult);
   adapterResult = {
     ...adapterResult,
-    model: confirmed2?.model,
-    effort: confirmed2?.effort,
-    ...!confirmed2 && adapterResult.status === "success" ? {
+    model: confirmed?.model,
+    effort: confirmed?.effort,
+    ...!confirmed && adapterResult.status === "success" ? {
       status: "error",
       error: "ACP did not confirm the requested model or effort. Review any partial work."
     } : {},
@@ -18891,13 +18305,11 @@ init_types2();
 var PROVIDER_DISPLAY_NAMES = {
   antigravity: "Antigravity",
   grok: "Grok",
-  codex: "Codex",
   claude: "Claude Code"
 };
 var PROVIDER_AGENT_LABELS = {
   antigravity: "[Antigravity]",
   grok: "[Grok]",
-  codex: "[Codex]",
   claude: "[Claude]"
 };
 var PROVIDER_CODES = {
@@ -19022,9 +18434,6 @@ function renderUpdate(title, startedAt, message, actions, result) {
       lines.push("", `Git ${gitChange(gitAudit)}. ${nextStep}`);
     }
     lines.push(`Recorded blocked Git attempts: ${gitAudit.blockedGitCommands.length}.`);
-    if (record2.provider === "codex") {
-      lines.push("The Codex sandbox may prevent writes to the temporary guard log. An empty log is inconclusive about attempts or interception.");
-    }
     if (adapterResult.deniedActions.length) {
       lines.push(`Denied actions: ${adapterResult.deniedActions.length}.`);
     }
@@ -19300,10 +18709,6 @@ async function prepareDelegation(args, registry2, runStore, spaceOptions, probe,
   }) : void 0;
   return { target, sync, agentLabel: adapter.agentLabel, previousBinding };
 }
-var CODEX_LOG_WARNING = "Codex sandbox may block the temporary guard log; an empty log is inconclusive.";
-function runWarnings(provider, warnings = []) {
-  return provider === "codex" && !warnings.includes(CODEX_LOG_WARNING) ? [...warnings, CODEX_LOG_WARNING] : warnings;
-}
 function publicAudit(audit, cwd) {
   const { diffStat, unauthorizedCommits, dirtyBefore, repoRoot, headBefore, headAfter, ...rest } = audit;
   const showHeads = audit.headChanged || audit.policyViolation;
@@ -19329,7 +18734,7 @@ function publicRecord(record2) {
       status,
       logPath,
       protocol: null,
-      warnings: runWarnings(provider),
+      warnings: [],
       nextStep: "Legacy logs preserved. Start a new ACP conversation explicitly."
     };
   }
@@ -19348,7 +18753,7 @@ function publicRecord(record2) {
       ...detail
     };
   }) : void 0;
-  const warnings = runWarnings(record2.provider, record2.warnings);
+  const warnings = record2.warnings ?? [];
   return {
     ...summary,
     ...sandbox ? { sandbox: true } : {},
@@ -19384,7 +18789,7 @@ function getHelpText() {
 Delegate scoped edits over ACP with Git guards and Factory Workstreams task sync.
 Vendor rules may permit edits or commands without asking. CLI permission requests
 are denied. Only supported providers can request one-time decisions in Factory.
-No-escalation providers deny every request. Use Droid for read-only work.
+Use Droid for read-only work.
 
 Usage:
   fbe <command> [options]
@@ -19593,10 +18998,8 @@ async function runCli(argv, io = DEFAULT_IO, deps = {}) {
         for (const p of providers) {
           const detail = p.available ? `${p.version ?? "available"} (${p.resolvedPath ?? p.binary})` : `${p.status}${p.reason ? ` \u2014 ${p.reason}` : ""}`;
           const installed = p.installation.installed === null ? "unknown" : p.installation.installed ? "yes" : "no";
-          const route = p.acpBridge === "local-agent-sdk" ? "ACP via local Agent SDK bridge" : p.acpBridge ? "ACP via local App Server bridge" : "ACP";
+          const route = p.acpBridge === "local-agent-sdk" ? "ACP via local Agent SDK bridge" : "ACP";
           io.stdout(`  - ${p.provider} ${p.agentLabel} (${p.displayName}): installed=${installed} (${p.installation.source}), ${route}=${detail}
-`);
-          if (p.permissionNotice) io.stdout(`    ${p.permissionNotice}
 `);
         }
       }
@@ -19684,10 +19087,8 @@ async function runCli(argv, io = DEFAULT_IO, deps = {}) {
         createWorkstreamTask: createTask,
         workstreamTaskTitle: taskTitle
       }, registry2, runStore, spaceOptions, deps.probe, false, deps.signal);
-      const notice = approvalRestrictions(target.provider)?.permissionNotice ?? "Vendor rules may allow edits or commands without prompting. Additional permission requests are denied here. Use Factory for interactive decisions.";
+      const notice = "Vendor rules may allow edits or commands without prompting. Additional permission requests are denied here. Use Factory for interactive decisions.";
       io.stderr(`${agentLabel} ${notice}
-`);
-      if (target.provider === "codex") io.stderr(`Warning: ${CODEX_LOG_WARNING}
 `);
       const result = await executeHarnessRun(
         {
@@ -19721,7 +19122,6 @@ async function runCli(argv, io = DEFAULT_IO, deps = {}) {
           record: publicRecord(result.record),
           adapterResult: {
             ...adapterResult,
-            warnings: runWarnings(target.provider, adapterResult.warnings),
             toolCalls: result.record.toolCalls,
             deniedActions: result.record.deniedActions ?? []
           },
@@ -19802,8 +19202,6 @@ ${result.adapterResult.response}
           }
           io.stdout(`Log:          ${record2.logPath}
 `);
-          if (record2.provider === "codex") io.stderr(`Warning: ${CODEX_LOG_WARNING}
-`);
         }
         return 0;
       }
@@ -19824,8 +19222,6 @@ ${result.adapterResult.response}
 `
           );
         }
-        if (runs.some((r) => r.provider === "codex")) io.stderr(`Warning: ${CODEX_LOG_WARNING}
-`);
       }
       return 0;
     }

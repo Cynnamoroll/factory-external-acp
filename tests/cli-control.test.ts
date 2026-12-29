@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
-import { AntigravityAdapter, CodexAdapter, HarnessRegistry, type HarnessRunOptions } from '../src/adapters/index.js';
+import { AntigravityAdapter, HarnessRegistry, type HarnessRunOptions } from '../src/adapters/index.js';
 import { runCli } from '../src/cli/main.js';
 import { RunStore } from '../src/runner/index.js';
 import { ready } from './discovery-fixture.js';
@@ -50,32 +50,16 @@ describe('Standalone ACP CLI', () => {
     assert.equal(turns.length, 0);
   });
 
-  it('reports only recorded Git attempts and qualifies Codex logs in results and history', async t => {
-    const { dir, run, registry, runStore } = await fixture(t);
+  it('reports recorded Git attempts in results and history while preserving saved warnings', async t => {
+    const { dir, run, runStore } = await fixture(t);
     execFileSync('/usr/bin/git', ['init', '-q', '-b', 'main'], { cwd: dir });
-    const codex = new CodexAdapter();
-    ready(codex);
-    registry.register(codex);
-    const warning = /Codex sandbox.*temporary.*log.*empty log is inconclusive/i;
-    const args = ['run', '--cwd', dir, '--provider', 'codex', 'Check'];
+    const args = ['run', '--cwd', dir, 'Check'];
     const result = await run(...args);
     assert.equal(result.code, 0);
     assert.match(result.out, /recorded blocked Git attempts=0/);
     assert.doesNotMatch(result.out, /blocked git commands=0/i);
-    assert.match(result.err, warning);
     const data = JSON.parse((await run(...args, '--json')).out);
     assert.equal(data.gitAudit.recordedBlockedGitAttempts, 0);
-    assert.match(data.adapterResult.warnings.join(' '), warning);
-    assert.match(data.record.warnings.join(' '), warning);
-    for (const ids of [[data.runId], []]) {
-      const human = await run('status', ...ids);
-      assert.match(human.out + human.err, warning);
-      const json = JSON.parse((await run('status', ...ids, '--json')).out);
-      for (const item of json.runs ?? [json]) {
-        assert.match(item.warnings.join(' '), warning);
-        assert.equal(item.gitAudit.recordedBlockedGitAttempts, 0);
-      }
-    }
     const saved = await runStore.getRun(data.runId);
     assert.ok(saved?.gitAudit);
     saved.gitAudit.blockedGitCommands.push({
@@ -85,8 +69,7 @@ describe('Standalone ACP CLI', () => {
     await runStore.saveRun(saved);
     const history = JSON.parse((await run('status', data.runId, '--json')).out);
     assert.equal(history.gitAudit.recordedBlockedGitAttempts, 1);
-    assert.equal(history.warnings[0], 'Earlier warning');
-    assert.match(history.warnings[1], warning);
+    assert.deepEqual(history.warnings, ['Earlier warning']);
   });
 
   it('forwards explicit false distinctly from omission and omits transient denial details', async (t) => {
@@ -115,7 +98,6 @@ describe('Standalone ACP CLI', () => {
     assert.equal(changed.code, 1);
     assert.match(changed.out, /HEAD changed=no, branch changed=yes, policy violation=yes/);
     assert.match(changed.out, /recorded blocked Git attempts=0/);
-    assert.doesNotMatch(changed.out + changed.err, /Codex sandbox/);
   });
 
   it('preserves run and continuation aliases without granting permissions or forcing a mode', async (t) => {

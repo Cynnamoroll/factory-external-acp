@@ -7,7 +7,7 @@ import type {
   UnrecognizedEditShape,
 } from '../acp/diagnostics.js';
 
-export type HarnessProviderId = 'antigravity' | 'grok' | 'codex' | 'claude' | (string & {});
+export type HarnessProviderId = 'antigravity' | 'grok' | 'claude' | (string & {});
 
 export type HarnessMode = 'default' | 'plan' | 'accept-edits';
 
@@ -18,7 +18,6 @@ export function isSafeModelId(value: unknown): value is string {
 }
 
 export function isSafeEffort(value: unknown): value is string {
-  // Codex ultra may proactively launch additional agents.
   return typeof value === 'string' && /^(?:none|minimal|low|medium|high|extra|xhigh|max)$/.test(value);
 }
 
@@ -87,7 +86,7 @@ export interface HarnessAvailability {
   agentLabel: string;
   binary: string;
   protocol: 'acp' | null;
-  acpBridge?: 'local-app-server' | 'local-agent-sdk';
+  acpBridge?: 'local-agent-sdk';
   launch?: HarnessLaunch;
   available: boolean;
   status: HarnessAvailabilityStatus;
@@ -106,7 +105,6 @@ export interface HarnessModelInfo {
   /** Verified wire ID behind an advertised alias. */
   resolvedModel?: string;
   supportedEfforts?: string[];
-  defaultEffort?: string;
   isDefault?: boolean;
   raw?: string;
 }

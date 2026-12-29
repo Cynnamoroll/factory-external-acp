@@ -40,7 +40,7 @@ function match(row: HarnessModelInfo, query: string, effort?: string) {
   const embedded = !!variant && (query === row.id || shorthand || (full && input.endsWith(` ${variant}`)));
   const requested = effort ?? (embedded ? variant : undefined);
   const supported = !requested || (agy ? requested === variant :
-    (row.provider === 'codex' || row.provider === 'claude') && row.supportedEfforts?.includes(requested));
+    row.provider === 'claude' && row.supportedEfforts?.includes(requested));
   return { rank: advertised ? 4 : resolved ? 3 : full ? 2 : 1, model: resolved ? query : model, effort: requested, supported, resolved };
 }
 
@@ -55,9 +55,7 @@ export function matchModels(catalogs: Array<{ provider: string; agentLabel: stri
     for (const row of catalog.models) {
       if (row.provider !== catalog.provider || !isSafeModelId(row.id)) continue;
       const name = normalize(row.displayName);
-      // Native catalogs can repeat equivalent labels. Codex must map each
-      // visible ID to exactly one wire model before opening a thread.
-      if (names.has(row.id) && (row.provider === 'codex' || names.get(row.id) !== name)) conflicts.add(row.id);
+      if (names.has(row.id) && names.get(row.id) !== name) conflicts.add(row.id);
       names.set(row.id, name);
     }
     // An advertised ID wins. Otherwise a wire ID must belong to exactly one alias.

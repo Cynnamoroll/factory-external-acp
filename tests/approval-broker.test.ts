@@ -171,7 +171,7 @@ describe('private one-use approval broker', { timeout: 8000 }, () => {
     await reject({ ...binding(), agentSessionId: '' }, action());
     await reject({ ...binding(), reviewId: '../bad' }, action());
     for (const invalid of [
-      action(-1), action(130_000), { ...action(), provider: 'codex' }, { ...action(), provider: 'grok' },
+      action(-1), action(130_000), { ...action(), provider: 'unregistered-provider' }, { ...action(), provider: 'grok' },
       { ...action(), paths: ['a\nb'] }, { ...action(), paths: ['a'.repeat(4097)] },
     ]) await reject(binding(), invalid);
     assert.equal(announced, 0);

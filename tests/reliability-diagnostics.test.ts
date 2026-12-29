@@ -144,17 +144,6 @@ test('recovered earlier tool failures complete as success on end_turn while keep
   assert.equal(unfinished.finish(Date.now()).status, 'partial');
 });
 
-test('Codex bridge denials retain no-escalation without offering review or tool-failure blame', () => {
-  const events = new TurnEvents('codex');
-  events.update({ sessionUpdate: 'tool_call', toolCallId: 'synthetic', kind: 'execute',
-    title: 'Synthetic', status: 'failed', _meta: { 'factory/denied': true } });
-  events.complete({ stopReason: 'cancelled' });
-  const result = events.finish(Date.now());
-  assert.equal(result.status, 'denied');
-  assert.deepEqual(result.deniedActions, [{ action: 'execute', reason: 'no_escalation' }]);
-  assert.equal(result.signals, undefined);
-});
-
 test('orchestrator verification distinguishes unavailable evidence from a mismatched owner', async t => {
   const root = await mkdtemp(join(tmpdir(), 'fbe-verify-'));
   t.after(() => rm(root, { recursive: true, force: true }));

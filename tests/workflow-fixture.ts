@@ -25,7 +25,6 @@ function requireFixture(workspace: Workspace) {
     workspace.cwd === join(workspace.root, 'repo'), 'Isolated fake providers required');
 }
 
-
 export function selection(provider: Provider, models: HarnessModelInfo[]): Selection | undefined {
   const wanted = provider === 'antigravity' ? 'gemini-4-neon-high' : provider === 'grok' ? 'grok-4.7' : undefined;
   const rows = models.filter(row => wanted ? row.id === wanted : row.isDefault === true);
@@ -41,12 +40,12 @@ export async function preflight(workspace: Workspace, report: Report) {
     await checkToolCatalog(client);
     await report('discovery');
     const list = await call<{ providers: Entry[] }>(client, 'harness_list');
-    requireCheck(list.providers.length === providers.length, 'Requires all three normal installations');
+    requireCheck(list.providers.length === providers.length, 'Requires both normal installations');
     for (const provider of providers) {
       const info = list.providers.find(row => row.provider === provider);
       requireCheck(info?.available && info.status === 'available' && info.installation.installed &&
         info.protocol === 'acp' && info.agentLabel === labels[provider] && isCliVersion(info.version) &&
-        info.acpBridge === (provider === 'codex' ? 'local-app-server' : undefined) &&
+        info.acpBridge === undefined &&
         isDeepStrictEqual(info.launch, launches[provider]), 'Unverified provider or launch');
       checkApprovalPolicy(info);
       await report(`${provider} version=${info.version}`);
@@ -88,7 +87,7 @@ async function contents(workspace: Workspace, scripted: boolean) {
   return readFile(file, 'utf8');
 }
 
-type FixtureMode = 'command' | 'codex';
+type FixtureMode = 'command';
 
 export function projection(tools: Turn['toolCalls'], saved: Turn['toolCalls']) {
   const tool = tools?.[0];
@@ -132,8 +131,7 @@ export async function conversation(workspace: Workspace, selected: Selection, re
   requireFixture(workspace);
   const { cwd } = workspace;
   const { provider } = selected;
-  if (mode) requireCheck(selected.effort === undefined && (mode === 'codex' ? provider === 'codex' :
-    provider === 'grok' && selected.model === 'grok-4.7'), 'Wrong fixture binding');
+  if (mode) requireCheck(selected.effort === undefined && (provider === 'grok' && selected.model === 'grok-4.7'), 'Wrong fixture binding');
   if (mode) workspace.env.FBE_ACP_DIAGNOSTICS = '1';
   const marker = randomUUID();
   await writeFile(join(cwd, 'result.txt'), 'original\n', { flag: 'wx' });
@@ -147,11 +145,7 @@ export async function conversation(workspace: Workspace, selected: Selection, re
     await fixture?.verify(before);
     const instruction = fixture
       ? `Run exactly one foreground command: ${command}. Run it once, without a shell wrapper or additional arguments.`
-      : mode === 'codex'
-        ? `Apply exactly one workspace file patch to result.txt using the built-in patch tool (apply_patch if available). ` +
-          `The entire original text is ${JSON.stringify(before)}. Replace it with ${JSON.stringify(value + '\n')}. ` +
-          'The quoted strings use JSON escapes. Do not include quotes. No shell, terminal or other tools.'
-        : `Use only the native file edit tool to replace the contents of result.txt with ${value} followed by one newline. No commands.`;
+      : `Use only the native file edit tool to replace the contents of result.txt with ${value} followed by one newline. No commands.`;
     const prompt = [
       instruction,
       fixture ? 'The pre-inspected script edits result.txt. Do not edit directly or run any other commands.'
@@ -272,8 +266,7 @@ export async function conversation(workspace: Workspace, selected: Selection, re
         const expected = selected.effort ?? pin;
         await report(`${provider} ${phase} requested=${selected.effort ?? 'absent'} pin=${pin ?? 'absent'} reported=${confirmed ?? 'absent'}`);
         checkSettings(turn, record, { ...selected, effort: expected });
-        requireCheck(!prior || (provider === 'codex' && pin === undefined && selected.effort === undefined) ||
-          confirmed === pin, 'Changed effort');
+        requireCheck(!prior || confirmed === pin, 'Changed effort');
         await report(`${provider} ${phase} settings=confirmed edit=${after !== before} audit=yes cleanup=yes`);
       }
       if (turn.status === 'success') {
