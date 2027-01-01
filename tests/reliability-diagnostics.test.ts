@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -19,6 +18,7 @@ import { createHarnessMcpServer } from '../src/mcp/server.js';
 import { Turn } from '../src/mcp/turn.js';
 import { executeHarnessRun, RunStore } from '../src/runner/index.js';
 import { ready } from './discovery-fixture.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 const exec = promisify(execFile);
 const provider = 'antigravity';
@@ -28,7 +28,7 @@ const success = { provider, conversationId, status: 'success' as const, exitCode
   warnings: [], rawEventsCount: 0 };
 
 test('runner rejection, controller rejection and safe reason survive saved status', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-diagnostics-'));
+  const root = await canonicalTempDir('fbe-diagnostics-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'repo');
   await exec('git', ['init', '-b', 'main', cwd]);
@@ -65,7 +65,7 @@ test('runner rejection, controller rejection and safe reason survive saved statu
 });
 
 test('local and swallowed completion sync failures persist without changing the provider outcome', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-signals-'));
+  const root = await canonicalTempDir('fbe-signals-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'repo');
   await exec('git', ['init', '-b', 'main', cwd]);
@@ -145,7 +145,7 @@ test('recovered earlier tool failures complete as success on end_turn while keep
 });
 
 test('orchestrator verification distinguishes unavailable evidence from a mismatched owner', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-verify-'));
+  const root = await canonicalTempDir('fbe-verify-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const scope = { agentSessionId: randomUUID(), orchestratorSessionId: randomUUID(),
     workstreamSpaceId: randomUUID(), workstreamTaskId: 'TASK-1' };
@@ -179,7 +179,7 @@ test('link changes and explicit review declines remain distinct from review star
 });
 
 test('real review broker reports explicit decline separately from an owner disconnect', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-review-diagnostics-'));
+  const root = await canonicalTempDir('fbe-review-diagnostics-');
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const disconnect of [false, true]) {
     const binding = { workstreamSpaceId: 'space', orchestratorSessionId: 'owner',
@@ -203,7 +203,7 @@ test('real review broker reports explicit decline separately from an owner disco
 });
 
 test('MCP polling, terminal reply and saved status expose only fixed diagnostic codes', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-mcp-diagnostics-'));
+  const root = await canonicalTempDir('fbe-mcp-diagnostics-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'repo');
   await exec('git', ['init', '-b', 'main', cwd]);

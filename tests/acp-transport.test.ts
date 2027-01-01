@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -9,6 +9,7 @@ import { SUPPORTED_VERSIONS } from '../src/adapters/versions.js';
 import { isSafeModelId, isSafeEffort, normalizeModelSelection } from '../src/adapters/types.js';
 import { launchArgs } from '../src/acp/settings.js';
 import { createDefaultRegistry, type HarnessEvent, type HarnessRunOptions } from '../src/adapters/index.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 // An independent line-oriented server exercises the real SDK and subprocess lifecycle.
 const server = String.raw`#!/usr/bin/env node
@@ -88,9 +89,12 @@ createInterface({ input: process.stdin }).on('line', line => {
     case 'authenticate':
       if (params.methodId !== 'cached_token' || params._meta?.headless !== true) process.exit(5);
       return scenario === 'auth' ? sendError(id, -32000) : reply(id, {});
-    case 'session/new': return reply(id, { sessionId, configOptions });
+    case 'session/new':
+      if (process.env.CWD_REPORT) appendFileSync(process.env.CWD_REPORT, JSON.stringify({ method, peerCwd: process.cwd(), wireCwd: params.cwd }) + '\n');
+      return reply(id, { sessionId, configOptions });
     case 'session/load':
     case 'session/resume':
+      if (process.env.CWD_REPORT) appendFileSync(process.env.CWD_REPORT, JSON.stringify({ method, peerCwd: process.cwd(), wireCwd: params.cwd }) + '\n');
       if (params.sessionId !== sessionId) return sendError(id, -32002);
       message('OLD');
       return reply(id, { configOptions });
@@ -188,7 +192,7 @@ if (scenario === 'stuck') setInterval(() => {}, 1000);
 `;
 
 async function fixture(t: TestContext, scenario = 'ok') {
-  const cwd = await mkdtemp(join(tmpdir(), 'fbe-transport-'));
+  const cwd = await canonicalTempDir('fbe-transport-');
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const binaryPath = join(cwd, 'agy');
   await writeFile(binaryPath, server, { mode: 0o755 });
@@ -202,7 +206,7 @@ async function fixture(t: TestContext, scenario = 'ok') {
 }
 
 async function grokFixture(t: TestContext, scenario: string) {
-  const cwd = await mkdtemp(join(tmpdir(), 'fbe-grok-transport-'));
+  const cwd = await canonicalTempDir('fbe-grok-transport-');
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const binary = join(cwd, 'grok');
   await writeFile(binary, server, { mode: 0o755 });
@@ -616,5 +620,71 @@ describe('ACP transport', () => {
     assert.ok(isEligiblePermission({ ...base, command: 'echo APPROVED > pilot.txt' }));
     assert.ok(isEligiblePermission({ ...base, kind: 'edit', paths: ['pilot.txt'] }));
     assert.ok(!isEligiblePermission({ ...base, kind: 'edit', paths: ['.git/config'] }));
+  });
+
+  it('canonicalizes symlinked workspace cwd consistently across wire, peer, and permission callbacks while preserving lexical ..', async t => {
+    const { cwd, run } = await fixture(t, 'duplicate');
+    const linksRoot = await canonicalTempDir('fbe-transport-links-');
+    const physicalRoot = await canonicalTempDir('fbe-transport-physical-');
+    t.after(async () => {
+      await rm(linksRoot, { recursive: true, force: true });
+      await rm(physicalRoot, { recursive: true, force: true });
+    });
+
+    const physicalChild = join(physicalRoot, 'child');
+    await mkdir(physicalChild);
+    const workspaceAlias = join(linksRoot, 'ws-alias');
+    await symlink(cwd, workspaceAlias);
+    // lexical/alias -> physical/child: resolving lexical/alias/.. must stay in lexical (cwd), not physicalRoot.
+    await symlink(physicalChild, join(cwd, 'alias'));
+
+    const reportPath = join(linksRoot, 'cwd-report.jsonl');
+    const seenPermissionCwds: string[] = [];
+    const baseEnv = { SCENARIO: 'duplicate', AGY_CLI_DISABLE_AUTO_UPDATE: 'false', CWD_REPORT: reportPath };
+
+    const first = await run({
+      cwd: workspaceAlias,
+      extraEnv: baseEnv,
+      onPermission: async request => {
+        seenPermissionCwds.push(request.cwd);
+        return 'allow_once';
+      },
+    });
+    assert.equal(first.status, 'denied', first.error);
+    assert.equal(first.deniedActions.length, 1);
+
+    const resumed = await run({
+      cwd: join(workspaceAlias, 'alias', '..'),
+      conversationId: first.conversationId,
+      extraEnv: baseEnv,
+      onPermission: async request => {
+        seenPermissionCwds.push(request.cwd);
+        return 'allow_once';
+      },
+    });
+    assert.equal(resumed.status, 'denied', resumed.error);
+    assert.equal(resumed.deniedActions.length, 1);
+
+    const directDotDot = await run({
+      cwd: join(cwd, 'alias', '..'),
+      extraEnv: baseEnv,
+      onPermission: async request => {
+        seenPermissionCwds.push(request.cwd);
+        return 'allow_once';
+      },
+    });
+    assert.equal(directDotDot.status, 'denied', directDotDot.error);
+    assert.equal(directDotDot.deniedActions.length, 1);
+
+    const reports = (await readFile(reportPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { method: string; peerCwd: string; wireCwd: string });
+    assert.deepEqual(reports, [
+      { method: 'session/new', peerCwd: cwd, wireCwd: cwd },
+      { method: 'session/resume', peerCwd: cwd, wireCwd: cwd },
+      { method: 'session/new', peerCwd: cwd, wireCwd: cwd },
+    ]);
+    assert.deepEqual(seenPermissionCwds, [cwd, cwd, cwd]);
   });
 });

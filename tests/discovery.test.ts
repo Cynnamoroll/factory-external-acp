@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -22,9 +21,10 @@ import {
 import { createHarnessMcpServer } from '../src/mcp/server.js';
 import { RunStore } from '../src/runner/index.js';
 import { isolatedBinaries, ready, UNIFIED_GROK_VERSION } from './discovery-fixture.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 async function workspace(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-discovery-'));
+  const root = await canonicalTempDir('fbe-discovery-');
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -122,6 +122,82 @@ describe('Quiet installation detection', () => {
     await symlink(join(bin, 'grok'), join(localLink, 'grok'));
     assert.equal((await detectInstallation('grok', bin, localLink, async () => true)).installed, null);
     assert.equal(existsSync(marker), false);
+  });
+
+  it('rejects inward and outward executable symlinks under a PATH-directory alias and symlinked workspaces', async t => {
+    const root = await workspace(t);
+    const nonGitWs = join(root, 'ws');
+    const outsideDir = join(root, 'outside');
+    const outsideBin = join(root, 'outside-bin');
+    await mkdir(nonGitWs, { mode: 0o700 });
+    await mkdir(outsideDir, { mode: 0o700 });
+    await mkdir(outsideBin, { mode: 0o700 });
+    await writeFile(join(outsideBin, 'agy'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    await writeFile(join(nonGitWs, 'real-agy'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+
+    // Outward symlink: PATH alias -> non-Git workspace, workspace/agy -> outside-bin/agy
+    await symlink(join(outsideBin, 'agy'), join(nonGitWs, 'agy'));
+    const pathAliasToWs = join(root, 'path-alias-to-ws');
+    await symlink(nonGitWs, pathAliasToWs);
+    const wsAlias = join(root, 'ws-alias');
+    await symlink(nonGitWs, wsAlias);
+    assert.equal((await detectInstallation('agy', nonGitWs, pathAliasToWs, async () => true)).installed, null);
+    assert.equal((await detectInstallation('agy', wsAlias, pathAliasToWs, async () => true)).installed, null);
+
+    // Inward symlink: PATH alias -> outsideDir, outsideDir/agy -> non-Git workspace/real-agy
+    await symlink(join(nonGitWs, 'real-agy'), join(outsideDir, 'agy'));
+    const pathAliasToOutside = join(root, 'path-alias-to-outside');
+    await symlink(outsideDir, pathAliasToOutside);
+    assert.equal((await detectInstallation('agy', nonGitWs, pathAliasToOutside, async () => true)).installed, null);
+    assert.equal((await detectInstallation('agy', wsAlias, pathAliasToOutside, async () => true)).installed, null);
+
+    // Legitimate non-shadow binary outside workspace still resolves cleanly.
+    assert.deepEqual(
+      await detectInstallation('agy', wsAlias, outsideBin, async () => null),
+      { installed: true, source: 'path' },
+    );
+  });
+
+  it('verifies Grok behind the Omarchy dispatcher when HOME is a symlink, including when process.cwd() is physical HOME', async t => {
+    const root = await workspace(t);
+    const realHome = join(root, 'real-home');
+    const aliasHome = join(root, 'alias-home');
+    await mkdir(realHome, { mode: 0o700 });
+    await symlink(realHome, aliasHome);
+
+    const dispatcher = join(realHome, '.local/state/omarchy/agent-accounts/bin');
+    const local = join(realHome, '.local/bin');
+    const repo = join(realHome, 'repo');
+    for (const dir of [dispatcher, local, repo]) {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFile(join(dir, 'grok'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    }
+    await mkdir(join(repo, '.git'));
+
+    const aliasDispatcher = join(aliasHome, '.local/state/omarchy/agent-accounts/bin');
+    const aliasLocal = join(aliasHome, '.local/bin');
+    const { stdout } = await promisify(execFile)(process.execPath, ['--import', import.meta.resolve('tsx'), '--input-type=module', '-e', `
+      import { detectInstallation } from '${new URL('../src/discovery/index.ts', import.meta.url).href}';
+      const [repoDir, aliasHomeDir] = process.argv.slice(1);
+      const path = process.env.PATH;
+      const checked = [];
+      const check = async (binary, dir) => { checked.push([binary, dir]); return true; };
+      const fromDefaultPhysicalHome = await detectInstallation('grok', undefined, path, check);
+      const fromAliasHome = await detectInstallation('grok', aliasHomeDir, path, check);
+      const fromRepo = await detectInstallation('grok', repoDir, path, check);
+      const shadow = await detectInstallation('grok', repoDir, repoDir + ':' + path, check);
+      console.log(JSON.stringify({ fromDefaultPhysicalHome, fromAliasHome, fromRepo, shadow, checked }));
+    `, repo, aliasHome], {
+      cwd: realHome,
+      env: { HOME: aliasHome, PATH: `${aliasDispatcher}:/usr/bin:/bin` },
+    });
+    assert.deepEqual(JSON.parse(stdout), {
+      fromDefaultPhysicalHome: { installed: true, source: 'omarchy' },
+      fromAliasHome: { installed: true, source: 'omarchy' },
+      fromRepo: { installed: true, source: 'omarchy' },
+      shadow: { installed: null, source: 'path' },
+      checked: [['grok', aliasLocal], ['grok', aliasLocal], ['grok', aliasLocal]],
+    });
   });
 
   it('checks the scoped Grok install behind the Omarchy dispatcher and refuses workspace shadows', async t => {

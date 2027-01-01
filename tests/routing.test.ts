@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +22,7 @@ import { RunStore } from '../src/runner/index.js';
 import { wrapEditOnlyPrompt } from '../src/runner/execute.js';
 import type { SpaceClientOptions } from '../src/workstream/index.js';
 import { ready } from './discovery-fixture.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 const owner = 'owner-session';
 const space = 'private-space';
@@ -81,7 +81,7 @@ it('resolves advertised aliases without partial, family, effort or version guess
 });
 
 async function temp(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-routing-'));
+  const root = await canonicalTempDir('fbe-routing-');
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

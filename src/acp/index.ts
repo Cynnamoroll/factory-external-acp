@@ -330,8 +330,12 @@ export async function runAcpTurn(
       throw new TurnError('Invalid ACP timeoutSeconds.');
     }
     timer = setTimeout(() => deadline.abort(), timeout * 1000);
+    // Resolve lexical `..` segments before canonicalizing symlinks on the target directory.
     // Claude reports its real working directory, which must match exactly.
-    const cwd = adapter.id === 'claude' ? await realpath(options.cwd) : resolve(options.cwd);
+    const lexicalCwd = resolve(options.cwd);
+    const cwd = adapter.id === 'claude'
+      ? await realpath(lexicalCwd)
+      : await realpath(lexicalCwd).catch(() => lexicalCwd);
     await execute(adapter, { ...options, cwd }, events,
       AbortSignal.any([signal, drift.signal]), grace, () => drift.abort());
   } catch (error) {
