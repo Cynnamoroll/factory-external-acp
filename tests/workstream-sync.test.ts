@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import {
-  mkdtemp,
   readFile,
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
@@ -22,6 +20,7 @@ import {
   type ExecCommandFn,
   type WorkstreamTaskDocument,
 } from '../src/workstream/index.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -368,7 +367,7 @@ describe('Workstream space client (src/workstream/space.ts)', () => {
 });
 
 async function workspace(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-ws-'));
+  const root = await canonicalTempDir('fbe-ws-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'workspace');
   await execFileAsync('git', ['init', '-b', 'main', cwd]);

@@ -1,4 +1,5 @@
-import { basename, isAbsolute } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { basename, isAbsolute, resolve } from 'node:path';
 import { TurnEvents } from '../acp/events.js';
 import { detectInstallation, inspectProviders, matchesRelease, type InstallationProbe } from '../discovery/index.js';
 import { AntigravityAdapter, type AntigravityAdapterOptions } from './antigravity.js';
@@ -145,8 +146,10 @@ export class HarnessRegistry {
     const start = Date.now();
     const adapter = this.get(provider);
     const { signal } = options;
+    const lexicalCwd = resolve(options.cwd);
+    const cwd = await realpath(lexicalCwd).catch(() => lexicalCwd);
     const incoming = options.extraEnv?.PATH ?? process.env.PATH ?? '';
-    const path = adapter.binary === 'grok' ? grokPath(incoming, options.cwd) : incoming;
+    const path = adapter.binary === 'grok' ? grokPath(incoming, cwd) : incoming;
     const fail = () => {
       const events = new TurnEvents(adapter.id, onEvent);
       events.result.status = signal?.aborted ? 'cancelled' : 'error';
@@ -155,11 +158,11 @@ export class HarnessRegistry {
     };
     if (signal?.aborted) return fail();
     const binary = adapter.binary;
-    if (!isAbsolute(binary) && !(await detectInstallation(binary, options.cwd, incoming)).installed) {
+    if (!isAbsolute(binary) && !(await detectInstallation(binary, cwd, incoming)).installed) {
       return fail();
     }
     // Discovery may predate task creation or use a different PATH from the guarded turn.
-    const info = await adapter.checkAvailability({ path, cwd: options.cwd, signal });
+    const info = await adapter.checkAvailability({ path, cwd, signal });
     if (signal?.aborted || !info.available || info.status !== 'available' || info.protocol !== 'acp' ||
         !matchesRelease(adapter.id, info) || info.provider !== adapter.id || info.binary !== binary ||
         !info.resolvedPath || !isAbsolute(info.resolvedPath)) return fail();
@@ -167,7 +170,7 @@ export class HarnessRegistry {
     if (this.get(provider) !== adapter || adapter.binary !== binary) return fail();
     const worker: HarnessAdapter = Object.create(adapter, { binary: { value: info.resolvedPath } });
     assertAcpAdapter(worker);
-    return runAcpTurn(worker, { ...options, extraEnv: { ...options.extraEnv, PATH: path } }, onEvent);
+    return runAcpTurn(worker, { ...options, cwd, extraEnv: { ...options.extraEnv, PATH: path } }, onEvent);
   }
 
   public listAdapters(): HarnessAdapter[] {

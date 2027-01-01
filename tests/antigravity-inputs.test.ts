@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { link, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import type { Stream, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
@@ -8,9 +7,10 @@ import type { HarnessPermissionRequest } from '../src/adapters/types.js';
 import type { PermissionDenialReason } from '../src/acp/diagnostics.js';
 import { checkPreviewFields, editIdentity } from '../src/acp/antigravity-input.js';
 import { decidePermission, inspectFileContent } from '../src/acp/permissions.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 async function fixture(t: TestContext) {
-  const cwd = await mkdtemp(join(tmpdir(), 'fbe-native-'));
+  const cwd = await canonicalTempDir('fbe-native-');
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const path = join(cwd, 'notes.txt');
   await writeFile(path, 'before');

@@ -85,7 +85,8 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 
 const CONFIG = ${configJson};
 const TEMP_ROOT = (() => {
-  try { return realpathSync(tmpdir()); } catch { return resolve(tmpdir()); }
+  const rawTmp = tmpdir();
+  try { return realpathSync(rawTmp); } catch { return resolve(rawTmp); }
 })();
 const BLOCKED = new Set(CONFIG.blockedSubcommands);
 const KNOWN = new Set(CONFIG.knownCommands);
@@ -337,13 +338,32 @@ function targetsProtectedRepo(match) {
   return false;
 }
 
-function findRealGit() {
-  if (CONFIG.realGitPath) return CONFIG.realGitPath;
+function canonicalDir(dir) {
+  const resolved = resolve(dir);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function getFilteredPathEntries() {
   const shimDirResolved = resolve(CONFIG.binDir);
-  const pathEntries = (process.env.PATH || '').split(delimiter);
-  for (const entry of pathEntries) {
+  const shimDirReal = canonicalDir(shimDirResolved);
+  const entries = [];
+  for (const entry of (process.env.PATH || '').split(delimiter)) {
     if (!entry) continue;
-    if (resolve(entry) === shimDirResolved) continue;
+    const resolved = resolve(entry);
+    if (resolved === shimDirResolved || resolved === shimDirReal) continue;
+    if (canonicalDir(resolved) === shimDirReal) continue;
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function findRealGit(pathEntries) {
+  if (CONFIG.realGitPath) return CONFIG.realGitPath;
+  for (const entry of pathEntries) {
     const candidate = join(entry, 'git');
     try {
       accessSync(candidate, constants.X_OK);
@@ -387,12 +407,9 @@ if (target !== null) {
   process.exit(126);
 }
 
-const realGit = findRealGit();
-const shimDirResolved = resolve(CONFIG.binDir);
-const filteredPath = (process.env.PATH || '')
-  .split(delimiter)
-  .filter((entry) => entry && resolve(entry) !== shimDirResolved)
-  .join(delimiter);
+const filteredPathEntries = getFilteredPathEntries();
+const realGit = findRealGit(filteredPathEntries);
+const filteredPath = filteredPathEntries.join(delimiter);
 
 const res = spawnSync(realGit, argv, {
   stdio: 'inherit',
@@ -413,8 +430,10 @@ process.exit(res.status ?? 0);
 export async function createGitGuardShim(
   options: GitGuardOptions = {},
 ): Promise<GitGuardHandle> {
+  const rawTmp = tmpdir();
+  const tmpRoot = await realpath(rawTmp).catch(() => rawTmp);
   const rootDir = await mkdtemp(
-    join(tmpdir(), options.tempDirPrefix ?? 'fbe-git-guard-'),
+    join(tmpRoot, options.tempDirPrefix ?? 'fbe-git-guard-'),
   );
   const binDir = join(rootDir, 'bin');
   const shimPath = join(binDir, 'git');

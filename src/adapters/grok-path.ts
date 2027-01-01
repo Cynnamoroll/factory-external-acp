@@ -11,18 +11,45 @@ function executable(file: string): boolean {
   }
 }
 
-function trusted(file: string, home: string, cwd: string): boolean {
-  const uid = process.getuid?.();
-  if (uid === undefined || !executable(file)) return false;
+function canonical(dir: string): string | undefined {
   try {
-    for (const candidate of [file, realpathSync(file)]) {
-      if (!candidate.startsWith(home + sep)) return false;
+    return realpathSync(dir);
+  } catch {
+    return undefined;
+  }
+}
+
+interface TrustContext {
+  uid: number;
+  home: string;
+  realHome: string;
+  cwd: string;
+  realCwd: string | undefined;
+  cwdIsHome: boolean;
+  verifiedPairs: Set<string>;
+}
+
+function trusted(file: string, ctx: TrustContext): boolean {
+  if (!executable(file)) return false;
+  const isCwd = (dir: string) =>
+    !ctx.cwdIsHome && (dir === ctx.cwd || (ctx.realCwd !== undefined && dir === ctx.realCwd));
+  try {
+    const realFile = realpathSync(file);
+    const pairs: readonly [string, string][] =
+      realFile === file && ctx.realHome === ctx.home
+        ? [[file, ctx.home]]
+        : [[file, ctx.home], [realFile, ctx.realHome]];
+    for (const [candidate, root] of pairs) {
+      const key = `${candidate}\0${root}`;
+      if (ctx.verifiedPairs.has(key)) continue;
+      if (!candidate.startsWith(root + sep)) return false;
       for (let entry = candidate; entry !== dirname(entry); entry = dirname(entry)) {
         const stat = statSync(entry);
-        if (stat.uid !== uid || (stat.mode & 0o022)) return false;
-        if (stat.isDirectory() && (existsSync(join(entry, '.git')) || (entry === cwd && cwd !== home))) return false;
-        if (entry === home) break;
+        if (stat.uid !== ctx.uid || (stat.mode & 0o022)) return false;
+        if (stat.isDirectory() && (existsSync(join(entry, '.git')) || isCwd(entry))) return false;
+        if (entry === root) break;
       }
+      ctx.verifiedPairs.add(key);
     }
     return true;
   } catch {
@@ -51,12 +78,27 @@ export function grokPath(path = process.env.PATH ?? '', cwd = process.cwd(), hom
   if (entries[first] !== dispatcher) return path;
   const system = entries.findIndex((dir, index) => index > first && (dir === '/usr/bin' || dir === '/bin'));
   if (system < 0 || entries.slice(0, system).includes(user)) return path;
+  const uid = process.getuid?.();
+  const realHome = canonical(home);
+  if (uid === undefined || !realHome) return path;
+  const resolvedCwd = resolve(cwd);
+  const realCwd = canonical(resolvedCwd);
+  const cwdIsHome = resolvedCwd === home || (realCwd !== undefined && realCwd === realHome);
+  const ctx: TrustContext = {
+    uid,
+    home,
+    realHome,
+    cwd: resolvedCwd,
+    realCwd,
+    cwdIsHome,
+    verifiedPairs: new Set(),
+  };
   const binary = join(user, 'grok');
-  if (!trusted(join(dispatcher, 'grok'), home, cwd) || !trusted(binary, home, cwd)) return path;
+  if (!trusted(join(dispatcher, 'grok'), ctx) || !trusted(binary, ctx)) return path;
   for (const dir of entries.slice(first + 1, system)) {
     const candidate = resolve(cwd, dir, 'grok');
     if (!executable(candidate)) continue;
-    if (!isAbsolute(dir) || dir !== resolve(dir) || !trusted(candidate, home, cwd) || !sameFile(candidate, binary)) return path;
+    if (!isAbsolute(dir) || dir !== resolve(dir) || !trusted(candidate, ctx) || !sameFile(candidate, binary)) return path;
   }
   return [...entries.slice(0, system), user, ...entries.slice(system).filter(dir => dir !== user)].join(delimiter);
 }

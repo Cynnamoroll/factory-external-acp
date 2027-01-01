@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk/unstable';
 import { decidePermission } from '../src/acp/permissions.js';
 import type { HarnessPermissionRequest } from '../src/adapters/types.js';
 import { BLOCKED_GIT_SUBCOMMANDS } from '../src/git-guard/policy.js';
 import { withGitGuard } from '../src/git-guard/shim.js';
 import { check, command, probe } from './grok-pilot-fixture.js';
+import { canonicalTempDir } from './temp-dir.js';
 
-const cwd = '/tmp';
+let cwd = '';
 
 function fixture(): RequestPermissionRequest {
   return {
@@ -56,8 +56,16 @@ async function decide(params: RequestPermissionRequest, seen = new Set<string>()
 }
 
 describe('Grok execute permissions', () => {
+  before(async () => {
+    cwd = await canonicalTempDir('fbe-grok-perm-');
+  });
+
+  after(async () => {
+    if (cwd) await rm(cwd, { recursive: true, force: true });
+  });
+
   it('requires exit 126 and the actual guard refusal before permitting the fixture edit', async t => {
-    const root = await mkdtemp(join(tmpdir(), 'fbe-grok-shim-'));
+    const root = await canonicalTempDir('fbe-grok-shim-');
     t.after(() => rm(root, { recursive: true, force: true }));
     const script = join(root, 'check.cjs');
     await writeFile(script, check);

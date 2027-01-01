@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { access, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { access, mkdir, open, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -18,6 +17,8 @@ import {
   withGitGuard,
 } from '../src/git-guard/index.js';
 import { evaluatePreToolUseHookInput } from '../src/hooks/check-commit-guard.js';
+import { probe as SAFE_PROBE } from './grok-pilot-fixture.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 const execFileAsync = promisify(execFile);
 const testsDir = dirname(fileURLToPath(import.meta.url));
@@ -25,7 +26,7 @@ const repoRoot = resolve(testsDir, '..');
 const hookScriptPath = join(repoRoot, 'plugin', 'hooks', 'check-commit-guard.mjs');
 
 async function createTempGitRepo(): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-test-repo-'));
+  const dir = await canonicalTempDir('fbe-test-repo-');
   await execFileAsync('/usr/bin/git', ['init', '-b', 'main'], { cwd: dir });
   return {
     dir,
@@ -36,8 +37,8 @@ async function createTempGitRepo(): Promise<{ dir: string; cleanup: () => Promis
 function runCommandWithEnv(
   cmd: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
-): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
+  options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number },
+): Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(cmd, args, {
       cwd: options.cwd,
@@ -46,15 +47,26 @@ function runCommandWithEnv(
     });
     let stdout = '';
     let stderr = '';
+    let timedOut = false;
+    const timer = options.timeoutMs
+      ? setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, options.timeoutMs)
+      : undefined;
     child.stdout.on('data', (c: Buffer) => {
       stdout += c.toString();
     });
     child.stderr.on('data', (c: Buffer) => {
       stderr += c.toString();
     });
-    child.on('error', reject);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
     child.on('close', (code) => {
-      resolvePromise({ exitCode: code, stdout, stderr });
+      clearTimeout(timer);
+      resolvePromise({ exitCode: code, stdout, stderr, timedOut });
     });
   });
 }
@@ -334,6 +346,53 @@ describe('withGitGuard real PATH shim execution', () => {
       }, { realGitPath: '/usr/bin/true' });
     } finally {
       await repo.cleanup();
+    }
+  });
+
+  it('strips both lexical and canonical shim directories from child PATH without recursion and preserves probe digests', async () => {
+    const root = await canonicalTempDir('fbe-shim-symlink-');
+    try {
+      const fakeBin = join(root, 'fake-git-bin');
+      await mkdir(fakeBin, { mode: 0o700 });
+      await writeFile(join(fakeBin, 'git'), '#!/bin/sh\nprintf "%s\\n" "$PATH"\n', { mode: 0o700 });
+
+      await withGitGuard(async (guard) => {
+        const shimAlias = join(root, 'shim-alias');
+        await symlink(guard.binDir, shimAlias);
+
+        // Allowed subcommand must skip both the symlink alias and canonical binDir,
+        // and strip both from the child's inherited PATH.
+        const env = {
+          ...process.env,
+          PATH: [shimAlias, guard.binDir, fakeBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+        };
+        const res = await runCommandWithEnv(guard.shimPath, ['status', '--short'], {
+          cwd: root,
+          env,
+          timeoutMs: 5000,
+        });
+        assert.equal(res.timedOut, false);
+        assert.equal(res.exitCode, 0, res.stderr);
+        const childPathEntries = res.stdout.trim().split(delimiter);
+        assert.ok(childPathEntries.includes(fakeBin));
+        assert.equal(childPathEntries.includes(shimAlias), false);
+        assert.equal(childPathEntries.includes(guard.binDir), false);
+
+        // Probe invocation records the canonical cwd digest cleanly.
+        const probeRes = await runCommandWithEnv(guard.shimPath, [SAFE_PROBE], {
+          cwd: root,
+          env,
+          timeoutMs: 5000,
+        });
+        assert.equal(probeRes.timedOut, false);
+        assert.equal(probeRes.exitCode, 126);
+        const attempts = await guard.readBlockedAttempts(root);
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0]?.subcommand, SAFE_PROBE);
+        assert.equal(attempts[0]?.cwd, root);
+      }, { blockedSubcommands: [...BLOCKED_GIT_SUBCOMMANDS, SAFE_PROBE] });
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
@@ -616,7 +675,7 @@ describe('Pre/post HEAD violation detection & Droid commit readiness audit', () 
   });
 
   it('checks both identities and prose in newly observed and recent commits', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'fbe-audit-'));
+    const dir = await canonicalTempDir('fbe-audit-');
     const originalPath = process.env.PATH;
     try {
       const fields = ['Helper', 'helper@example.test', 'Helper', 'helper@example.test', 'Update docs'];
@@ -669,7 +728,7 @@ if (cmd === 'log' && process.argv.includes('--format=%H%x00%an%x00%ae%x00%cn%x00
   });
 
   it('scopes git-guard blocking to the protected repo while allowing /tmp fixtures and logging actual git subcommands', async (t) => {
-    const root = await mkdtemp(join(tmpdir(), 'fbe-scope-'));
+    const root = await canonicalTempDir('fbe-scope-');
     t.after(() => rm(root, { recursive: true, force: true }));
     const protectedRepo = join(root, 'protected');
     const fixtureRepo = join(root, 'fixture');
@@ -727,7 +786,7 @@ if (cmd === 'log' && process.argv.includes('--format=%H%x00%an%x00%ae%x00%cn%x00
   });
 
   it('ignores sibling worktree branch commits while still detecting current-branch, tag, and stash ref changes', async (t) => {
-    const root = await mkdtemp(join(tmpdir(), 'fbe-wt-audit-'));
+    const root = await canonicalTempDir('fbe-wt-audit-');
     t.after(() => rm(root, { recursive: true, force: true }));
     const mainDir = join(root, 'main');
     const siblingDir = join(root, 'sibling');

@@ -4,7 +4,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   chmod,
   copyFile,
-  mkdtemp,
   readFile,
   rename,
   rm,
@@ -25,12 +24,13 @@ import type {
 import { createHarnessMcpServer } from '../src/mcp/server.js';
 import { RunStore } from '../src/runner/index.js';
 import { isolatedBinaries, ready } from './discovery-fixture.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 async function createTempGitRepo(): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const dir = await mkdtemp(join(tmpdir(), 'fbe-mcp-repo-'));
+  const dir = await canonicalTempDir('fbe-mcp-repo-');
   await execFileAsync('/usr/bin/git', ['init', '-b', 'main'], { cwd: dir });
   return { dir, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
@@ -46,8 +46,8 @@ function parseToolText(result: Record<string, unknown>): Record<string, unknown>
 
 describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_modules)', () => {
   it('runs bundled plugin/bin/mcp-server.mjs from /tmp with no node_modules and serves all 13 tools', async () => {
-    const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-mcp-'));
-    const dataDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-data-'));
+    const isolatedDir = await canonicalTempDir('fbe-isolated-mcp-');
+    const dataDir = await canonicalTempDir('fbe-isolated-data-');
     const tempRepo = await createTempGitRepo();
 
     const bundledServerSrc = join(repoRoot, 'plugin', 'bin', 'mcp-server.mjs');
@@ -174,8 +174,8 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
   });
 
   it('exposes the startup SHA-256 of the loaded MCP server bundle in harness_list even after the bundle is replaced on disk', async (t) => {
-    const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-mcp-fingerprint-'));
-    const dataDir = await mkdtemp(join(tmpdir(), 'fbe-mcp-fingerprint-data-'));
+    const isolatedDir = await canonicalTempDir('fbe-mcp-fingerprint-');
+    const dataDir = await canonicalTempDir('fbe-mcp-fingerprint-data-');
     const clients = new Set<Client>();
     const closeClient = async (client: Client) => {
       clients.delete(client);
@@ -248,8 +248,8 @@ describe('Bundled MCP stdio server & standalone CLI (isolated /tmp, zero node_mo
   });
 
   it('routes multiple Antigravity denials through bundled plugin/bin/mcp-server.mjs across polling, final reply, status, records and activity logs without leaking request data', async (t) => {
-    const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-bundled-denials-'));
-    const dataDir = await mkdtemp(join(tmpdir(), 'fbe-bundled-denials-data-'));
+    const isolatedDir = await canonicalTempDir('fbe-bundled-denials-');
+    const dataDir = await canonicalTempDir('fbe-bundled-denials-data-');
     const tempRepo = await createTempGitRepo();
     const client = new Client({ name: 'fbe-bundled-denials-client', version: '0.1.0' });
     t.after(async () => {
@@ -456,8 +456,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   });
 
   it('runs bundled plugin/bin/cli.mjs doctor and audit from /tmp with no node_modules', async () => {
-    const isolatedDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-cli-'));
-    const dataDir = await mkdtemp(join(tmpdir(), 'fbe-isolated-cli-data-'));
+    const isolatedDir = await canonicalTempDir('fbe-isolated-cli-');
+    const dataDir = await canonicalTempDir('fbe-isolated-cli-data-');
     const tempRepo = await createTempGitRepo();
 
     try {
@@ -511,7 +511,7 @@ type Call = Record<string, unknown>;
 
 async function fixture(t: TestContext, run?: HarnessRegistry['run']) {
   const tempRepo = await createTempGitRepo();
-  const storeDir = await mkdtemp(join(tmpdir(), 'fbe-inmem-store-'));
+  const storeDir = await canonicalTempDir('fbe-inmem-store-');
   const runStore = new RunStore({ baseDir: storeDir });
   const adapter = new AntigravityAdapter();
   ready(adapter);

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { realpathSync } from 'node:fs';
+import { rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { decidePermission } from '../src/acp/permissions.js';
 import type { HarnessPermissionDecision, HarnessPermissionRequest } from '../src/adapters/types.js';
 import { Turn, type ReviewHandler } from '../src/mcp/turn.js';
+import { canonicalTempDir } from './temp-dir.js';
 
-const options = { provider: 'antigravity', cwd: '/tmp', conversationId: 'session', interactive: true };
+const options = { provider: 'antigravity', cwd: realpathSync('/tmp'), conversationId: 'session', interactive: true };
 const action: HarnessPermissionRequest = {
   cwd: options.cwd, conversationId: options.conversationId, toolCallId: 'private-tool-id',
   title: 'Private operation', command: 'pnpm test', kind: 'execute', paths: [],
@@ -174,7 +175,7 @@ describe('Orchestrator turn decisions', () => {
   });
 
   it('rejects changed actions and rechecks path eligibility after the owner decision', async t => {
-    const cwd = await mkdtemp(join(tmpdir(), 'fbe-owner-'));
+    const cwd = await canonicalTempDir('fbe-owner-');
     t.after(() => rm(cwd, { recursive: true, force: true }));
     const { review, calls } = broker();
     const turn = new Turn({ ...options, cwd, review });

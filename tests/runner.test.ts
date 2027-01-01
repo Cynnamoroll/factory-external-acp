@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
@@ -17,6 +16,7 @@ import {
   type RunnerExecutionResult,
   type SwitchHooks,
 } from '../src/runner/index.js';
+import { canonicalTempDir } from './temp-dir.js';
 
 const exec = promisify(execFile);
 const provider = 'antigravity';
@@ -24,16 +24,16 @@ const conversationId = 'opaque:session/id';
 const base = { provider, timestamp: '2026-12-10T01:02:03Z' };
 const success: HarnessRunResult = {
   provider, status: 'success', exitCode: 0, conversationId, durationSeconds: 1,
-  response: 'private response', stderr: '', toolCalls: [], deniedActions: [],
+  response: 'CANARY_PRIVATE_RESPONSE', stderr: '', toolCalls: [], deniedActions: [],
   warnings: [], rawEventsCount: 0,
 };
 
 async function fixture(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'fbe-turn-'));
+  const root = await canonicalTempDir('fbe-turn-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'repo');
   await exec('git', ['init', '-b', 'main', cwd]);
-  const request = { provider, cwd, prompt: 'private prompt' };
+  const request = { provider, cwd, prompt: 'CANARY_PRIVATE_PROMPT' };
   const runStore = new RunStore({ baseDir: join(root, 'store') });
   const registry = createDefaultRegistry();
   registry.run = async (_provider, options, emit) => {
@@ -63,20 +63,20 @@ describe('guarded ACP turns', () => {
     registry.run = async (id, opts, emit) => {
       assert.equal(id, provider);
       assert.ok(opts.prompt.startsWith(EDIT_ONLY_PROMPT_PREFIX));
-      assert.match(opts.prompt, /private prompt/);
+      assert.match(opts.prompt, /CANARY_PRIVATE_PROMPT/);
       guard = opts.extraEnv!.PATH!.split(delimiter)[0]!;
       assert.match(guard, /fbe-git-guard-/);
       await access(join(guard, 'git'));
-      emit?.({ ...base, type: 'init', conversationId, raw: 'private frame' });
-      emit?.({ ...base, type: 'stderr', line: 'private stderr' });
-      emit?.({ ...base, type: 'text_delta', text: 'private thought' });
-      emit?.({ ...base, type: 'tool_start', toolName: 'edit_file', parameters: { path: 'private arg' } });
+      emit?.({ ...base, type: 'init', conversationId, raw: 'CANARY_PRIVATE_FRAME' });
+      emit?.({ ...base, type: 'stderr', line: 'CANARY_PRIVATE_STDERR' });
+      emit?.({ ...base, type: 'text_delta', text: 'CANARY_PRIVATE_THOUGHT' });
+      emit?.({ ...base, type: 'tool_start', toolName: 'edit_file', parameters: { path: 'CANARY_PRIVATE_ARG' } });
       await writeFile(join(cwd, 'already dirty.txt'), 'modified');
       await mkdir(join(cwd, 'sub'));
       await writeFile(join(cwd, 'sub', 'new file'), 'new');
-      emit?.({ ...base, type: 'tool_end', toolName: 'edit_file', output: 'private tool output' });
-      emit?.({ ...base, type: 'result', status: 'success', response: 'private text' });
-      return { ...success, toolCalls: [{ name: 'private tool', status: 'done', output: 'private tool output' }] };
+      emit?.({ ...base, type: 'tool_end', toolName: 'edit_file', output: 'CANARY_PRIVATE_TOOL_OUTPUT' });
+      emit?.({ ...base, type: 'result', status: 'success', response: 'CANARY_PRIVATE_TEXT' });
+      return { ...success, toolCalls: [{ name: 'CANARY_PRIVATE_TOOL', status: 'done', output: 'CANARY_PRIVATE_TOOL_OUTPUT' }] };
     };
     const result = await executeHarnessRun({ ...request, extraEnv: { PATH: process.env.PATH } }, {
       ...deps,
@@ -91,7 +91,7 @@ describe('guarded ACP turns', () => {
     assert.deepEqual(result.gitAudit.changedFiles, ['already dirty.txt', 'sub/new file']);
     assert.equal(await readFile(join(cwd, 'untouched.txt'), 'utf8'), 'existing work');
     assert.equal(result.gitAudit.headChanged, false);
-    assert.equal(result.adapterResult.response, 'private response');
+    assert.equal(result.adapterResult.response, 'CANARY_PRIVATE_RESPONSE');
     assert.equal(events[0], 'start');
     assert.equal(events.at(-1), 'complete');
     await assert.rejects(access(guard), { code: 'ENOENT' });
@@ -101,7 +101,7 @@ describe('guarded ACP turns', () => {
     assert.match(result.gitAudit.diffStat, /already dirty\.txt/);
     assert.doesNotMatch(result.gitAudit.diffStat, /untouched\.txt/);
     assert.deepEqual(log.map((e) => e.type), ['init', 'tool_start', 'tool_end', 'result']);
-    assert.doesNotMatch(JSON.stringify({ record, log }), /private/);
+    assert.doesNotMatch(JSON.stringify({ record, log }), /CANARY_PRIVATE_/);
     for (const path of [result.logPath, runStore.getRunPath(result.runId)]) {
       assert.equal((await stat(path)).mode & 0o077, 0);
     }
@@ -114,8 +114,8 @@ describe('guarded ACP turns', () => {
       emit?.({ ...base, type: 'init', conversationId });
       await writeFile(join(cwd, 'partial'), 'leave intact');
       const env = { ...process.env, ...opts.extraEnv };
-      await assert.rejects(exec('git', ['commit', '--dry-run', '-m', 'private message'], { cwd, env }), { code: 126 });
-      throw new Error('private crash');
+      await assert.rejects(exec('git', ['commit', '--dry-run', '-m', 'CANARY_PRIVATE_MESSAGE'], { cwd, env }), { code: 126 });
+      throw new Error('CANARY_PRIVATE_CRASH');
     };
     await assert.rejects(executeHarnessRun(request, {
       ...deps,
@@ -124,7 +124,7 @@ describe('guarded ACP turns', () => {
         onProgress() { throw new Error('observer failed'); },
         onError(_ctx, _error, result) { partial = result; },
       },
-    }), /private crash/);
+    }), /CANARY_PRIVATE_CRASH/);
     assert.equal(partial?.status, 'error');
     const record = await runStore.getRun('error-turn');
     assert.equal(record?.status, 'error');
@@ -132,7 +132,7 @@ describe('guarded ACP turns', () => {
     assert.equal(record?.gitAudit?.headChanged, false);
     assert.deepEqual(record?.gitAudit?.changedFiles, ['partial']);
     assert.equal(record?.gitAudit?.blockedGitCommands[0]?.subcommand, 'commit');
-    assert.doesNotMatch(JSON.stringify(record), /private/);
+    assert.doesNotMatch(JSON.stringify(record), /CANARY_PRIVATE_/);
     assert.equal(await readFile(join(cwd, 'partial'), 'utf8'), 'leave intact');
   });
 
@@ -174,7 +174,7 @@ describe('guarded ACP turns', () => {
       for (const candidate of [{ ...action, cwd: '/' }, { ...action, conversationId: 'other' }, action, action]) {
         decisions.push(await opts.onPermission!(candidate, controller.signal));
       }
-      return { ...success, status: 'partial', deniedActions: [{ action: 'private action', displayName: 'private label' }] };
+      return { ...success, status: 'partial', deniedActions: [{ action: 'CANARY_PRIVATE_ACTION', displayName: 'CANARY_PRIVATE_LABEL' }] };
     };
     const result = await executeHarnessRun({
       ...request,
@@ -190,7 +190,7 @@ describe('guarded ACP turns', () => {
     assert.equal(result.status, 'partial');
     const disk = await deps.runStore.getRun(result.runId);
     const events = await deps.runStore.readEventLog(result.runId);
-    assert.doesNotMatch(JSON.stringify({ disk, events, record: result.record }), /private/);
+    assert.doesNotMatch(JSON.stringify({ disk, events, record: result.record }), /CANARY_PRIVATE_/);
   });
 
   it('persists redacted real adapter errors, aligned check names, and reconciles dead ownerPid on disk', async (t) => {
